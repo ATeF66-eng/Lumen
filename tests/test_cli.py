@@ -71,7 +71,9 @@ def test_demo_command(
     assert result.exit_code == 0, result.output
     assert (output_dir / "manifest.json").exists()
     assert (output_dir / "events.jsonl").exists()
+    assert (output_dir / "features.jsonl").exists()
     assert "event(s)" in result.output
+    assert "Features:" in result.output
     assert "Evidence clips:" in result.output
 
     repository = Repository.from_url(database_url)
@@ -85,7 +87,7 @@ def test_demo_command(
 def test_export_schemas(tmp_path: Path) -> None:
     result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
     assert result.exit_code == 0, result.output
-    assert len(list((tmp_path / "schemas").glob("*.json"))) == 12
+    assert len(list((tmp_path / "schemas").glob("*.json"))) == 13
 
 
 def test_validate_config(config_path: Path) -> None:

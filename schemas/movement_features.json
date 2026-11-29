@@ -1,0 +1,258 @@
+{
+  "$defs": {
+    "ModelInfo": {
+      "additionalProperties": false,
+      "description": "Model identity and runtime metadata. Unknown values are explicit nulls.",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ModelInfo",
+      "type": "object"
+    },
+    "Posture": {
+      "description": "Coarse posture from visible leg keypoints. Insufficient evidence is ``unknown``.",
+      "enum": [
+        "standing",
+        "sitting",
+        "unknown"
+      ],
+      "title": "Posture",
+      "type": "string"
+    },
+    "TimestampSource": {
+      "description": "Where the wall-clock anchor for a record came from.",
+      "enum": [
+        "cli",
+        "container_metadata",
+        "video_relative",
+        "synthetic"
+      ],
+      "title": "TimestampSource",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Sliding-window movement features for one temporary track.\n\nThese are observations derived from tracked boxes and COCO-17 keypoints, not worker scores,\nintent, or productivity measures. Window bounds describe the samples actually used, so a\nshort or sparse window stays visible to consumers. Keypoint-derived values are null when the\nevidence is insufficient; posture is ``unknown`` rather than guessed.",
+  "properties": {
+    "camera_id": {
+      "minLength": 1,
+      "title": "Camera Id",
+      "type": "string"
+    },
+    "centroid_speed_px_s": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Centroid Speed Px S"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "end_timestamp": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "End Timestamp"
+    },
+    "frame_count": {
+      "minimum": 1,
+      "title": "Frame Count",
+      "type": "integer"
+    },
+    "model_info": {
+      "items": {
+        "$ref": "#/$defs/ModelInfo"
+      },
+      "title": "Model Info",
+      "type": "array"
+    },
+    "normalized_centroid_speed": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Normalized Centroid Speed"
+    },
+    "normalized_keypoint_displacement": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Normalized Keypoint Displacement"
+    },
+    "person_height_px": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Person Height Px"
+    },
+    "pose_frame_count": {
+      "minimum": 0,
+      "title": "Pose Frame Count",
+      "type": "integer"
+    },
+    "posture": {
+      "$ref": "#/$defs/Posture",
+      "default": "unknown"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "start_timestamp": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Start Timestamp"
+    },
+    "timestamp_source": {
+      "$ref": "#/$defs/TimestampSource"
+    },
+    "track_id": {
+      "minimum": 0,
+      "title": "Track Id",
+      "type": "integer"
+    },
+    "visibility_coverage": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Visibility Coverage"
+    },
+    "window_end_frame": {
+      "minimum": 0,
+      "title": "Window End Frame",
+      "type": "integer"
+    },
+    "window_end_video_time_s": {
+      "minimum": 0.0,
+      "title": "Window End Video Time S",
+      "type": "number"
+    },
+    "window_start_frame": {
+      "minimum": 0,
+      "title": "Window Start Frame",
+      "type": "integer"
+    },
+    "window_start_video_time_s": {
+      "minimum": 0.0,
+      "title": "Window Start Video Time S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "run_id",
+    "camera_id",
+    "track_id",
+    "window_start_frame",
+    "window_end_frame",
+    "window_start_video_time_s",
+    "window_end_video_time_s",
+    "timestamp_source",
+    "frame_count",
+    "pose_frame_count"
+  ],
+  "title": "MovementFeatures",
+  "type": "object"
+}

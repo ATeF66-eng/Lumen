@@ -86,6 +86,7 @@ def config_payload() -> dict[str, Any]:
             },
             "tracker": {"backend": "fake"},
             "pose": {"enabled": False},
+            "features": {"enabled": False},
         },
         "output": {
             "annotated_video": False,

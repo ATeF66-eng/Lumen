@@ -138,10 +138,10 @@ multi-camera fusion, and no cross-camera tracking. Zones are static for the dura
 - Status: accepted
 
 M1 writes one `FrameResult` per processed frame to `frames.jsonl`, a `config.yaml` snapshot, and
-`manifest.json` in the run directory. Detections and keypoints are empty until M2/M6. The
-`timestamp` field is nullable; when no trusted wall-clock anchor exists it is `null` and
-`video_time_s` carries the relative time. This keeps the "every record carries a timestamp field"
-contract while refusing to fabricate a wall-clock value.
+`manifest.json` in the run directory. M1 started with empty detections and keypoints; M2 and M6
+filled them. The `timestamp` field is nullable; when no trusted wall-clock anchor exists it is
+`null` and `video_time_s` carries the relative time. This keeps the "every record carries a
+timestamp field" contract while refusing to fabricate a wall-clock value.
 
 ## D-015 - Run manifests expose uncommitted working trees
 
@@ -170,9 +170,9 @@ evaluation stays simple.
 
 Ultralytics checkpoints do not expose a semantic model version. A YOLO checkpoint reports
 `version: "sha256:<12 hex>"` computed from the local weight file, which is reproducible and honest.
-ByteTrack has no weight version and reports `null`. Pose models are omitted from manifests until
-M6 because the pipeline does not yet produce keypoints. The manifest `device` is the resolved
-detector device (`cpu` or `cuda:N`), not the requested `auto` value.
+ByteTrack has no weight version and reports `null`. Pose models appear in the manifest only when
+pose is enabled and report the same checkpoint content identity. The manifest `device` is the
+resolved detector device (`cpu` or `cuda:N`), not the requested `auto` value.
 
 ## D-018 - Annotated video is H.264 at the effective processing FPS
 
@@ -180,9 +180,10 @@ detector device (`cpu` or `cuda:N`), not the requested `auto` value.
 - Status: accepted
 
 Annotated video is encoded with imageio-ffmpeg/libx264 at the effective processing FPS, so playback
-duration matches the sampled run rather than the source frame rate. Head blur is applied to the top
-fraction of each person box before boxes, labels, and HUD text are drawn. The HUD shows camera,
-video-relative time, and the wall-clock timestamp or an explicit unavailable line.
+duration matches the sampled run rather than the source frame rate. Head blur uses visible face
+keypoints when pose is available and otherwise falls back to the top fraction of each person box.
+It runs before boxes, labels, and HUD text are drawn. The HUD shows camera, video-relative time,
+and the wall-clock timestamp or an explicit unavailable line.
 
 ## D-019 - ByteTrack tracks persons only
 
@@ -239,11 +240,12 @@ it is not a face or identity dataset, and no cross-camera linkage is stored.
 - Status: accepted
 
 `lumen demo` generates its own synthetic video, detection script, zones, and workstation profile,
-then runs the real ingestion/event/evidence pipeline with `FakeDetector`/`FakeTracker`. It uses a
-fixed synthetic timestamp anchor (`timestamp_source: synthetic`) and never downloads weights or
-touches the network. The scenario intentionally shows a phone near the worker and an empty station
-after the worker leaves, but the phone and absence rules stay disabled until M7; M3 only emits the
-`zone_entry` candidate. Demo output is written under `outputs/` and is gitignored.
+then runs the real ingestion/event/evidence pipeline with `FakeDetector`/`FakeTracker`/`FakePose`.
+It uses a fixed synthetic timestamp anchor (`timestamp_source: synthetic`) and never downloads
+weights or touches the network. The scenario intentionally shows a phone near the worker and an
+empty station after the worker leaves, but the phone and absence rules stay disabled until M7; M3
+only emits the `zone_entry` candidate. M6 also writes deterministic pose keypoints and movement
+feature windows. Demo output is written under `outputs/` and is gitignored.
 
 ## D-024 - The database is a queryable projection over the JSON artifacts
 
@@ -322,3 +324,23 @@ with actor `local` and an append-only audit row. Run health shows processing thr
 manifest's wall-clock duration and p50/p95 frame latency from `frames.jsonl`; missing or malformed
 artifacts produce `n/a` rather than estimates. Evidence and annotated-video paths use the same
 run-root confinement as the API. Null timestamps and confidences stay visibly null.
+
+## D-030 - Pose is associated to tracks; movement features stay conservative
+
+- Date: 2026-11-29
+- Status: accepted
+
+Pose estimation is a separate backend behind the `PoseEstimator` Protocol. The YOLO pose model
+runs on the native frame and its person boxes are matched to tracked person boxes by greedy IoU
+(`perception.pose.match_iou`). Only tracked persons receive keypoints, and unmatched pose results
+are ignored because they have no temporary track identity. Keypoints are COCO-17; missing or
+non-finite coordinates are explicit nulls with `visibility: 0.0`, never interpolated.
+
+Movement features are sliding windows per temporary track, written to `features.jsonl` when
+`perception.features.enabled` is true. Window bounds describe the samples actually used. Keypoint
+displacement is normalized by median person height, and centroid speed is reported in pixels/s and
+normalized units. Posture is a coarse, conservative standing/sitting/unknown heuristic from visible
+hip-knee-ankle angles: insufficient or low-visibility keypoints produce `unknown` and null
+keypoint metrics. Box-only windows may still report centroid speed when pose is disabled. These
+records are observations for review and later rules, never worker scores, intent, or productivity
+measures.

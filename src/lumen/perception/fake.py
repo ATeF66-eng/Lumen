@@ -1,8 +1,8 @@
 """Deterministic fake perception backends for offline tests and demos.
 
 These backends never download weights, use a GPU, or depend on a model file. They are deliberately
-simple: the fake detector moves one person box across the frame, and the fake tracker assigns
-stable ids by greedy IoU matching.
+simple: the fake detector moves one person box across the frame, the fake tracker assigns stable
+ids by greedy IoU matching, and the fake pose estimator returns deterministic COCO-17 keypoints.
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from lumen.schemas import Detection, ModelInfo
+from lumen.perception.geometry import bbox_iou
+from lumen.schemas import COCO_KEYPOINT_NAMES, Detection, Keypoint, Keypoints, ModelInfo
 
 FAKE_DETECTOR_MODEL = ModelInfo(
     name="fake-detector",
@@ -26,26 +27,16 @@ FAKE_TRACKER_MODEL = ModelInfo(
     backend="fake",
     device="cpu",
 )
+FAKE_POSE_MODEL = ModelInfo(
+    name="fake-pose",
+    version="1.0",
+    backend="fake",
+    device="cpu",
+)
 
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(value, high))
-
-
-def _iou(
-    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
-) -> float:
-    x1 = max(first[0], second[0])
-    y1 = max(first[1], second[1])
-    x2 = min(first[2], second[2])
-    y2 = min(first[3], second[3])
-    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-    if intersection == 0.0:
-        return 0.0
-    first_area = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
-    second_area = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
-    union = first_area + second_area - intersection
-    return intersection / union if union > 0.0 else 0.0
 
 
 class FakeDetector:
@@ -153,7 +144,7 @@ class FakeTracker:
         candidates: list[tuple[float, int, int]] = []
         for track_id, state in self._tracks.items():
             for index, detection in enumerate(persons):
-                score = _iou(state.bbox, detection.bbox)
+                score = bbox_iou(state.bbox, detection.bbox)
                 if score >= self._iou_threshold:
                     candidates.append((score, track_id, index))
         candidates.sort(reverse=True)
@@ -191,3 +182,104 @@ class FakeTracker:
         """Clear all tracks and restart ids at 1."""
         self._next_id = 1
         self._tracks.clear()
+
+
+_STANDING_KEYPOINTS: dict[str, tuple[float, float]] = {
+    "nose": (0.0, 0.08),
+    "left_eye": (-0.03, 0.06),
+    "right_eye": (0.03, 0.06),
+    "left_ear": (-0.05, 0.07),
+    "right_ear": (0.05, 0.07),
+    "left_shoulder": (-0.18, 0.22),
+    "right_shoulder": (0.18, 0.22),
+    "left_elbow": (-0.22, 0.40),
+    "right_elbow": (0.22, 0.40),
+    "left_wrist": (-0.24, 0.55),
+    "right_wrist": (0.24, 0.55),
+    "left_hip": (-0.14, 0.52),
+    "right_hip": (0.14, 0.52),
+    "left_knee": (-0.15, 0.75),
+    "right_knee": (0.15, 0.75),
+    "left_ankle": (-0.16, 0.95),
+    "right_ankle": (0.16, 0.95),
+}
+
+
+def fake_keypoints(
+    bbox: tuple[float, float, float, float],
+    *,
+    track_id: int | None = None,
+    visibility: float = 0.95,
+) -> Keypoints:
+    """Build a deterministic standing COCO-17 pose inside ``bbox``."""
+    if not 0.0 <= visibility <= 1.0:
+        raise ValueError("visibility must be in [0, 1]")
+    x1, y1, x2, y2 = bbox
+    width = x2 - x1
+    height = y2 - y1
+    center_x = (x1 + x2) / 2.0
+    points = [
+        Keypoint(
+            name=name,
+            x=center_x + _STANDING_KEYPOINTS[name][0] * width,
+            y=y1 + _STANDING_KEYPOINTS[name][1] * height,
+            visibility=visibility,
+        )
+        for name in COCO_KEYPOINT_NAMES
+    ]
+    return Keypoints(track_id=track_id, points=points, model=FAKE_POSE_MODEL)
+
+
+class FakePose:
+    """Deterministic pose estimator for offline tests and the synthetic demo."""
+
+    def __init__(
+        self,
+        script: Mapping[int, Sequence[Keypoints]] | None = None,
+        *,
+        visibility: float = 0.95,
+    ) -> None:
+        """Create a fake pose estimator.
+
+        Args:
+            script: Optional mapping from source frame index to keypoints. Scripted entries must
+                carry a track id to be associated with a tracked person. Missing frames yield no
+                keypoints. When omitted, every tracked person gets a standing pose.
+            visibility: Visibility assigned to generated keypoints.
+        """
+        if not 0.0 <= visibility <= 1.0:
+            raise ValueError("visibility must be in [0, 1]")
+        self._script = (
+            {int(index): list(keypoints) for index, keypoints in script.items()}
+            if script is not None
+            else None
+        )
+        self._visibility = visibility
+        self._model_info = FAKE_POSE_MODEL
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Identity of the deterministic pose estimator."""
+        return self._model_info
+
+    def estimate(
+        self,
+        frame: np.ndarray,
+        *,
+        detections: list[Detection],
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Keypoints]:
+        """Return scripted keypoints or a standing pose for each tracked person."""
+        del frame, camera_id
+        if self._script is not None:
+            return [keypoints.model_copy(deep=True) for keypoints in self._script.get(frame_index, [])]
+        return [
+            fake_keypoints(
+                detection.bbox,
+                track_id=detection.track_id,
+                visibility=self._visibility,
+            )
+            for detection in detections
+            if detection.class_name == "person" and detection.track_id is not None
+        ]

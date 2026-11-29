@@ -1,5 +1,5 @@
 # Deterministic offline smoke configuration.
-# Uses the fake detector/tracker, so it never downloads weights and needs no GPU.
+# Uses the fake detector/tracker/pose, so it never downloads weights and needs no GPU.
 schema_version: "1.0"
 seed: 42
 
@@ -24,8 +24,21 @@ perception:
   tracker:
     backend: fake
   pose:
-    # Pose is implemented in M6. Keep it off for the M2 smoke path.
-    enabled: false
+    # The fake pose backend keeps this smoke path deterministic and weight-free.
+    enabled: true
+    backend: fake
+    model: fake-pose
+    confidence: 0.25
+    imgsz: 640
+    device: cpu
+    match_iou: 0.3
+  features:
+    enabled: true
+    window_s: 2.0
+    stride_s: 1.0
+    min_frames: 3
+    min_visibility: 0.5
+    posture_min_visibility: 0.5
 
 output:
   annotated_video: true

@@ -1,7 +1,8 @@
-"""Phase 1 run pipeline: video -> detections -> tracks -> zone events -> evidence + manifest.
+"""Phase 1 run pipeline: video -> detections/tracks/pose -> features -> events -> evidence.
 
 M3 adds zone-entry candidates, evidence clips/keyframes, and event output on top of the M2
-detection/tracking run. Later rule families remain out of scope until M7.
+detection/tracking run. M6 adds optional pose keypoints and sliding-window movement features.
+Later rule families remain out of scope until M7.
 """
 
 from __future__ import annotations
@@ -18,11 +19,12 @@ from lumen.config import ConfigError, LoadedConfig, get_settings
 from lumen.context.zones import ZoneIndex
 from lumen.events import EventEngine, ZoneEntryRule
 from lumen.evidence import EvidenceManager
+from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoReader
-from lumen.perception.base import Detector, Tracker
-from lumen.perception.factory import build_detector, build_tracker
+from lumen.perception.base import Detector, PoseEstimator, Tracker
+from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
 from lumen.pipeline.writers import JsonlWriter
@@ -53,6 +55,7 @@ class RunResult:
     detections_path: Path | None = None
     annotated_video_path: Path | None = None
     events_path: Path | None = None
+    features_path: Path | None = None
     event_count: int = 0
     clips_dir: Path | None = None
 
@@ -98,6 +101,7 @@ def run_ingestion(
     probe_container: bool = True,
     detector: Detector | None = None,
     tracker: Tracker | None = None,
+    pose_estimator: PoseEstimator | None = None,
     repository: Repository | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
@@ -115,6 +119,8 @@ def run_ingestion(
         probe_container: Set false in tests to skip ffmpeg container-metadata probing.
         detector: Optional detector override, mainly for deterministic tests.
         tracker: Optional tracker override, mainly for deterministic tests.
+        pose_estimator: Optional pose override, mainly for deterministic tests. Requires
+            ``perception.pose.enabled``.
         repository: Optional storage repository. When omitted and ``output.write_db`` is true,
             a repository is created from the environment database URL.
 
@@ -145,6 +151,11 @@ def run_ingestion(
     frames_path = out_dir / "frames.jsonl" if config.output.write_jsonl else None
     detections_path = out_dir / "detections.jsonl" if config.output.write_jsonl else None
     events_path = out_dir / "events.jsonl" if config.output.write_jsonl else None
+    features_path = (
+        out_dir / "features.jsonl"
+        if config.output.write_jsonl and config.perception.features.enabled
+        else None
+    )
     annotated_path = out_dir / "annotated.mp4" if config.output.annotated_video else None
 
     anchor = timestamp_anchor or resolve_timestamp_anchor(
@@ -180,6 +191,8 @@ def run_ingestion(
             outputs["detections"] = "detections.jsonl"
         if events_path is not None:
             outputs["events"] = "events.jsonl"
+        if features_path is not None:
+            outputs["features"] = "features.jsonl"
         if annotated_path is not None:
             outputs["annotated_video"] = "annotated.mp4"
 
@@ -197,6 +210,8 @@ def run_ingestion(
         detection_count = 0
         tracked_person_ids: set[int] = set()
         phone_detections = 0
+        pose_count = 0
+        feature_count = 0
         last_video_time_s = 0.0
         device = "n/a"
         models: list[ModelInfo] = []
@@ -204,10 +219,12 @@ def run_ingestion(
         frames_writer = JsonlWriter(frames_path) if frames_path is not None else None
         detections_writer = JsonlWriter(detections_path) if detections_path is not None else None
         events_writer = JsonlWriter(events_path) if events_path is not None else None
+        features_writer = JsonlWriter(features_path) if features_path is not None else None
         annotation_writer: AnnotationWriter | None = None
         evidence_manager: EvidenceManager | None = None
         event_engine: EventEngine | None = None
         zone_rule: ZoneEntryRule | None = None
+        feature_extractor: FeatureExtractor | None = None
         closed_events: list[Event] = []
         evidence_map: dict[str, EventEvidence] = {}
 
@@ -222,6 +239,10 @@ def run_ingestion(
                     "target_fps": config.ingestion.target_fps,
                     "detector": config.perception.detector.backend,
                     "tracker": config.perception.tracker.backend,
+                    "pose": config.perception.pose.backend
+                    if config.perception.pose.enabled
+                    else None,
+                    "features": config.perception.features.enabled,
                     "zones": len(zone_index.zones) if zone_index is not None else 0,
                 }
             },
@@ -231,16 +252,32 @@ def run_ingestion(
                 detector = build_detector(config.perception.detector)
             if tracker is None:
                 tracker = build_tracker(config.perception.tracker)
+            if pose_estimator is not None and not config.perception.pose.enabled:
+                raise ValueError("pose_estimator requires perception.pose.enabled")
             device = detector.model_info.device or "n/a"
             models = [detector.model_info]
             tracker_info = tracker.model_info
             if tracker_info is not None:
                 models.append(tracker_info)
             if config.perception.pose.enabled:
-                logger.warning(
-                    "pose estimation is configured but is not implemented until M6; "
-                    "keypoints will be empty"
+                if pose_estimator is None:
+                    pose_estimator = build_pose_estimator(config.perception.pose)
+                models.append(pose_estimator.model_info)
+            else:
+                pose_estimator = None
+            if features_path is not None:
+                feature_extractor = FeatureExtractor(
+                    run_id=run_id,
+                    camera_id=camera_id,
+                    config=config.perception.features,
+                    model_info=models,
+                    timestamp_source=anchor.source,
                 )
+                if pose_estimator is None:
+                    logger.warning(
+                        "movement features are enabled without pose; "
+                        "keypoint-derived fields will be null"
+                    )
             if annotated_path is not None:
                 annotation_writer = AnnotationWriter(
                     annotated_path,
@@ -293,6 +330,16 @@ def run_ingestion(
                     if (mapped := _map_detection_to_native(detection, sample)) is not None
                 ]
                 tracked = tracker.update(native_detections, frame=sample.original)
+                keypoints = (
+                    pose_estimator.estimate(
+                        sample.original,
+                        detections=tracked,
+                        frame_index=sample.frame_index,
+                        camera_id=camera_id,
+                    )
+                    if pose_estimator is not None
+                    else []
+                )
                 processing_ms = (perf_counter() - started_frame) * 1000.0
 
                 frame_result = FrameResult(
@@ -303,7 +350,7 @@ def run_ingestion(
                     timestamp=mapper.at(sample.video_time_s),
                     timestamp_source=anchor.source,
                     detections=tracked,
-                    keypoints=[],
+                    keypoints=keypoints,
                     processing_ms=processing_ms,
                 )
                 if frames_writer is not None:
@@ -326,6 +373,10 @@ def run_ingestion(
                                 model=detection.model,
                             )
                         )
+                if feature_extractor is not None and features_writer is not None:
+                    for feature in feature_extractor.observe(frame_result):
+                        features_writer.write(feature)
+                        feature_count += 1
 
                 if event_engine is not None and zone_rule is not None:
                     observations = zone_rule.observe(frame_result)
@@ -353,6 +404,7 @@ def run_ingestion(
 
                 processed_frames += 1
                 detection_count += len(tracked)
+                pose_count += len(keypoints)
                 tracked_person_ids.update(
                     detection.track_id
                     for detection in tracked
@@ -367,6 +419,10 @@ def run_ingestion(
                 closed_events.extend(event_engine.finalize())
             if evidence_manager is not None:
                 evidence_map = evidence_manager.finalize()
+            if feature_extractor is not None and features_writer is not None:
+                for feature in feature_extractor.finalize():
+                    features_writer.write(feature)
+                    feature_count += 1
 
             exported_events: list[Event] = []
             for event in closed_events:
@@ -380,7 +436,13 @@ def run_ingestion(
         except Exception as exc:
             error = exc
         finally:
-            for writer in (annotation_writer, frames_writer, detections_writer, events_writer):
+            for writer in (
+                annotation_writer,
+                frames_writer,
+                detections_writer,
+                events_writer,
+                features_writer,
+            ):
                 if writer is None:
                     continue
                 try:
@@ -402,7 +464,8 @@ def run_ingestion(
             "detections": detection_count,
             "tracked_persons": len(tracked_person_ids),
             "phones": phone_detections,
-            "poses": 0,
+            "poses": pose_count,
+            "feature_windows": feature_count,
             "events": len(closed_events),
             "evidence_clips": len(evidence_map),
             "keyframes": sum(len(evidence.keyframe_paths) for evidence in evidence_map.values()),
@@ -492,6 +555,7 @@ def run_ingestion(
         detections_path=detections_path,
         annotated_video_path=annotated_path,
         events_path=events_path,
+        features_path=features_path,
         event_count=len(closed_events),
         clips_dir=(out_dir / "clips") if zone_index is not None else None,
     )

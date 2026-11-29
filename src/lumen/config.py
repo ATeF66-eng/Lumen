@@ -24,6 +24,7 @@ from pydantic import (
     SecretStr,
     ValidationError,
     field_validator,
+    model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -98,6 +99,7 @@ class PoseConfig(_ConfigModel):
     confidence: float = Field(default=0.25, ge=0.0, le=1.0)
     imgsz: int = Field(default=640, ge=32)
     device: str = "auto"
+    match_iou: float = Field(default=0.3, ge=0.0, le=1.0)
 
     @field_validator("device")
     @classmethod
@@ -109,12 +111,30 @@ class PoseConfig(_ConfigModel):
         return value
 
 
+class FeatureConfig(_ConfigModel):
+    """Sliding-window movement feature settings."""
+
+    enabled: bool = True
+    window_s: float = Field(default=2.0, gt=0.0)
+    stride_s: float = Field(default=1.0, gt=0.0)
+    min_frames: int = Field(default=3, ge=1)
+    min_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
+    posture_min_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _stride_within_window(self) -> FeatureConfig:
+        if self.stride_s > self.window_s:
+            raise ValueError("stride_s must be less than or equal to window_s")
+        return self
+
+
 class PerceptionConfig(_ConfigModel):
     """Perception backend configuration."""
 
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     pose: PoseConfig = Field(default_factory=PoseConfig)
+    features: FeatureConfig = Field(default_factory=FeatureConfig)
 
 
 class ZoneEntryConfig(_ConfigModel):
@@ -168,6 +188,7 @@ class HeadBlurConfig(_ConfigModel):
 
     enabled: bool = True
     bbox_top_fraction: float = Field(default=0.18, gt=0.0, le=1.0)
+    pose_keypoint_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
     kernel: int = Field(default=31, ge=1)
     apply_to_annotated_video: bool = True
     apply_to_evidence: bool = True

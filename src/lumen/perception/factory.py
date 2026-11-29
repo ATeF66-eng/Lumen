@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from lumen.config import DetectorConfig, TrackerConfig
-from lumen.perception.base import Detector, PerceptionError, Tracker
+from lumen.config import DetectorConfig, PoseConfig, TrackerConfig
+from lumen.perception.base import Detector, PerceptionError, PoseEstimator, Tracker
 from lumen.perception.detector import YoloDetector
-from lumen.perception.fake import FakeDetector, FakeTracker
+from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
+from lumen.perception.pose import YoloPoseEstimator
 from lumen.perception.tracker import ByteTrackTracker
 
 
@@ -27,3 +28,12 @@ def build_tracker(config: TrackerConfig) -> Tracker:
     raise PerceptionError(
         f"tracker backend {config.backend!r} is not implemented; use bytetrack or fake"
     )
+
+
+def build_pose_estimator(config: PoseConfig) -> PoseEstimator:
+    """Create the configured pose backend."""
+    if config.backend == "fake":
+        return FakePose()
+    if config.backend == "yolo":
+        return YoloPoseEstimator(config)
+    raise PerceptionError(f"unknown pose backend: {config.backend!r}")

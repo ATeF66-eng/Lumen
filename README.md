@@ -21,7 +21,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M3 - Zones, events, evidence, demo
 - [x] M4 - API and storage
 - [x] M5 - Dashboard
-- [ ] M6 - Pose and movement cues
+- [x] M6 - Pose and movement cues
 - [ ] M7 - Phone, absence, inactivity rules
 - [ ] M8 - Evaluation
 - [ ] M9 - Polish, CI, documentation
@@ -38,12 +38,12 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M5 usage
+### Current M6 usage
 
 M4 added a queryable run/event/clip store and a local FastAPI service. M5 adds a Streamlit review
-dashboard over the same repository. Perception and event scope is unchanged from M3: the pipeline
-still emits only `zone_entry` candidates until M7. Completed runs are persisted when
-`output.write_db` is true (the default).
+dashboard over the same repository. M6 adds optional COCO-17 pose and per-track sliding-window
+movement features. Event scope is unchanged from M3: the pipeline still emits only `zone_entry`
+candidates until M7. Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -51,11 +51,12 @@ Try the demo first. It needs no weights, network, GPU, or real footage:
 lumen demo --output-dir outputs/demo --force
 ```
 
-The demo generates a synthetic 640x360 video, runs the real pipeline with fake perception
-backends, and prints the output paths. It produces one reviewable `zone_entry` candidate for a
-worker who enters the assembly station, a phone detection near the worker (phone events arrive in
-M7), and an empty station afterward (absence events arrive in M7). Evidence clips and keyframes
-are written with head blur applied. The demo run is also persisted to the database.
+The demo generates a synthetic 640x360 video, runs the real pipeline with fake detector, tracker,
+and pose backends, and prints the output paths. It produces one reviewable `zone_entry` candidate
+for a worker who enters the assembly station, a phone detection near the worker (phone events
+arrive in M7), and an empty station afterward (absence events arrive in M7). It also writes
+deterministic pose keypoints and movement feature windows. Evidence clips and keyframes are
+written with head blur applied. The demo run is also persisted to the database.
 
 Run a real recording with zones:
 
@@ -102,8 +103,9 @@ Outputs go to `outputs/<run_id>/`:
 
 ```text
 config.yaml       config snapshot
-frames.jsonl      one FrameResult per processed frame, with detections embedded
+frames.jsonl      one FrameResult per processed frame, with detections and keypoints embedded
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
+features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
 annotated.mp4     H.264 boxes, track IDs, confidence, and time (head blur on by default)
 clips/            one H.264 evidence clip per event (pre-roll + event + post-roll)
@@ -113,9 +115,43 @@ manifest.json     git commit/dirty, config hash, models, FPS, start/end, device,
 
 The annotated video is encoded at the effective processing FPS, so a 30-second clip sampled at
 5 FPS plays for 30 seconds with 150 frames. Evidence clips use the same effective FPS and include
-the configured pre-roll and post-roll. YOLO weights are downloaded on the first real run; the fake
-path, the demo, and the test suite never download weights. Real videos stay in `data/raw/` and
-outputs stay in `outputs/`; both are gitignored.
+the configured pre-roll and post-roll. YOLO detection and pose weights are downloaded on the first
+real run; the fake path, the demo, and the test suite never download weights. Real videos stay in
+`data/raw/` and outputs stay in `outputs/`; both are gitignored.
+
+### Pose and movement features
+
+`perception.pose` is enabled by default and uses `yolo11n-pose.pt`. Pose inference runs on the
+native frame, and pose boxes are associated to tracked person boxes by greedy IoU, so keypoints
+carry the same temporary track ID as the detection they describe. Keypoints follow COCO-17 order.
+A missing or non-finite joint is stored as `x: null`, `y: null`, `visibility: 0.0`; it is never
+interpolated or guessed.
+
+`perception.features` controls sliding windows per temporary track:
+
+```yaml
+perception:
+  pose:
+    enabled: true
+    backend: yolo          # fake for offline tests and the demo
+    match_iou: 0.3
+  features:
+    enabled: true
+    window_s: 2.0
+    stride_s: 1.0
+    min_frames: 3
+    min_visibility: 0.5
+    posture_min_visibility: 0.5
+```
+
+Each `features.jsonl` row records the window start/end frame and video time, frame count, pose frame
+count, visibility coverage, normalized keypoint displacement, centroid speed (pixels/s and
+normalized by median person height), and coarse posture (`standing`, `sitting`, or `unknown`).
+Insufficient or low-visibility keypoints produce `null` metrics and `posture: unknown`. These are
+observations about a temporary track, not worker scores, intent, or productivity measures.
+
+Set `perception.pose.enabled: false` for a detector-only run. Movement windows can still be
+produced from boxes; keypoint-derived fields stay `null` and posture stays `unknown`.
 
 ### Storage
 
@@ -192,15 +228,18 @@ Purge removes old events and their clip/keyframe files, then writes one audit su
 with a wall-clock start use `start_timestamp`; video-relative events use their creation time. Runs
 and review audit history are retained. A dry run reports counts without changing rows or files.
 
-The dashboard and API read the same repository. You can also review `events.jsonl` and the
-clips/keyframes directly.
+The dashboard and API read the same repository. You can also review `events.jsonl`,
+`features.jsonl`, and the clips/keyframes directly.
 
 ## Privacy and safety
 
 - Alerts are candidates, never conclusions. Event names use words such as
   `possible_phone_use` and `inactivity_candidate`.
 - No face recognition, no cross-camera re-identification, no audio, and no identity storage.
-- Head blur is on by default for rendered video and evidence clips.
+- Head blur is on by default for rendered video and evidence clips, and uses visible face
+  keypoints when pose is available.
+- Movement features are aggregate observations about temporary tracks, never worker scores or
+  productivity measures.
 - Standing still is not treated as not working. Inactivity is disabled by default and requires a
   workstation profile with explicit exceptions.
 - No integration with machine control or safety systems.
@@ -209,10 +248,10 @@ See [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/RULES.md](docs/RULES.md) when t
 
 ## Licensing
 
-Ultralytics YOLO is **AGPL-3.0** licensed. Lumen currently has no `LICENSE` file; choosing a
-project license and reviewing the AGPL obligations is a TODO before any distribution. Do not
-redistribute model weights or combine this code with incompatible terms without a legal review.
-See [DECISIONS.md](DECISIONS.md).
+Ultralytics YOLO detection and pose models are **AGPL-3.0** licensed. Lumen currently has no
+`LICENSE` file; choosing a project license and reviewing the AGPL obligations is a TODO before any
+distribution. Do not redistribute model weights or combine this code with incompatible terms
+without a legal review. See [DECISIONS.md](DECISIONS.md).
 
 ## Repository layout
 

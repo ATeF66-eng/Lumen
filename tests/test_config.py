@@ -96,6 +96,21 @@ def test_invalid_target_fps_is_rejected(config_path: Path, config_payload: dict[
         load_config(config_path)
 
 
+def test_feature_stride_must_fit_the_window(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = dict(config_payload)
+    payload["perception"] = {
+        "detector": {"backend": "fake"},
+        "tracker": {"backend": "fake"},
+        "pose": {"enabled": False},
+        "features": {"enabled": True, "window_s": 1.0, "stride_s": 2.0},
+    }
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="stride_s"):
+        load_config(config_path)
+
+
 def test_zones_and_workstation_are_loaded(tmp_path: Path, config_payload: dict[str, Any]) -> None:
     payload = dict(config_payload)
     payload["context"] = {

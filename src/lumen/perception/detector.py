@@ -45,7 +45,7 @@ def resolve_device(requested: str) -> str:
     return requested
 
 
-def _model_path(model: Any, configured: str) -> Path | None:
+def model_path(model: Any, configured: str) -> Path | None:
     candidate = getattr(model, "ckpt_path", None)
     if candidate is not None:
         path = Path(str(candidate)).expanduser()
@@ -117,7 +117,7 @@ class YoloDetector:
             )
         self._class_ids = [names[name] for name in self._classes]
         self._id_to_name = {index: name for name, index in names.items()}
-        path = _model_path(self._model, config.model)
+        path = model_path(self._model, config.model)
         self._model_info = ModelInfo(
             name=path.name if path is not None else Path(config.model).name,
             version=model_content_version(path),

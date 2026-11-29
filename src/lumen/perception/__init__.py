@@ -1,17 +1,25 @@
 """Perception contracts and backend factories."""
 
-from lumen.perception.base import Detector, PerceptionError, Tracker
-from lumen.perception.factory import build_detector, build_tracker
-from lumen.perception.fake import FakeDetector, FakeTracker
+from lumen.perception.base import Detector, PerceptionError, PoseEstimator, Tracker
+from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
+from lumen.perception.fake import FakeDetector, FakePose, FakeTracker, fake_keypoints
+from lumen.perception.pose import PoseObservation, YoloPoseEstimator, associate_poses
 from lumen.perception.tracker import ByteTrackTracker
 
 __all__ = [
     "ByteTrackTracker",
     "Detector",
     "FakeDetector",
+    "FakePose",
     "FakeTracker",
     "PerceptionError",
+    "PoseEstimator",
+    "PoseObservation",
     "Tracker",
+    "YoloPoseEstimator",
+    "associate_poses",
     "build_detector",
+    "build_pose_estimator",
     "build_tracker",
+    "fake_keypoints",
 ]

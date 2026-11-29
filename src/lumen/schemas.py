@@ -118,6 +118,14 @@ class EventType(StrEnum):
     INACTIVITY_CANDIDATE = "inactivity_candidate"
 
 
+class Posture(StrEnum):
+    """Coarse posture from visible leg keypoints. Insufficient evidence is ``unknown``."""
+
+    STANDING = "standing"
+    SITTING = "sitting"
+    UNKNOWN = "unknown"
+
+
 class EventStatus(StrEnum):
     """Lifecycle state of an exported event."""
 
@@ -298,6 +306,65 @@ class FrameResult(LumenModel):
                 raise ValueError("video_relative frames must have timestamp=null")
         elif self.timestamp is None:
             raise ValueError("wall-clock timestamp sources require a timestamp")
+        return self
+
+
+class MovementFeatures(LumenModel):
+    """Sliding-window movement features for one temporary track.
+
+    These are observations derived from tracked boxes and COCO-17 keypoints, not worker scores,
+    intent, or productivity measures. Window bounds describe the samples actually used, so a
+    short or sparse window stays visible to consumers. Keypoint-derived values are null when the
+    evidence is insufficient; posture is ``unknown`` rather than guessed.
+    """
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    run_id: str = Field(min_length=1)
+    camera_id: str = Field(min_length=1)
+    track_id: int = Field(ge=0)
+    window_start_frame: int = Field(ge=0)
+    window_end_frame: int = Field(ge=0)
+    window_start_video_time_s: float = Field(ge=0.0)
+    window_end_video_time_s: float = Field(ge=0.0)
+    start_timestamp: datetime | None = None
+    end_timestamp: datetime | None = None
+    timestamp_source: TimestampSource
+    frame_count: int = Field(ge=1)
+    pose_frame_count: int = Field(ge=0)
+    visibility_coverage: float | None = Field(default=None, ge=0.0, le=1.0)
+    normalized_keypoint_displacement: float | None = Field(default=None, ge=0.0)
+    centroid_speed_px_s: float | None = Field(default=None, ge=0.0)
+    normalized_centroid_speed: float | None = Field(default=None, ge=0.0)
+    person_height_px: float | None = Field(default=None, gt=0.0)
+    posture: Posture = Posture.UNKNOWN
+    model_info: list[ModelInfo] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=utcnow)
+
+    @field_validator("start_timestamp", "end_timestamp", "created_at")
+    @classmethod
+    def _utc_timestamps(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value)
+
+    @model_validator(mode="after")
+    def _window_consistency(self) -> MovementFeatures:
+        if self.window_end_frame < self.window_start_frame:
+            raise ValueError(
+                "window_end_frame must be greater than or equal to window_start_frame"
+            )
+        if self.window_end_video_time_s < self.window_start_video_time_s:
+            raise ValueError(
+                "window_end_video_time_s must be greater than or equal to "
+                "window_start_video_time_s"
+            )
+        if self.pose_frame_count > self.frame_count:
+            raise ValueError("pose_frame_count must not exceed frame_count")
+        if self.timestamp_source is TimestampSource.VIDEO_RELATIVE:
+            if self.start_timestamp is not None or self.end_timestamp is not None:
+                raise ValueError(
+                    "video_relative feature windows must have null wall-clock timestamps"
+                )
+        elif self.start_timestamp is None or self.end_timestamp is None:
+            raise ValueError("wall-clock timestamp sources require start and end timestamps")
         return self
 
 
@@ -625,6 +692,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "frame_result": FrameResult,
     "keypoints": Keypoints,
     "model_info": ModelInfo,
+    "movement_features": MovementFeatures,
     "run_manifest": RunManifest,
     "workstation_profile": WorkstationProfile,
     "zone": Zone,

@@ -134,7 +134,7 @@ def run(
         typer.Option("--log-level", help="Override the configured log level."),
     ] = None,
 ) -> None:
-    """Process a recorded video into detections, tracks, annotated video, and a manifest."""
+    """Process a recorded video into detections, tracks, features, annotated video, and a manifest."""
     configure_logging(level=log_level or "INFO", fmt="json")
     config_path = _resolve_config_path(config, "configs/default.yaml")
     try:
@@ -166,6 +166,8 @@ def run(
     typer.echo(f"Manifest: {result.manifest_path}")
     if result.detections_path is not None:
         typer.echo(f"Detections: {result.detections_path}")
+    if result.features_path is not None:
+        typer.echo(f"Features: {result.features_path}")
     if result.events_path is not None:
         typer.echo(f"Events: {result.events_path} ({result.event_count})")
     if result.clips_dir is not None:
@@ -323,7 +325,7 @@ def demo(
     ] = Path("outputs/demo"),
     force: Annotated[bool, typer.Option("--force", help="Replace a non-empty demo output.")] = False,
 ) -> None:
-    """Run the fully synthetic offline demo with fake perception backends."""
+    """Run the fully synthetic offline demo with fake detector, tracker, and pose backends."""
     configure_logging(level="INFO", fmt="text")
     config_path = _resolve_config_path(config, "configs/demo.yaml")
     try:
@@ -335,6 +337,8 @@ def demo(
     typer.echo(f"Run {run.run_id}: {run.processed_frames} frames, {run.event_count} event(s)")
     typer.echo(f"Output: {run.output_dir}")
     typer.echo(f"Manifest: {run.manifest_path}")
+    if run.features_path is not None:
+        typer.echo(f"Features: {run.features_path}")
     if run.events_path is not None:
         typer.echo(f"Events: {run.events_path}")
     if run.clips_dir is not None:

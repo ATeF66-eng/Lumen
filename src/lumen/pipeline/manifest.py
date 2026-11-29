@@ -71,10 +71,10 @@ def relative_display_path(path: Path) -> str:
 
 
 def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
-    """Describe the detector and tracker a run is configured to use.
+    """Describe the detector, tracker, and optional pose model a run is configured to use.
 
-    Version is left null until a backend reports a real identity. Pose is intentionally absent
-    until M6, so a manifest never claims pose output that the pipeline did not produce.
+    Version is left null until a backend reports a real identity. Pose is included only when
+    enabled, so a manifest never claims pose output that the pipeline did not produce.
     """
     models: list[ModelInfo] = []
     detector = config.perception.detector
@@ -97,6 +97,20 @@ def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
         models.append(
             ModelInfo(name=tracker.backend, version=None, backend="ultralytics", device=None)
         )
+
+    pose = config.perception.pose
+    if pose.enabled:
+        if pose.backend == "fake":
+            models.append(ModelInfo(name="fake-pose", version="1.0", backend="fake", device="cpu"))
+        else:
+            models.append(
+                ModelInfo(
+                    name=Path(pose.model).name,
+                    version=None,
+                    backend="ultralytics",
+                    device=None,
+                )
+            )
     return models
 
 

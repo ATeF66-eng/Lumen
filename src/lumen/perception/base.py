@@ -11,7 +11,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from lumen.schemas import Detection, ModelInfo
+from lumen.schemas import Detection, Keypoints, ModelInfo
 
 
 class PerceptionError(RuntimeError):
@@ -58,4 +58,30 @@ class Tracker(Protocol):
 
     def reset(self) -> None:
         """Drop all track state so a new run starts with fresh ids."""
+        ...
+
+
+@runtime_checkable
+class PoseEstimator(Protocol):
+    """Pose boundary. Keypoints are associated to temporary per-camera track ids."""
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Identity of the loaded pose model."""
+        ...
+
+    def estimate(
+        self,
+        frame: np.ndarray,
+        *,
+        detections: list[Detection],
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Keypoints]:
+        """Return COCO-17 keypoints for tracked person detections in ``frame``.
+
+        Implementations may run pose inference on the full frame and associate results to the
+        supplied person boxes. Detections without a usable pose are omitted; keypoints that are
+        not visible stay null with visibility 0.
+        """
         ...

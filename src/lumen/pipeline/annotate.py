@@ -101,7 +101,11 @@ def annotate_frame(
     ``apply_to_evidence`` setting through this argument.
     """
     should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
-    rendered = blur_heads(frame, frame_result.detections, head_blur) if should_blur else frame.copy()
+    rendered = (
+        blur_heads(frame, frame_result.detections, head_blur, frame_result.keypoints)
+        if should_blur
+        else frame.copy()
+    )
     height, width = rendered.shape[:2]
     scale = max(0.4, min(1.0, width / 1280.0))
     for detection in frame_result.detections:

@@ -180,6 +180,7 @@ implication and a TODO for a legal/license decision.
 | `perception.detector` | `yolo11n.pt`, person + cell phone | Fast first backend |
 | `perception.tracker` | ByteTrack, `persist=false` | Built-in, per-run IDs |
 | `perception.pose` | `yolo11n-pose.pt`, enabled | Needed for phone rule and head blur |
+| `perception.features` | enabled, 2 s window, 1 s stride, min 3 frames, 0.5 visibility | Movement cues without guessing |
 | `perception.device` | `auto` -> CUDA if available else CPU | Graceful fallback |
 | `events.zone_entry` | enabled, debounce 3 frames, hysteresis 3, cooldown 10 s | Stable zone events |
 | `events.possible_phone_use` | enabled, **3.0 s** persistence, wrist/upper-body proximity | Conservative |
@@ -273,7 +274,7 @@ M2 implementation notes: `frames.jsonl` keeps embedded detections; `detections.j
 remain untracked. The annotated H.264 video is written at the effective processing FPS and applies
 head blur before drawing boxes/labels. YOLO checkpoints report a content-hash version
 (`sha256:<12>`) because Ultralytics does not expose a semantic model version; ByteTrack reports
-`version: null`. Pose remains absent from manifests until M6. The fake backend path is
+`version: null`. Pose was added in M6 and appears in manifests only when enabled. The fake backend path is
 `configs/fake.yaml`; a real YOLO smoke run on the synthetic clip also completed, but detection
 quality there is not meaningful.
 
@@ -350,7 +351,7 @@ Acceptance:
 - Dashboard smoke test with Streamlit AppTest or repository-level tests; manual browser check.
 - Commit/push.
 
-### M6 - Pose and movement cues (Tier B) - [ ]
+### M6 - Pose and movement cues (Tier B) - [x]
 
 Deliverables:
 
@@ -365,6 +366,18 @@ Acceptance:
 - Feature export on synthetic pose sequences; deterministic values tested.
 - Low-visibility windows produce `unknown` and no fabricated values.
 - Commit/push.
+
+M6 implementation notes: `YoloPoseEstimator` runs the configured pose checkpoint on the native
+frame and associates pose boxes to tracked person boxes by greedy IoU, so keypoints carry the
+same temporary track id as the detection. `FakePose` provides deterministic standing COCO-17 poses
+for tests and the demo. Keypoint confidence is stored as visibility; missing or non-finite
+coordinates are explicit nulls with visibility `0.0`. `features.jsonl` contains one
+`MovementFeatures` row per track/window with actual sample bounds, frame and pose-frame counts,
+visibility coverage, normalized keypoint displacement, centroid speed (pixels/s and normalized),
+median person height, posture, and model metadata. Posture uses a conservative hip-knee-ankle
+angle heuristic and stays `unknown` when evidence is insufficient. Head blur now prefers visible
+face keypoints with the bbox-top fallback. M6 acceptance uses the deterministic fake path because
+no real pilot clip is available (D-005).
 
 ### M7 - Remaining rules (Tier B/C) - [ ]
 

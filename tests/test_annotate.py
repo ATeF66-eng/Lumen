@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from lumen.config import HeadBlurConfig
+from lumen.perception import fake_keypoints
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame, blur_heads
 from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource
 
@@ -49,6 +50,22 @@ def test_blur_heads_changes_the_head_region_only() -> None:
     assert not np.array_equal(blurred[20:55, 40:140], frame[20:55, 40:140])
     assert np.array_equal(blurred[80:160, 40:140], frame[80:160, 40:140])
     assert np.array_equal(blurred[:, 0:30], frame[:, 0:30])
+
+
+def test_blur_heads_prefers_visible_face_keypoints() -> None:
+    rng = np.random.default_rng(11)
+    frame = rng.integers(0, 256, size=(200, 200, 3), dtype=np.uint8)
+    config = HeadBlurConfig(enabled=True, bbox_top_fraction=0.25, kernel=31)
+    bbox = (40.0, 20.0, 140.0, 160.0)
+    pose = fake_keypoints(bbox, track_id=1)
+
+    with_pose = blur_heads(frame, [person(bbox)], config, [pose])
+    fallback = blur_heads(frame, [person(bbox)], config)
+
+    # The face keypoints define a tighter head region than the bbox-top fallback.
+    assert not np.array_equal(with_pose[25:40, 75:105], frame[25:40, 75:105])
+    assert np.array_equal(with_pose[30:40, 42:60], frame[30:40, 42:60])
+    assert not np.array_equal(fallback[30:40, 42:60], frame[30:40, 42:60])
 
 
 def test_blur_disabled_leaves_pixels_unchanged() -> None:

@@ -57,9 +57,9 @@ A camera/zone resolution mismatch is a configuration error. Do not scale zones s
 
 Input: Python values from modules. Output: validated Pydantic v2 models and JSON Schemas.
 
-Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `Event`, `Zone`,
-`ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`, `EventEvidence`,
-`AuditEntry`.
+Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `MovementFeatures`,
+`Event`, `Zone`, `ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`,
+`EventEvidence`, `AuditEntry`.
 
 Invariants include: finite bboxes with positive area, confidence in `[0, 1]`, COCO-17 keypoint
 order, consistent timestamps, event end >= start, review timestamps for reviewed events, and
@@ -113,20 +113,24 @@ start/end, device, seed, Python/platform, and output paths.
 
 Model versions are `null` until a backend reports them. A YOLO checkpoint reports
 `sha256:<12 hex>` of the local weight file as its content identity; ByteTrack has no weight version
-and reports `null`. Pose models are absent from the manifest until M6 so the manifest never claims
-output that was not produced.
+and reports `null`. A pose model appears only when `perception.pose.enabled` is true, so the
+manifest never claims output that was not produced.
 
 Manifest counts are run summaries: `frames` and `detections` are totals, `tracked_persons` counts
-distinct temporary person track ids (not per-frame detections), and `phones` counts cell-phone
-detections.
+distinct temporary person track ids (not per-frame detections), `phones` counts cell-phone
+detections, `poses` counts frame-level keypoint records, and `feature_windows` counts emitted
+movement feature rows.
 
 ### `lumen.perception.base`
 
-Input: decoded frames. Output: `Detection` records, then the same records with temporary track ids.
+Input: decoded frames. Output: `Detection` records, the same records with temporary track ids, and
+optional COCO-17 `Keypoints` associated to those tracks.
 
-`Detector` and `Tracker` are Protocols. A detector returns boxes in the pixel space of the frame it
-receives and exposes `model_info`. A tracker preserves non-person detections unchanged, assigns
-per-camera ids only to person detections, and can be reset at run boundaries.
+`Detector`, `Tracker`, and `PoseEstimator` are Protocols. A detector returns boxes in the pixel
+space of the frame it receives and exposes `model_info`. A tracker preserves non-person detections
+unchanged, assigns per-camera ids only to person detections, and can be reset at run boundaries. A
+pose estimator receives tracked detections, returns keypoints for tracked persons only, and omits
+people without a usable pose. Keypoints that are not visible stay null with visibility `0.0`.
 
 ### `lumen.perception.detector` and `lumen.perception.tracker`
 
@@ -135,38 +139,50 @@ per-camera ids only to person detections, and can be reset at run boundaries.
 `ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are tracked. Unsupported
 tracker backends fail with a clear `PerceptionError` instead of silently falling back.
 
+### `lumen.perception.pose`
+
+`YoloPoseEstimator` lazily loads the configured pose checkpoint and runs it on the native frame.
+Pose-model boxes are matched to tracked person boxes by greedy IoU (`match_iou`); each detection
+and pose matches at most once, and unmatched poses are ignored because they have no temporary
+track identity. Keypoint confidence becomes visibility. Non-finite or zero-confidence coordinates
+become explicit nulls with visibility `0.0`.
+
 ### `lumen.perception.fake`
 
-`FakeDetector` and `FakeTracker` are deterministic, weight-free, and CPU-only. They are used by
-tests and the offline demo. The fake detector returns one moving person box by default or an
-explicit per-frame script.
+`FakeDetector`, `FakeTracker`, and `FakePose` are deterministic, weight-free, and CPU-only. They
+are used by tests and the offline demo. The fake detector returns one moving person box by default
+or an explicit per-frame script. The fake pose estimator returns a deterministic standing COCO-17
+pose for each tracked person, or an explicit per-frame script.
 
 ### `lumen.pipeline.annotate`
 
 Input: native frame, `FrameResult`, head-blur config. Output: rendered native frame or H.264 MP4.
 
-Head blur is applied to the top fraction of each person box before boxes and labels are drawn.
-Labels show temporary track id, class, and detector confidence; the HUD shows camera, video time,
-and the wall-clock timestamp or an explicit "unavailable" line. Annotated video is encoded at the
-effective processing FPS, so playback duration matches the sampled run.
+Head blur uses visible face keypoints when pose is available and otherwise falls back to the top
+fraction of each person box. It runs before boxes and labels are drawn. Labels show temporary
+track id, class, and detector confidence; the HUD shows camera, video time, and the wall-clock
+timestamp or an explicit "unavailable" line. Annotated video is encoded at the effective
+processing FPS, so playback duration matches the sampled run.
 
 ### `lumen.pipeline.run`
 
 Input: video path, camera id, `LoadedConfig`, optional start time or synthetic timestamp anchor,
-output dir, max frames, run id, and optional detector/tracker overrides for tests. Output: run
-directory containing `config.yaml`, `frames.jsonl`, `detections.jsonl`, `events.jsonl`,
-`annotated.mp4` when enabled, `clips/` and `keyframes/` when zones produce events, and
-`manifest.json`.
+output dir, max frames, run id, and optional detector/tracker/pose overrides for tests. Output: run
+directory containing `config.yaml`, `frames.jsonl`, `detections.jsonl`, `features.jsonl`,
+`events.jsonl`, `annotated.mp4` when enabled, `clips/` and `keyframes/` when zones produce events,
+and `manifest.json`.
 
-`frames.jsonl` contains one `FrameResult` per processed frame with detections embedded.
-`detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame and timestamp
-context for filtering and evaluation. `events.jsonl` is written whenever JSONL output is enabled,
-even when no zones are configured or no events are produced. Keypoints stay empty until M6. A
-failure after the video opens still writes a `failed` manifest. `frames.jsonl` and
-`detections.jsonl` are not written when `output.write_jsonl` is false; annotated video is skipped
-when `output.annotated_video` is false. Manifest outputs add `events`, `clips`, and `keyframes`
-when zones are configured, and counts include `events`, `evidence_clips`, `keyframes`, and the
-pre/post-roll frame counts.
+`frames.jsonl` contains one `FrameResult` per processed frame with detections and keypoints
+embedded. `detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame
+and timestamp context for filtering and evaluation. `features.jsonl` contains one
+`MovementFeatures` row per completed track window when `perception.features.enabled` is true.
+`events.jsonl` is written whenever JSONL output is enabled, even when no zones are configured or
+no events are produced. A failure after the video opens still writes a `failed` manifest.
+`frames.jsonl`, `detections.jsonl`, and `features.jsonl` are not written when
+`output.write_jsonl` is false; annotated video is skipped when `output.annotated_video` is false.
+Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those artifacts are
+produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
+and the pre/post-roll frame counts.
 
 ### `lumen.context.zones`
 
@@ -196,6 +212,20 @@ foot point is inside an enabled zone with `emit_entry: true`.
 
 The rule never tracks phones, never uses the bbox center, and never infers activity. Its
 `params` record the zone id/name/kind and the effective lifecycle settings.
+
+### `lumen.features.movement`
+
+Input: `FrameResult` records with tracked person detections and optional keypoints, plus the
+feature window/stride/minimum settings. Output: `MovementFeatures` records.
+
+The extractor buffers samples per temporary track and emits one window when enough video time has
+elapsed, then one trailing window at end of stream. Window start/end bounds describe the samples
+actually used. `frame_count` and `pose_frame_count` make sparse or pose-free windows visible.
+`visibility_coverage` is the mean keypoint visibility over pose samples. Normalized keypoint
+displacement and centroid speed are divided by median person height when available. Posture is
+`standing`, `sitting`, or `unknown`; low-visibility or ambiguous leg keypoints produce `unknown`
+and no guessed keypoint values. These records are observations about a track, not worker scores,
+intent, or productivity measures.
 
 ### `lumen.evidence`
 
@@ -256,15 +286,17 @@ manifest's wall-clock duration; p50/p95 latency comes from valid `processing_ms`
 Input: demo YAML, output directory, and `--force`. Output: a synthetic source video, a full run
 directory, and a `DemoResult`.
 
-The demo is deterministic, offline, and weight-free. It uses fake perception backends and an
-explicit synthetic timestamp anchor. The scenario includes a zone entry, a phone detection near
-the worker, and an empty station; only `zone_entry` is emitted in M3.
+The demo is deterministic, offline, and weight-free. It uses fake detector, tracker, and pose
+backends with an explicit synthetic timestamp anchor. The scenario includes a zone entry, a phone
+detection near the worker, and an empty station; only `zone_entry` is emitted in M3. M6 also writes
+deterministic pose keypoints and movement feature windows.
 
 ### `lumen.cli`
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented through M5: `run` (perception, events, evidence, optional DB persistence),
+Commands implemented through M6: `run` (perception, pose, features, events, evidence, optional DB
+persistence),
 `serve` (FastAPI), `dashboard` (Streamlit review UI), `purge` (old evidence cleanup), `demo`
 (offline synthetic scenario), `zones draw` (OpenCV polygon authoring), `export-schemas`,
 `validate-config`, `version`. Commands reserved for later milestones fail with exit code 2 and a
@@ -295,14 +327,24 @@ them.
 ```text
 Detector.detect(frame, *, frame_index, camera_id) -> list[Detection]
 Tracker.update(detections, *, frame=None) -> list[Detection]  # track_id populated
-PoseEstimator.estimate(frame, detections) -> list[Keypoints]  # M6
+PoseEstimator.estimate(frame, *, detections, frame_index, camera_id) -> list[Keypoints]
 ```
 
 Backends must be swappable (YOLO/ByteTrack first; RT-DETR/RTMPose/BoT-SORT later). Tests use
 `FakeDetector`/`FakeTracker`/`FakePose` and never require weights, network, or a GPU. ByteTrack
 requires the small `lap` dependency; it is declared in `pyproject.toml`.
 
-## 7. Storage/API contracts (M4+)
+## 7. Movement feature contract (M6+)
+
+- One row per temporary track and window, never one row per person identity.
+- Window bounds, frame count, and pose frame count are always present.
+- Keypoint-derived metrics are null when there are not enough visible keypoints.
+- Posture is `unknown` unless visible hip-knee-ankle geometry supports `standing` or `sitting`.
+- Box-only centroid speed may be present when pose is disabled; keypoint fields stay null.
+- Model metadata lists the detector, tracker, and pose model when enabled.
+- No field is a worker score, productivity measure, or intent prediction.
+
+## 8. Storage/API contracts (M4+)
 
 - `runs` stores the full `RunManifest` JSON plus indexed run id, camera, status, timestamps, output
   root, and frame count.
@@ -328,17 +370,19 @@ requires the small `lap` dependency; it is declared in `pyproject.toml`.
 
 The dashboard reads the same repository. It does not bypass review/audit logic.
 
-## 8. Privacy and safety invariants
+## 9. Privacy and safety invariants
 
 - No face recognition, face embeddings, face crops, audio, or cross-camera re-identification.
 - Track IDs are temporary, per-camera, and reset per run.
-- Head blur is on by default for all rendered video and evidence clips. It runs before boxes,
-  labels, or HUD text are drawn, so the underlying head pixels are not recoverable from the
-  rendered output.
+- Head blur is on by default for all rendered video and evidence clips. It uses visible face
+  keypoints when available and runs before boxes, labels, or HUD text are drawn, so the underlying
+  head pixels are not recoverable from the rendered output.
+- Movement features describe temporary tracks, not people; they are not worker scores,
+  productivity metrics, or intent inference.
 - No worker scoring, productivity metrics, intent inference, or machine/safety integration.
 - No restricted dataset downloads; only user-provided and synthetic data.
 
-## 9. Failure behavior
+## 10. Failure behavior
 
 - Invalid config: `ConfigError`, CLI exit 1, no partial success message.
 - Unreadable video: `VideoError`, CLI exit 1.

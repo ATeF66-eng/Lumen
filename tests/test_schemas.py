@@ -20,6 +20,8 @@ from lumen.schemas import (
     Keypoint,
     Keypoints,
     ModelInfo,
+    MovementFeatures,
+    Posture,
     ReviewStatus,
     RunManifest,
     RunStatus,
@@ -305,9 +307,53 @@ def test_run_manifest_requires_error_only_for_failed_runs() -> None:
         RunManifest(**common, status=RunStatus.COMPLETED, error="boom")
 
 
+def test_movement_features_keep_unknown_values_explicit() -> None:
+    record = MovementFeatures(
+        run_id="run-1",
+        camera_id="cam01",
+        track_id=3,
+        window_start_frame=10,
+        window_end_frame=20,
+        window_start_video_time_s=1.0,
+        window_end_video_time_s=2.0,
+        start_timestamp=None,
+        end_timestamp=None,
+        timestamp_source=TimestampSource.VIDEO_RELATIVE,
+        frame_count=5,
+        pose_frame_count=0,
+        visibility_coverage=None,
+        normalized_keypoint_displacement=None,
+        centroid_speed_px_s=12.5,
+        normalized_centroid_speed=None,
+        person_height_px=100.0,
+        posture=Posture.UNKNOWN,
+        model_info=[MODEL],
+    )
+    assert record.posture is Posture.UNKNOWN
+    assert record.visibility_coverage is None
+
+    with pytest.raises(ValidationError):
+        MovementFeatures(
+            **record.model_dump(exclude={"window_end_frame"}),
+            window_end_frame=9,
+        )
+    with pytest.raises(ValidationError):
+        MovementFeatures(
+            **record.model_dump(exclude={"pose_frame_count"}),
+            pose_frame_count=6,
+        )
+    with pytest.raises(ValidationError):
+        MovementFeatures(
+            **record.model_dump(
+                exclude={"timestamp_source", "start_timestamp", "end_timestamp"}
+            ),
+            timestamp_source=TimestampSource.CLI,
+        )
+
+
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 12
+    assert len(first) == 13
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")

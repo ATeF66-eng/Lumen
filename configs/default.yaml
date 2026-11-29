@@ -31,13 +31,23 @@ perception:
     tracker_yaml: bytetrack.yaml
     persist: false
   pose:
-    # Disabled until M6. The pipeline logs a warning if this is enabled.
-    enabled: false
+    # Pose and movement features are implemented in M6. Disable for detector-only runs.
+    enabled: true
     backend: yolo
     model: yolo11n-pose.pt
     confidence: 0.25
     imgsz: 640
     device: auto
+    # Pose boxes are associated to tracked person boxes by greedy IoU.
+    match_iou: 0.3
+  features:
+    # Sliding-window movement features. Keypoint fields stay null when pose is disabled.
+    enabled: true
+    window_s: 2.0
+    stride_s: 1.0
+    min_frames: 3
+    min_visibility: 0.5
+    posture_min_visibility: 0.5
 
 events:
   zone_entry:
@@ -71,6 +81,8 @@ evidence:
   head_blur:
     enabled: true
     bbox_top_fraction: 0.18
+    # Visible face keypoints define a tighter head region; otherwise the bbox fallback is used.
+    pose_keypoint_visibility: 0.5
     kernel: 31
     apply_to_annotated_video: true
     apply_to_evidence: true

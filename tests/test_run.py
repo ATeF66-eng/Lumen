@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,8 @@ from lumen.schemas import (
     EventStatus,
     EventType,
     FrameResult,
+    MovementFeatures,
+    Posture,
     RunManifest,
     RunStatus,
     TimestampSource,
@@ -35,6 +38,14 @@ def read_frames(path: Path) -> list[FrameResult]:
 def read_detections(path: Path) -> list[DetectionRecord]:
     return [
         DetectionRecord.model_validate_json(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def read_features(path: Path) -> list[MovementFeatures]:
+    return [
+        MovementFeatures.model_validate_json(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line
     ]
@@ -87,13 +98,79 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert manifest.outputs["frames"] == "frames.jsonl"
     assert manifest.outputs["detections"] == "detections.jsonl"
     assert "annotated_video" not in manifest.outputs
+    assert "features" not in manifest.outputs
+    assert result.features_path is None
     assert manifest.counts["frames"] == 15
     assert manifest.counts["detections"] == 15
     assert manifest.counts["tracked_persons"] == 1
     assert manifest.counts["phones"] == 0
+    assert manifest.counts["poses"] == 0
+    assert manifest.counts["feature_windows"] == 0
     assert [model.name for model in manifest.models] == ["fake-detector", "fake-tracker"]
     assert (result.output_dir / "config.yaml").exists()
     assert (result.output_dir / "manifest.json").exists()
+
+
+def test_pose_and_movement_features_are_written(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"] = {
+        "detector": {
+            "backend": "fake",
+            "model": "fake-detector",
+            "classes": ["person", "cell phone"],
+        },
+        "tracker": {"backend": "fake"},
+        "pose": {"enabled": True, "backend": "fake", "model": "fake-pose"},
+        "features": {
+            "enabled": True,
+            "window_s": 1.0,
+            "stride_s": 0.5,
+            "min_frames": 2,
+        },
+    }
+    config_path = tmp_path / "pose-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "pose-run",
+        max_frames=15,
+        probe_container=False,
+    )
+
+    assert result.features_path is not None
+    records = read_features(result.features_path)
+    assert len(records) == 5
+    assert all(record.track_id == 1 for record in records)
+    assert all(record.frame_count >= 2 for record in records)
+    assert all(record.pose_frame_count == record.frame_count for record in records)
+    assert all(record.posture is Posture.STANDING for record in records)
+    assert all(record.visibility_coverage == pytest.approx(0.95) for record in records)
+    assert all(record.normalized_keypoint_displacement is not None for record in records)
+    assert all(record.normalized_centroid_speed is not None for record in records)
+    assert records[-1].window_end_video_time_s == pytest.approx(2.8)
+    assert all(
+        [model.name for model in record.model_info]
+        == ["fake-detector", "fake-tracker", "fake-pose"]
+        for record in records
+    )
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.outputs["features"] == "features.jsonl"
+    assert manifest.counts["poses"] == 15
+    assert manifest.counts["feature_windows"] == len(records)
+    assert [model.name for model in manifest.models] == [
+        "fake-detector",
+        "fake-tracker",
+        "fake-pose",
+    ]
 
 
 def test_relative_run_has_null_wall_clock(

@@ -19,6 +19,8 @@ from lumen.schemas import (
     Event,
     EventStatus,
     EventType,
+    MovementFeatures,
+    Posture,
     ReviewStatus,
     RunManifest,
     RunStatus,
@@ -36,6 +38,14 @@ DEMO_CONFIG = ROOT / "configs" / "demo.yaml"
 def read_events(path: Path) -> list[Event]:
     return [
         Event.model_validate_json(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def read_features(path: Path) -> list[MovementFeatures]:
+    return [
+        MovementFeatures.model_validate_json(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line
     ]
@@ -76,10 +86,26 @@ def test_demo_runs_offline_and_produces_reviewable_evidence(
     assert manifest.timestamp_source is TimestampSource.SYNTHETIC
     assert manifest.outputs["events"] == "events.jsonl"
     assert manifest.outputs["clips"] == "clips"
+    assert manifest.outputs["features"] == "features.jsonl"
     assert manifest.counts["events"] == 1
     assert manifest.counts["evidence_clips"] == 1
     assert manifest.counts["phones"] > 0
     assert manifest.counts["keyframes"] >= 1
+    assert manifest.counts["poses"] > 0
+    assert manifest.counts["feature_windows"] > 0
+    assert [model.name for model in manifest.models] == [
+        "fake-detector",
+        "fake-tracker",
+        "fake-pose",
+    ]
+
+    assert run.features_path is not None
+    feature_records = read_features(run.features_path)
+    assert len(feature_records) == manifest.counts["feature_windows"]
+    assert all(record.pose_frame_count > 0 for record in feature_records)
+    assert all(record.posture is Posture.STANDING for record in feature_records)
+    assert all(record.timestamp_source is TimestampSource.SYNTHETIC for record in feature_records)
+    assert all(record.start_timestamp is not None for record in feature_records)
 
     capture = cv2.VideoCapture(str(clip))
     try:
