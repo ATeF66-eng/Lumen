@@ -24,6 +24,38 @@ def test_help_lists_commands() -> None:
     assert result.exit_code == 0
     assert "run" in result.output
     assert "export-schemas" in result.output
+    assert "demo" in result.output
+    assert "zones" in result.output
+
+
+def test_zones_help_lists_draw() -> None:
+    result = runner.invoke(app, ["zones", "--help"])
+    assert result.exit_code == 0
+    assert "draw" in result.output
+
+    result = runner.invoke(app, ["zones", "draw", "--help"])
+    assert result.exit_code == 0
+    assert "--video" in result.output
+    assert "--camera-id" in result.output
+
+
+def test_demo_command(tmp_path: Path) -> None:
+    output_dir = tmp_path / "demo"
+    result = runner.invoke(
+        app,
+        [
+            "demo",
+            "--config",
+            "configs/demo.yaml",
+            "--output-dir",
+            str(output_dir),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (output_dir / "manifest.json").exists()
+    assert (output_dir / "events.jsonl").exists()
+    assert "event(s)" in result.output
+    assert "Evidence clips:" in result.output
 
 
 def test_export_schemas(tmp_path: Path) -> None:

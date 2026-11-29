@@ -153,9 +153,9 @@ src/lumen/
   cli.py                 Typer entry point
   ingestion/             video.py, sampling.py, camera.py
   perception/            base.py, detector.py, tracker.py, pose.py, fake.py
-  context/               zones.py, workstation.py
-  events/                engine.py, lifecycle.py, rules/{zone_entry,phone_use,absence,inactivity}.py
-  evidence/              clips.py, blur.py, keyframes.py
+  context/               zones.py, draw.py
+  events/                lifecycle.py, rules/{zone_entry,phone_use,absence,inactivity}.py
+  evidence/              clips.py, blur.py, keyframes.py, writer.py
   pipeline/              run.py, manifest.py, writers.py
   api/                   app.py, db.py, models.py, repository.py, auth.py, audit.py
   dashboard/             app.py
@@ -277,7 +277,7 @@ head blur before drawing boxes/labels. YOLO checkpoints report a content-hash ve
 `configs/fake.yaml`; a real YOLO smoke run on the synthetic clip also completed, but detection
 quality there is not meaningful.
 
-### M3 - Zones, zone events, evidence, demo (Tier A) - [ ]
+### M3 - Zones, zone events, evidence, demo (Tier A) - [x]
 
 Deliverables:
 
@@ -298,6 +298,19 @@ Acceptance:
 - Debounce/hysteresis/cooldown/merge tests pass; foot-point boundary tests pass; blur test
   verifies the head region changes and the rest does not.
 - Commit/push.
+
+M3 implementation notes: zone containment uses shapely prepared geometry `covers`, so points on a
+polygon boundary count as inside and a foot point exactly on a zone edge is not lost. Disabled
+zones and zones with `emit_entry: false` never produce observations. The event engine keys events
+by rule, zone, and temporary track id, and exports only after hysteresis closes the event or the
+run ends (`open_at_end`). Evidence uses a raw-frame ring buffer; the render callback is applied
+only when a clip is finalized, so pre-roll frames keep the same blur/annotation policy as live
+frames. Keyframes are the first, peak-confidence, and last active frames, deduplicated by time.
+`lumen zones draw` is an OpenCV desktop tool; it saves camera-specific native-pixel YAML and fails
+with a clear message when no display is available. The demo uses an explicit
+`timestamp_source: synthetic` anchor, short pre/post-roll (2 s / 3 s), and fake backends; the
+phone and absence rules remain disabled because they belong to M7. M3 acceptance runs on the
+synthetic demo because no real pilot clip is available (D-005).
 
 ### M4 - API and storage (Tier A) - [ ]
 

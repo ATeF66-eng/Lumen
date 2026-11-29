@@ -15,6 +15,9 @@ import typer
 
 from lumen import __version__
 from lumen.config import ConfigError, load_config
+from lumen.context.draw import draw_zones_interactive
+from lumen.context.zones import ZoneError
+from lumen.demo import DemoError, run_demo
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
@@ -119,6 +122,10 @@ def run(
     typer.echo(f"Manifest: {result.manifest_path}")
     if result.detections_path is not None:
         typer.echo(f"Detections: {result.detections_path}")
+    if result.events_path is not None:
+        typer.echo(f"Events: {result.events_path} ({result.event_count})")
+    if result.clips_dir is not None:
+        typer.echo(f"Evidence clips: {result.clips_dir}")
     if result.annotated_video_path is not None:
         typer.echo(f"Annotated video: {result.annotated_video_path}")
 
@@ -175,14 +182,82 @@ def dashboard(
     _not_implemented("dashboard", "M5")
 
 
+zones_app = typer.Typer(
+    name="zones",
+    help="Zone authoring tools.",
+    no_args_is_help=True,
+)
+app.add_typer(zones_app, name="zones")
+
+
+@zones_app.command("draw")
+def zones_draw(
+    video: Annotated[
+        Path,
+        typer.Option("--video", exists=True, dir_okay=False, readable=True, help="Source video."),
+    ],
+    camera_id: Annotated[str, typer.Option("--camera-id", help="Camera id for the zones file.")],
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output YAML path; defaults to configs/zones/<camera>.yaml."),
+    ] = None,
+) -> None:
+    """Draw native-pixel zone polygons on the first video frame."""
+    safe_camera = "".join(char if char.isalnum() or char in "-_" else "_" for char in camera_id)
+    out_path = out or Path("configs/zones") / f"{safe_camera or 'camera'}.yaml"
+    typer.echo("Left-click points, right-click/Enter to finish a zone, s to save, q to cancel.")
+    try:
+        zones = draw_zones_interactive(
+            video_path=video,
+            camera_id=camera_id,
+            out_path=out_path,
+        )
+    except (ZoneError, VideoError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    if zones is None:
+        typer.echo("Zone drawing cancelled; no file written.")
+        return
+    typer.echo(f"Saved {len(zones.zones)} zone(s) to {out_path}")
+    typer.echo(
+        "Reference the file from a run config with context.zones_file, then rerun without "
+        "changing the model."
+    )
+
+
 @app.command()
 def demo(
-    output_dir: Annotated[Path | None, typer.Option("--output-dir")] = None,
-    force: Annotated[bool, typer.Option("--force")] = False,
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Demo run configuration.",
+        ),
+    ] = Path("configs/demo.yaml"),
+    output_dir: Annotated[
+        Path,
+        typer.Option("--output-dir", help="Demo output directory; replaced only with --force."),
+    ] = Path("outputs/demo"),
+    force: Annotated[bool, typer.Option("--force", help="Replace a non-empty demo output.")] = False,
 ) -> None:
-    """Run the fully synthetic offline demo (planned for M3)."""
-    _ = (output_dir, force)
-    _not_implemented("demo", "M3")
+    """Run the fully synthetic offline demo with fake perception backends."""
+    configure_logging(level="INFO", fmt="text")
+    try:
+        result = run_demo(config_path=config, output_dir=output_dir, force=force)
+    except (DemoError, ConfigError, VideoError, PerceptionError, ValueError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    run = result.run
+    typer.echo(f"Demo source: {result.source_video}")
+    typer.echo(f"Run {run.run_id}: {run.processed_frames} frames, {run.event_count} event(s)")
+    typer.echo(f"Output: {run.output_dir}")
+    typer.echo(f"Manifest: {run.manifest_path}")
+    if run.events_path is not None:
+        typer.echo(f"Events: {run.events_path}")
+    if run.clips_dir is not None:
+        typer.echo(f"Evidence clips: {run.clips_dir}")
+    typer.echo("Open the clips in a browser or video player; head blur is applied by default.")
 
 
 @app.command()

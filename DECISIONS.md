@@ -194,3 +194,53 @@ and `track_id: null`. This avoids treating a phone as a persistent object track 
 future phone-use rule anchored to the person track. The `lap` dependency is declared because
 ByteTrack requires it. BoT-SORT is accepted by the config schema but rejected at runtime until a
 later milestone implements it; there is no silent fallback.
+
+## D-020 - Zone containment is boundary-inclusive and foot-point based
+
+- Date: 2026-11-29
+- Status: accepted
+
+Zone containment uses shapely prepared polygons with `covers` on the bbox bottom-center foot
+point `((x1+x2)/2, y2)`. A point exactly on a polygon boundary counts as inside; this avoids
+frame-to-frame flicker when a worker stands on a painted line. Polygons are validated for finite
+coordinates, positive area, and non-self-intersection, and must lie within the configured camera
+resolution. Disabled zones and zones with `emit_entry: false` are skipped entirely. A camera or
+resolution mismatch is a configuration error, never a silent scale.
+
+## D-021 - Event lifecycle opens on debounce and exports only closed events
+
+- Date: 2026-11-29
+- Status: accepted
+
+The shared event engine keys an event by `(rule_id, camera_id, track_id, zone_id/workstation_id)`.
+Debounce counts consecutive active frames before opening; the event start is the first frame of
+the active streak, not the frame that crossed the threshold. Hysteresis counts consecutive
+inactive frames before closing; the event end is the last active frame. Cooldown suppresses a new
+event for the same key for a configured period after close. Consecutive active hits merge into one
+open event. Closed events are exported immediately; events still open at EOF are exported with
+`open_at_end`. The engine exposes the event ids observed on the current frame so evidence only
+updates keyframes on frames where the event is actually active.
+
+## D-022 - Evidence clips and keyframes are review artifacts, not training data
+
+- Date: 2026-11-29
+- Status: accepted
+
+Each event gets one H.264 MP4 clip with the configured pre-roll and post-roll at the effective
+processing FPS, plus up to three JPEG keyframes: first active, peak-confidence active, and last
+active, deduplicated by time. Clips are rendered from a raw-frame ring buffer through the same
+blur/annotation policy as the annotated video, so pre-roll frames cannot leak unblurred heads.
+Evidence paths are run-relative and validated without `..`. Evidence is written for human review;
+it is not a face or identity dataset, and no cross-camera linkage is stored.
+
+## D-023 - The offline demo is synthetic and explicitly labeled
+
+- Date: 2026-11-29
+- Status: accepted
+
+`lumen demo` generates its own synthetic video, detection script, zones, and workstation profile,
+then runs the real ingestion/event/evidence pipeline with `FakeDetector`/`FakeTracker`. It uses a
+fixed synthetic timestamp anchor (`timestamp_source: synthetic`) and never downloads weights or
+touches the network. The scenario intentionally shows a phone near the worker and an empty station
+after the worker leaves, but the phone and absence rules stay disabled until M7; M3 only emits the
+`zone_entry` candidate. Demo output is written under `outputs/` and is gitignored.

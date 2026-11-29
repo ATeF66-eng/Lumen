@@ -1,0 +1,16 @@
+# Example workstation profile for a 1280x720 camera.
+# Workstation rules that consume expected occupancy arrive in M7; M3 only validates and records
+# the profile.
+schema_version: "1.0"
+id: station_1
+name: "Assembly station 1"
+camera_id: cam01
+zone_ids: ["assembly_station"]
+expected_occupancy:
+  - days: ["mon", "tue", "wed", "thu", "fri"]
+    start_time: "08:00"
+    end_time: "17:00"
+    timezone: "UTC"
+stationary_task: false
+rule_overrides: {}
+notes: "Example profile. Replace the occupancy window with the site's actual shift."

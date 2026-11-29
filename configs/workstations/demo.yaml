@@ -1,0 +1,10 @@
+# Synthetic demo workstation profile. No workstation rule runs in M3.
+schema_version: "1.0"
+id: station_a
+name: "Assembly station A"
+camera_id: demo-cam
+zone_ids: ["assembly_station"]
+expected_occupancy: []
+stationary_task: true
+rule_overrides: {}
+notes: "Synthetic profile. Inactivity stays disabled and is not inferred from stillness."

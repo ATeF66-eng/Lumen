@@ -1,0 +1,19 @@
+# Synthetic demo zone. Coordinates are native pixels for the 640x360 demo video.
+schema_version: "1.0"
+camera_id: demo-cam
+resolution: [640, 360]
+zones:
+  - schema_version: "1.0"
+    id: assembly_station
+    name: "Assembly station A"
+    camera_id: demo-cam
+    resolution: [640, 360]
+    polygon:
+      - [360, 120]
+      - [600, 120]
+      - [600, 340]
+      - [360, 340]
+    kind: station
+    emit_entry: true
+    enabled: true
+    notes: "Synthetic workstation zone used by the offline demo."

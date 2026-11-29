@@ -19,6 +19,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
     SCHEMA_VERSION,
     CameraMetadata,
@@ -343,6 +344,10 @@ def load_config(path: Path, *, check_files: bool = True) -> LoadedConfig:
             raise ConfigError(f"zones file does not exist: {zones_path}")
         zones_payload = _read_yaml(zones_path)
         zones = _load_model(ZonesFile, zones_payload, zones_path)
+        try:
+            validate_zones_file(zones)
+        except ZoneError as exc:
+            raise ConfigError(f"invalid zones file {zones_path}: {exc}") from exc
         if zones.camera_id != config.camera.id:
             raise ConfigError(
                 f"zones file camera_id {zones.camera_id!r} does not match "

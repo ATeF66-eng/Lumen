@@ -436,6 +436,16 @@ class Zone(LumenModel):
                 raise ValueError("polygon coordinates must be non-negative native pixels")
         return points
 
+    @model_validator(mode="after")
+    def _within_resolution(self) -> Zone:
+        width, height = self.resolution
+        for x, y in self.polygon:
+            if x > width or y > height:
+                raise ValueError(
+                    f"polygon point ({x}, {y}) lies outside resolution {width}x{height}"
+                )
+        return self
+
 
 class ZonesFile(LumenModel):
     """A camera-specific zones YAML document."""
@@ -444,6 +454,13 @@ class ZonesFile(LumenModel):
     camera_id: str = Field(min_length=1)
     resolution: tuple[int, int]
     zones: list[Zone] = Field(default_factory=list)
+
+    @field_validator("resolution")
+    @classmethod
+    def _valid_resolution(cls, value: tuple[int, int]) -> tuple[int, int]:
+        if value[0] <= 0 or value[1] <= 0:
+            raise ValueError("resolution must contain positive integers")
+        return value
 
     @model_validator(mode="after")
     def _consistent(self) -> ZonesFile:

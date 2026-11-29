@@ -2,62 +2,19 @@
 
 from __future__ import annotations
 
-import logging
-from pathlib import Path
-
 import cv2
-import imageio_ffmpeg
 import numpy as np
 
 from lumen.config import HeadBlurConfig
+from lumen.evidence.blur import blur_heads, clip_bbox
+from lumen.evidence.writer import AnnotationWriter
 from lumen.schemas import Detection, FrameResult
-
-logger = logging.getLogger(__name__)
 
 _PERSON_COLOR = (0, 200, 0)
 _PHONE_COLOR = (0, 165, 255)
 _OTHER_COLOR = (255, 200, 0)
 
-
-def _clip_bbox(
-    bbox: tuple[float, float, float, float],
-    width: int,
-    height: int,
-) -> tuple[int, int, int, int] | None:
-    x1 = max(0, min(int(round(bbox[0])), width - 1))
-    y1 = max(0, min(int(round(bbox[1])), height - 1))
-    x2 = max(0, min(int(round(bbox[2])), width))
-    y2 = max(0, min(int(round(bbox[3])), height))
-    if x2 <= x1 or y2 <= y1:
-        return None
-    return (x1, y1, x2, y2)
-
-
-def blur_heads(
-    frame: np.ndarray,
-    detections: list[Detection],
-    config: HeadBlurConfig,
-) -> np.ndarray:
-    """Blur the top fraction of every person box. Returns a new frame."""
-    rendered = frame.copy()
-    if not config.enabled:
-        return rendered
-    height, width = rendered.shape[:2]
-    for detection in detections:
-        if detection.class_name != "person":
-            continue
-        box = _clip_bbox(detection.bbox, width, height)
-        if box is None:
-            continue
-        x1, y1, x2, y2 = box
-        head_height = max(1, int(round((y2 - y1) * config.bbox_top_fraction)))
-        head = rendered[y1 : min(y1 + head_height, y2), x1:x2]
-        if head.size == 0:
-            continue
-        rendered[y1 : min(y1 + head_height, y2), x1:x2] = cv2.GaussianBlur(
-            head, (config.kernel, config.kernel), 0
-        )
-    return rendered
+__all__ = ["AnnotationWriter", "annotate_frame", "blur_heads"]
 
 
 def _label(detection: Detection) -> str:
@@ -99,7 +56,7 @@ def _draw_label(
 
 
 def _draw_hud(frame: FrameResult, rendered: np.ndarray) -> None:
-    height, width = rendered.shape[:2]
+    width = rendered.shape[1]
     scale = max(0.45, min(1.0, width / 1280.0))
     font = cv2.FONT_HERSHEY_SIMPLEX
     thickness = max(1, int(round(scale * 2)))
@@ -135,17 +92,20 @@ def annotate_frame(
     frame: np.ndarray,
     frame_result: FrameResult,
     head_blur: HeadBlurConfig,
+    *,
+    apply_blur: bool | None = None,
 ) -> np.ndarray:
-    """Render boxes, ids, confidence, and time onto a native frame."""
-    rendered = (
-        blur_heads(frame, frame_result.detections, head_blur)
-        if head_blur.apply_to_annotated_video
-        else frame.copy()
-    )
+    """Render boxes, ids, confidence, and time onto a native frame.
+
+    ``apply_blur`` overrides the config's annotated-video switch. Evidence clips pass their own
+    ``apply_to_evidence`` setting through this argument.
+    """
+    should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
+    rendered = blur_heads(frame, frame_result.detections, head_blur) if should_blur else frame.copy()
     height, width = rendered.shape[:2]
     scale = max(0.4, min(1.0, width / 1280.0))
     for detection in frame_result.detections:
-        box = _clip_bbox(detection.bbox, width, height)
+        box = clip_bbox(detection.bbox, width, height)
         if box is None:
             continue
         x1, y1, x2, y2 = box
@@ -159,71 +119,3 @@ def annotate_frame(
         _draw_label(rendered, _label(detection), x1, y1, color, scale)
     _draw_hud(frame_result, rendered)
     return rendered
-
-
-class AnnotationWriter:
-    """Stream annotated BGR frames into an H.264 MP4 using imageio-ffmpeg."""
-
-    def __init__(
-        self,
-        path: Path,
-        size: tuple[int, int],
-        fps: float,
-        *,
-        codec: str = "libx264",
-        crf: int = 23,
-        preset: str = "veryfast",
-        ffmpeg_log_level: str = "warning",
-    ) -> None:
-        """Open an encoder. ``size`` is ``(width, height)`` in pixels."""
-        if size[0] <= 0 or size[1] <= 0:
-            raise ValueError("annotation size must be positive")
-        if fps <= 0:
-            raise ValueError("annotation fps must be positive")
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._size = size
-        self._closed = False
-        output_params = ["-crf", str(crf), "-preset", preset] if codec == "libx264" else []
-        self._writer = imageio_ffmpeg.write_frames(
-            str(self.path),
-            size,
-            pix_fmt_in="rgb24",
-            pix_fmt_out="yuv420p",
-            fps=fps,
-            quality=None,
-            codec=codec,
-            macro_block_size=2,
-            ffmpeg_log_level=ffmpeg_log_level,
-            output_params=output_params,
-        )
-        self._writer.send(None)
-        logger.info(
-            "annotated video opened",
-            extra={"context": {"path": str(self.path), "size": list(size), "fps": fps}},
-        )
-
-    def write(self, frame: np.ndarray) -> None:
-        """Encode one BGR frame."""
-        if self._closed:
-            raise RuntimeError("cannot write to a closed AnnotationWriter")
-        height, width = frame.shape[:2]
-        if (width, height) != self._size:
-            raise ValueError(
-                f"annotation frame size {(width, height)} does not match encoder size {self._size}"
-            )
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        self._writer.send(np.ascontiguousarray(rgb))
-
-    def close(self) -> None:
-        """Finish the video. Safe to call more than once."""
-        if self._closed:
-            return
-        self._closed = True
-        self._writer.close()
-
-    def __enter__(self) -> AnnotationWriter:
-        return self
-
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        self.close()

@@ -1,0 +1,36 @@
+# Example camera-specific zones for a 1280x720 camera.
+# Copy this file, adjust the polygons to the camera view, and reference it from a run config:
+#   context:
+#     zones_file: zones/example_cam01.yaml
+schema_version: "1.0"
+camera_id: cam01
+resolution: [1280, 720]
+zones:
+  - schema_version: "1.0"
+    id: assembly_station
+    name: "Assembly station"
+    camera_id: cam01
+    resolution: [1280, 720]
+    polygon:
+      - [760, 250]
+      - [1180, 250]
+      - [1180, 690]
+      - [760, 690]
+    kind: station
+    emit_entry: true
+    enabled: true
+    notes: "Example workstation polygon; replace with coordinates from your camera."
+  - schema_version: "1.0"
+    id: walkway
+    name: "Walkway"
+    camera_id: cam01
+    resolution: [1280, 720]
+    polygon:
+      - [80, 480]
+      - [700, 430]
+      - [720, 650]
+      - [100, 700]
+    kind: walkway
+    emit_entry: true
+    enabled: true
+    notes: "Example walkway polygon; zone_entry candidates are informational."

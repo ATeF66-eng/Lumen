@@ -1,7 +1,7 @@
-"""Phase 1 run pipeline: video -> detections -> tracks -> annotated evidence + manifest.
+"""Phase 1 run pipeline: video -> detections -> tracks -> zone events -> evidence + manifest.
 
-M2 extends the M1 run layout with flat detection rows and an annotated H.264 video. Zones,
-events, and evidence clips remain later milestones; this module must not invent them.
+M3 adds zone-entry candidates, evidence clips/keyframes, and event output on top of the M2
+detection/tracking run. Later rule families remain out of scope until M7.
 """
 
 from __future__ import annotations
@@ -15,7 +15,10 @@ from time import perf_counter
 from uuid import uuid4
 
 from lumen.config import ConfigError, LoadedConfig, get_settings
-from lumen.ingestion.camera import TimestampMapper, resolve_timestamp_anchor
+from lumen.context.zones import ZoneIndex
+from lumen.events import EventEngine, ZoneEntryRule
+from lumen.evidence import EvidenceManager
+from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoReader
 from lumen.perception.base import Detector, Tracker
@@ -26,6 +29,8 @@ from lumen.pipeline.writers import JsonlWriter
 from lumen.schemas import (
     Detection,
     DetectionRecord,
+    Event,
+    EventEvidence,
     FrameResult,
     ModelInfo,
     RunStatus,
@@ -46,6 +51,9 @@ class RunResult:
     processed_frames: int
     detections_path: Path | None = None
     annotated_video_path: Path | None = None
+    events_path: Path | None = None
+    event_count: int = 0
+    clips_dir: Path | None = None
 
 
 def make_run_id(now: datetime | None = None) -> str:
@@ -82,6 +90,7 @@ def run_ingestion(
     camera_id: str,
     loaded_config: LoadedConfig,
     start_time: str | None = None,
+    timestamp_anchor: TimestampAnchor | None = None,
     output_dir: Path | None = None,
     max_frames: int | None = None,
     run_id: str | None = None,
@@ -89,13 +98,15 @@ def run_ingestion(
     detector: Detector | None = None,
     tracker: Tracker | None = None,
 ) -> RunResult:
-    """Read a video, run perception, write frame/detection records and an annotated video.
+    """Read a video, run perception, write detections, zone events, evidence, and a manifest.
 
     Args:
         video_path: Recorded video to process.
         camera_id: Must match the configured camera id.
         loaded_config: Validated YAML configuration and context files.
         start_time: Optional ISO 8601 wall-clock start with a timezone.
+        timestamp_anchor: Optional pre-resolved anchor, used by the synthetic demo. Mutually
+            exclusive with ``start_time``.
         output_dir: Exact output directory. Defaults to ``<LUMEN_OUTPUT_DIR>/<run_id>``.
         max_frames: Optional limit on processed frames.
         run_id: Optional run id, mainly for deterministic tests and the demo.
@@ -110,6 +121,7 @@ def run_ingestion(
         ConfigError: If the camera id or configuration is inconsistent with the run.
         VideoError: If the video cannot be opened or decoded.
         PerceptionError: If a detector or tracker backend cannot be configured or run.
+        EvidenceError: If evidence clips or keyframes cannot be encoded.
     """
     config = loaded_config.config
     if camera_id != config.camera.id:
@@ -118,6 +130,8 @@ def run_ingestion(
         )
     if max_frames is not None and max_frames < 1:
         raise ValueError("max_frames must be at least 1")
+    if start_time is not None and timestamp_anchor is not None:
+        raise ValueError("start_time and timestamp_anchor are mutually exclusive")
 
     video_path = Path(video_path).resolve()
     started_at = utcnow()
@@ -125,9 +139,12 @@ def run_ingestion(
     out_dir = _resolve_output_dir(output_dir, run_id)
     frames_path = out_dir / "frames.jsonl" if config.output.write_jsonl else None
     detections_path = out_dir / "detections.jsonl" if config.output.write_jsonl else None
+    events_path = out_dir / "events.jsonl" if config.output.write_jsonl else None
     annotated_path = out_dir / "annotated.mp4" if config.output.annotated_video else None
 
-    anchor = resolve_timestamp_anchor(start_time, video_path, probe_container=probe_container)
+    anchor = timestamp_anchor or resolve_timestamp_anchor(
+        start_time, video_path, probe_container=probe_container
+    )
     mapper = TimestampMapper(anchor)
 
     with VideoReader(video_path) as reader:
@@ -156,8 +173,20 @@ def run_ingestion(
             outputs["frames"] = "frames.jsonl"
         if detections_path is not None:
             outputs["detections"] = "detections.jsonl"
+        if events_path is not None:
+            outputs["events"] = "events.jsonl"
         if annotated_path is not None:
             outputs["annotated_video"] = "annotated.mp4"
+
+        effective_fps = SamplingSchedule(
+            reader.metadata.fps, config.ingestion.target_fps
+        ).effective_fps
+        zone_index = ZoneIndex(loaded_config.zones) if loaded_config.zones is not None else None
+        if zone_index is not None:
+            (out_dir / "clips").mkdir(parents=True, exist_ok=True)
+            (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
+            outputs["clips"] = "clips"
+            outputs["keyframes"] = "keyframes"
 
         processed_frames = 0
         detection_count = 0
@@ -169,7 +198,13 @@ def run_ingestion(
         error: Exception | None = None
         frames_writer = JsonlWriter(frames_path) if frames_path is not None else None
         detections_writer = JsonlWriter(detections_path) if detections_path is not None else None
+        events_writer = JsonlWriter(events_path) if events_path is not None else None
         annotation_writer: AnnotationWriter | None = None
+        evidence_manager: EvidenceManager | None = None
+        event_engine: EventEngine | None = None
+        zone_rule: ZoneEntryRule | None = None
+        closed_events: list[Event] = []
+        evidence_map: dict[str, EventEvidence] = {}
 
         logger.info(
             "run started",
@@ -182,6 +217,7 @@ def run_ingestion(
                     "target_fps": config.ingestion.target_fps,
                     "detector": config.perception.detector.backend,
                     "tracker": config.perception.tracker.backend,
+                    "zones": len(zone_index.zones) if zone_index is not None else 0,
                 }
             },
         )
@@ -201,13 +237,35 @@ def run_ingestion(
                     "keypoints will be empty"
                 )
             if annotated_path is not None:
-                effective_fps = SamplingSchedule(
-                    reader.metadata.fps, config.ingestion.target_fps
-                ).effective_fps
                 annotation_writer = AnnotationWriter(
                     annotated_path,
                     (reader.metadata.width, reader.metadata.height),
                     effective_fps,
+                    codec=config.output.codec,
+                    crf=config.output.crf,
+                    preset=config.output.preset,
+                )
+            if zone_index is not None:
+                zone_rule = ZoneEntryRule(config.events.zone_entry, zone_index)
+                event_engine = EventEngine(
+                    run_id=run_id,
+                    camera_id=camera_id,
+                    timestamp_mapper=mapper,
+                    models=models,
+                )
+                evidence_manager = EvidenceManager(
+                    output_dir=out_dir,
+                    size=(reader.metadata.width, reader.metadata.height),
+                    fps=effective_fps,
+                    pre_roll_s=config.evidence.pre_roll_s,
+                    post_roll_s=config.evidence.post_roll_s,
+                    keyframes=config.evidence.keyframes,
+                    render=lambda image, result: annotate_frame(
+                        image,
+                        result,
+                        config.evidence.head_blur,
+                        apply_blur=config.evidence.head_blur.apply_to_evidence,
+                    ),
                     codec=config.output.codec,
                     crf=config.output.crf,
                     preset=config.output.preset,
@@ -263,6 +321,22 @@ def run_ingestion(
                                 model=detection.model,
                             )
                         )
+
+                if event_engine is not None and zone_rule is not None:
+                    observations = zone_rule.observe(frame_result)
+                    update = event_engine.update(observations, sample.video_time_s)
+                    if evidence_manager is not None:
+                        evidence_manager.observe(
+                            sample.original,
+                            frame_result,
+                            opened=update.opened,
+                            active_event_ids=update.active,
+                        )
+                    for event in update.closed:
+                        if evidence_manager is not None:
+                            evidence_manager.mark_closed(event)
+                        closed_events.append(event)
+
                 if annotation_writer is not None:
                     annotation_writer.write(
                         annotate_frame(
@@ -283,16 +357,35 @@ def run_ingestion(
                     1 for detection in tracked if detection.class_name == "cell phone"
                 )
                 last_video_time_s = sample.video_time_s
+
+            if event_engine is not None:
+                closed_events.extend(event_engine.finalize())
+            if evidence_manager is not None:
+                evidence_map = evidence_manager.finalize()
+
+            for event in closed_events:
+                evidence = evidence_map.get(event.event_id)
+                if evidence is not None:
+                    event = event.model_copy(update={"evidence": evidence})
+                if events_writer is not None:
+                    events_writer.write(event)
         except Exception as exc:
             error = exc
         finally:
-            for writer in (annotation_writer, frames_writer, detections_writer):
+            for writer in (annotation_writer, frames_writer, detections_writer, events_writer):
                 if writer is None:
                     continue
                 try:
                     writer.close()
                 except Exception as exc:  # pragma: no cover - encoder/close failure path
                     logger.exception("failed to close an output writer")
+                    if error is None:
+                        error = exc
+            if evidence_manager is not None:
+                try:
+                    evidence_manager.close()
+                except Exception as exc:  # pragma: no cover - encoder/close failure path
+                    logger.exception("failed to close evidence clips")
                     if error is None:
                         error = exc
 
@@ -302,7 +395,11 @@ def run_ingestion(
             "tracked_persons": len(tracked_person_ids),
             "phones": phone_detections,
             "poses": 0,
-            "events": 0,
+            "events": len(closed_events),
+            "evidence_clips": len(evidence_map),
+            "keyframes": sum(len(evidence.keyframe_paths) for evidence in evidence_map.values()),
+            "evidence_pre_roll_frames": int(round(config.evidence.pre_roll_s * effective_fps)),
+            "evidence_post_roll_frames": int(round(config.evidence.post_roll_s * effective_fps)),
         }
         if error is not None:
             failed = build_manifest(
@@ -353,6 +450,8 @@ def run_ingestion(
                 "processed_frames": processed_frames,
                 "detections": detection_count,
                 "tracked_persons": len(tracked_person_ids),
+                "events": len(closed_events),
+                "evidence_clips": len(evidence_map),
                 "output_dir": str(out_dir),
             }
         },
@@ -365,4 +464,7 @@ def run_ingestion(
         processed_frames=processed_frames,
         detections_path=detections_path,
         annotated_video_path=annotated_path,
+        events_path=events_path,
+        event_count=len(closed_events),
+        clips_dir=(out_dir / "clips") if zone_index is not None else None,
     )

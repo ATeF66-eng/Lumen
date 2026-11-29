@@ -1,0 +1,91 @@
+# Fully offline demo configuration. Fake perception backends, no weights, no network.
+schema_version: "1.0"
+seed: 42
+
+camera:
+  id: demo-cam
+  name: "Synthetic demo camera"
+  location: "Synthetic assembly cell"
+  resolution: [640, 360]
+  timezone: "UTC"
+  fps: 10.0
+
+ingestion:
+  target_fps: 5.0
+  max_inference_width: 1280
+
+perception:
+  detector:
+    backend: fake
+    model: fake-detector
+    classes: ["person", "cell phone"]
+    confidence: 0.25
+    iou: 0.5
+    imgsz: 640
+    device: cpu
+    half: false
+    max_det: 100
+  tracker:
+    backend: fake
+    tracker_yaml: bytetrack.yaml
+    persist: false
+  pose:
+    enabled: false
+    backend: fake
+    model: fake-pose
+    confidence: 0.25
+    imgsz: 640
+    device: cpu
+
+events:
+  zone_entry:
+    enabled: true
+    debounce_frames: 3
+    hysteresis_frames: 3
+    cooldown_s: 10.0
+  possible_phone_use:
+    # The demo shows a phone near the worker, but the phone rule lands in M7.
+    enabled: false
+    persistence_s: 3.0
+    wrist_distance_person_heights: 0.35
+    min_wrist_visibility: 0.5
+    cooldown_s: 30.0
+  unexpected_absence:
+    # The station is left empty, but the absence rule lands in M7.
+    enabled: false
+    threshold_s: 30.0
+    require_trusted_clock: true
+  inactivity_candidate:
+    enabled: false
+    threshold_s: 60.0
+    movement_threshold: 0.01
+    cooldown_s: 60.0
+    require_pose: true
+
+evidence:
+  # Short rolls keep the demo quick while still showing context around the event.
+  pre_roll_s: 2.0
+  post_roll_s: 3.0
+  keyframes: true
+  head_blur:
+    enabled: true
+    bbox_top_fraction: 0.18
+    kernel: 31
+    apply_to_annotated_video: true
+    apply_to_evidence: true
+
+output:
+  annotated_video: true
+  write_jsonl: true
+  write_db: false
+  codec: libx264
+  crf: 23
+  preset: veryfast
+
+logging:
+  level: INFO
+  format: text
+
+context:
+  zones_file: zones/demo.yaml
+  workstation_files: ["workstations/demo.yaml"]

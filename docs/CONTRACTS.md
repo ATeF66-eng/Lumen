@@ -151,34 +151,96 @@ effective processing FPS, so playback duration matches the sampled run.
 
 ### `lumen.pipeline.run`
 
-Input: video path, camera id, `LoadedConfig`, optional start time/output dir/max frames/run id, and
-optional detector/tracker overrides for tests. Output: run directory containing `config.yaml`,
-`frames.jsonl`, `detections.jsonl`, `annotated.mp4` when enabled, and `manifest.json`.
+Input: video path, camera id, `LoadedConfig`, optional start time or synthetic timestamp anchor,
+output dir, max frames, run id, and optional detector/tracker overrides for tests. Output: run
+directory containing `config.yaml`, `frames.jsonl`, `detections.jsonl`, `events.jsonl`,
+`annotated.mp4` when enabled, `clips/` and `keyframes/` when zones produce events, and
+`manifest.json`.
 
 `frames.jsonl` contains one `FrameResult` per processed frame with detections embedded.
 `detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame and timestamp
-context for filtering and evaluation. Keypoints stay empty until M6. A failure after the video
-opens still writes a `failed` manifest. `frames.jsonl` and `detections.jsonl` are not written when
-`output.write_jsonl` is false; annotated video is skipped when `output.annotated_video` is false.
+context for filtering and evaluation. `events.jsonl` is written whenever JSONL output is enabled,
+even when no zones are configured or no events are produced. Keypoints stay empty until M6. A
+failure after the video opens still writes a `failed` manifest. `frames.jsonl` and
+`detections.jsonl` are not written when `output.write_jsonl` is false; annotated video is skipped
+when `output.annotated_video` is false. Manifest outputs add `events`, `clips`, and `keyframes`
+when zones are configured, and counts include `events`, `evidence_clips`, `keyframes`, and the
+pre/post-roll frame counts.
+
+### `lumen.context.zones`
+
+Input: zones YAML or `ZonesFile`. Output: validated `Zone` records and a prepared `ZoneIndex`.
+
+Validation checks finite coordinates, at least three points, positive area, no self-intersection,
+and containment within the declared camera resolution. `ZoneIndex.containing(x, y)` returns enabled
+zones whose polygon covers the point; boundary points count as inside. Zones with
+`emit_entry: false` stay available for other rules but are skipped by the zone-entry rule.
+`write_zones_file` writes stable, human-editable YAML.
+
+### `lumen.events.lifecycle`
+
+Input: a list of `Observation` records per processed frame plus the video time. Output:
+`EngineUpdate` with opened events, closed events, and the ids active on this frame.
+
+The engine applies debounce, hysteresis, cooldown, and merge per event key
+`(rule_id, camera_id, track_id, zone_id/workstation_id)`. Event start is the first active frame of
+the streak, event end is the last active frame, and events still open at EOF are finalized as
+`open_at_end`. Every exported event validates against the `Event` schema with
+`review_status: pending`.
+
+### `lumen.events.rules.zone_entry`
+
+Input: a `FrameResult` and a `ZoneIndex`. Output: one `Observation` per person track whose bbox
+foot point is inside an enabled zone with `emit_entry: true`.
+
+The rule never tracks phones, never uses the bbox center, and never infers activity. Its
+`params` record the zone id/name/kind and the effective lifecycle settings.
+
+### `lumen.evidence`
+
+Input: raw native frames, `FrameResult` records, opened/active event ids, and a render callback.
+Output: H.264 clips, JPEG keyframes, and `EventEvidence` metadata.
+
+A ring buffer keeps the configured pre-roll. Clips are rendered through the supplied callback
+(head blur and boxes) and include post-roll after the event closes. Keyframes are the first,
+peak-confidence, and last active frames, deduplicated by time. `finalize()` and `close()` are
+idempotent; events still open at EOF still get a clip. Evidence paths are run-relative and reject
+`..`.
+
+### `lumen.demo`
+
+Input: demo YAML, output directory, and `--force`. Output: a synthetic source video, a full run
+directory, and a `DemoResult`.
+
+The demo is deterministic, offline, and weight-free. It uses fake perception backends and an
+explicit synthetic timestamp anchor. The scenario includes a zone entry, a phone detection near
+the worker, and an empty station; only `zone_entry` is emitted in M3.
 
 ### `lumen.cli`
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented through M2: `run` (perception pipeline), `export-schemas`, `validate-config`,
-`version`. Commands reserved for later milestones fail with exit code 2 and a milestone message.
+Commands implemented through M3: `run` (perception, events, evidence), `demo` (offline synthetic
+scenario), `zones draw` (OpenCV polygon authoring), `export-schemas`, `validate-config`, `version`.
+Commands reserved for later milestones fail with exit code 2 and a milestone message.
 
 ## 5. Event lifecycle contract (M3+)
 
 - A rule evaluates observations and asks the shared lifecycle manager to open/update/close an
   event keyed by `(rule_id, camera_id, track_id, zone_id/workstation_id)`.
-- Debounce: N consecutive active frames before opening.
-- Hysteresis: M consecutive inactive frames before closing.
+- Debounce: N consecutive active frames before opening; the event starts at the first active frame
+  of the streak.
+- Hysteresis: M consecutive inactive frames before closing; the event ends at the last active
+  frame.
 - Cooldown: no new event for the same key for a configured period after close.
 - Merge: one open event absorbs consecutive active hits; do not emit one event per frame.
 - Export closed events. Events still open at EOF are marked `open_at_end`.
 - Every event starts `review_status: pending`; only a human review changes it.
 - Rules record effective params and a human-readable observation-only explanation.
+- The engine reports the event ids active on the current frame so evidence updates keyframes only
+  on observed frames and never on a stale event.
+- Evidence closes after the configured post-roll; if the post-roll window has already elapsed when
+  the event closes, the clip is finalized immediately. Finalization is idempotent.
 
 ## 6. Perception interfaces (M2+)
 

@@ -14,6 +14,9 @@ from lumen.config import ConfigError, load_config
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import (
     DetectionRecord,
+    Event,
+    EventStatus,
+    EventType,
     FrameResult,
     RunManifest,
     RunStatus,
@@ -202,6 +205,77 @@ def test_camera_id_must_match_config(
             output_dir=tmp_path / "mismatch",
             probe_container=False,
         )
+
+
+def test_zone_events_and_evidence_are_written(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    zones_path = tmp_path / "zones" / "cam01.yaml"
+    zones_path.parent.mkdir(parents=True)
+    zones_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1.0",
+                "camera_id": "cam01",
+                "resolution": [320, 240],
+                "zones": [
+                    {
+                        "schema_version": "1.0",
+                        "id": "assembly",
+                        "name": "Assembly area",
+                        "camera_id": "cam01",
+                        "resolution": [320, 240],
+                        "polygon": [[0, 190], [120, 190], [120, 240], [0, 240]],
+                        "kind": "station",
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    payload = dict(config_payload)
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    config_path = tmp_path / "zone-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "zone-run",
+        max_frames=15,
+        probe_container=False,
+    )
+
+    assert result.event_count == 1
+    assert result.events_path is not None
+    events = [
+        Event.model_validate_json(line)
+        for line in result.events_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert len(events) == 1
+    event = events[0]
+    assert event.event_type is EventType.ZONE_ENTRY
+    assert event.event_status is EventStatus.OPEN_AT_END
+    assert event.zone_id == "assembly"
+    assert event.track_id == 1
+    assert event.review_status.value == "pending"
+    assert event.evidence.clip_path is not None
+    assert (result.output_dir / event.evidence.clip_path).exists()
+    assert event.evidence.keyframe_paths
+    assert all((result.output_dir / path).exists() for path in event.evidence.keyframe_paths)
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.outputs["events"] == "events.jsonl"
+    assert manifest.outputs["clips"] == "clips"
+    assert manifest.counts["events"] == 1
+    assert manifest.counts["evidence_clips"] == 1
+    assert manifest.counts["evidence_pre_roll_frames"] == 25
 
 
 def test_failed_run_writes_failed_manifest(

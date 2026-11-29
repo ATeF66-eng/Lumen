@@ -14,13 +14,13 @@ import numpy as np
 
 from lumen.schemas import Detection, ModelInfo
 
-_FAKE_DETECTOR = ModelInfo(
+FAKE_DETECTOR_MODEL = ModelInfo(
     name="fake-detector",
     version="1.0",
     backend="fake",
     device="cpu",
 )
-_FAKE_TRACKER = ModelInfo(
+FAKE_TRACKER_MODEL = ModelInfo(
     name="fake-tracker",
     version="1.0",
     backend="fake",
@@ -63,7 +63,7 @@ class FakeDetector:
             if script is not None
             else None
         )
-        self._model_info = _FAKE_DETECTOR
+        self._model_info = FAKE_DETECTOR_MODEL
 
     @property
     def model_info(self) -> ModelInfo:
@@ -132,7 +132,7 @@ class FakeTracker:
         self._max_age = max_age
         self._next_id = 1
         self._tracks: dict[int, _TrackState] = {}
-        self._model_info = _FAKE_TRACKER
+        self._model_info = FAKE_TRACKER_MODEL
 
     @property
     def model_info(self) -> ModelInfo:

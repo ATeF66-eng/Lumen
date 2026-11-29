@@ -18,7 +18,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M0 - Setup
 - [x] M1 - Schemas, ingestion, CLI skeleton
 - [x] M2 - Detection and tracking
-- [ ] M3 - Zones, events, evidence, demo
+- [x] M3 - Zones, events, evidence, demo
 - [ ] M4 - API and storage
 - [ ] M5 - Dashboard
 - [ ] M6 - Pose and movement cues
@@ -38,11 +38,26 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M2 usage
+### Current M3 usage
 
-M2 reads video, samples it at the configured target FPS, runs a YOLO person/cell-phone detector and
-ByteTrack, writes schema-valid frame and detection records, renders an annotated H.264 video, and
-records a run manifest. Pose and events are not implemented yet.
+M3 adds static zones, the `zone_entry` event rule, evidence clips, and a fully offline demo. It
+still reads video, samples it at the configured target FPS, runs a YOLO person/cell-phone detector
+and ByteTrack, writes schema-valid frame and detection records, renders an annotated H.264 video,
+and records a run manifest.
+
+Try the demo first. It needs no weights, network, GPU, or real footage:
+
+```powershell
+lumen demo --output-dir outputs/demo --force
+```
+
+The demo generates a synthetic 640x360 video, runs the real pipeline with fake perception
+backends, and prints the output paths. It produces one reviewable `zone_entry` candidate for a
+worker who enters the assembly station, a phone detection near the worker (phone events arrive in
+M7), and an empty station afterward (absence events arrive in M7). Evidence clips and keyframes
+are written with head blur applied.
+
+Run a real recording with zones:
 
 ```powershell
 lumen validate-config configs/default.yaml
@@ -56,8 +71,25 @@ lumen run `
   --start-time 2026-01-01T08:00:00Z
 ```
 
-Replace `data/raw/pilot.mp4` with your actual recording. For a deterministic, offline run with no
-weights and no GPU, use the fake backends:
+Zones are camera-specific native-pixel polygons. Draw them on the first video frame and save a
+YAML file, then reference it from the run config:
+
+```powershell
+lumen zones draw --video data/raw/pilot.mp4 --camera-id cam01 --out configs/zones/cam01.yaml
+```
+
+```yaml
+context:
+  zones_file: zones/cam01.yaml
+  workstation_files: ["workstations/cam01.yaml"]
+```
+
+See `configs/zones/example_cam01.yaml` and `configs/workstations/example_cam01.yaml` for the file
+format. Editing a polygon changes which `zone_entry` events are produced; the model is unchanged.
+Zones are validated against the camera resolution, and a mismatch is an error rather than a silent
+scale.
+
+For a deterministic, offline run with no weights and no GPU, use the fake backends:
 
 ```powershell
 lumen run `
@@ -72,21 +104,21 @@ Outputs go to `outputs/<run_id>/`:
 config.yaml       config snapshot
 frames.jsonl      one FrameResult per processed frame, with detections embedded
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
+events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
 annotated.mp4     H.264 boxes, track IDs, confidence, and time (head blur on by default)
+clips/            one H.264 evidence clip per event (pre-roll + event + post-roll)
+keyframes/        first, peak-confidence, and last active frame per event
 manifest.json     git commit/dirty, config hash, models, FPS, start/end, device, timestamp source
 ```
 
 The annotated video is encoded at the effective processing FPS, so a 30-second clip sampled at
-5 FPS plays for 30 seconds with 150 frames. YOLO weights are downloaded on the first real run; the
-fake path and the test suite never download weights. Real videos stay in `data/raw/` and outputs
-stay in `outputs/`; both are gitignored.
+5 FPS plays for 30 seconds with 150 frames. Evidence clips use the same effective FPS and include
+the configured pre-roll and post-roll. YOLO weights are downloaded on the first real run; the fake
+path, the demo, and the test suite never download weights. Real videos stay in `data/raw/` and
+outputs stay in `outputs/`; both are gitignored.
 
-Then, once M3 and M5 land:
-
-```powershell
-lumen demo
-lumen dashboard
-```
+Once M5 lands, `lumen dashboard` will read these runs. Until then, review `events.jsonl` and open
+the clips/keyframes directly.
 
 ## Privacy and safety
 
