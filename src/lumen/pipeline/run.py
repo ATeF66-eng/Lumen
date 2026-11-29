@@ -1,8 +1,8 @@
 """Phase 1 run pipeline: video -> detections/tracks/pose -> features -> events -> evidence.
 
-M3 adds zone-entry candidates, evidence clips/keyframes, and event output on top of the M2
-detection/tracking run. M6 adds optional pose keypoints and sliding-window movement features.
-Later rule families remain out of scope until M7.
+M3 added zone-entry candidates, evidence clips/keyframes, and event output on top of the M2
+detection/tracking run. M6 added optional pose keypoints and sliding-window movement features. M7
+adds phone, absence, and workstation-scoped inactivity rules through the shared lifecycle engine.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from lumen.config import ConfigError, LoadedConfig, get_settings
 from lumen.context.zones import ZoneIndex
-from lumen.events import EventEngine, ZoneEntryRule
+from lumen.events import EventEngine, Rule, build_rules
 from lumen.evidence import EvidenceManager
 from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
@@ -200,11 +200,6 @@ def run_ingestion(
             reader.metadata.fps, config.ingestion.target_fps
         ).effective_fps
         zone_index = ZoneIndex(loaded_config.zones) if loaded_config.zones is not None else None
-        if zone_index is not None:
-            (out_dir / "clips").mkdir(parents=True, exist_ok=True)
-            (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
-            outputs["clips"] = "clips"
-            outputs["keyframes"] = "keyframes"
 
         processed_frames = 0
         detection_count = 0
@@ -223,7 +218,7 @@ def run_ingestion(
         annotation_writer: AnnotationWriter | None = None
         evidence_manager: EvidenceManager | None = None
         event_engine: EventEngine | None = None
-        zone_rule: ZoneEntryRule | None = None
+        rules: list[Rule] = []
         feature_extractor: FeatureExtractor | None = None
         closed_events: list[Event] = []
         evidence_map: dict[str, EventEvidence] = {}
@@ -287,14 +282,24 @@ def run_ingestion(
                     crf=config.output.crf,
                     preset=config.output.preset,
                 )
-            if zone_index is not None:
-                zone_rule = ZoneEntryRule(config.events.zone_entry, zone_index)
+            rules = build_rules(
+                config=config.events,
+                zones=zone_index,
+                workstations=loaded_config.workstations,
+                fps=effective_fps,
+                pose_enabled=pose_estimator is not None,
+            )
+            if rules:
                 event_engine = EventEngine(
                     run_id=run_id,
                     camera_id=camera_id,
                     timestamp_mapper=mapper,
                     models=models,
                 )
+                (out_dir / "clips").mkdir(parents=True, exist_ok=True)
+                (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
+                outputs["clips"] = "clips"
+                outputs["keyframes"] = "keyframes"
                 evidence_manager = EvidenceManager(
                     output_dir=out_dir,
                     size=(reader.metadata.width, reader.metadata.height),
@@ -311,6 +316,10 @@ def run_ingestion(
                     codec=config.output.codec,
                     crf=config.output.crf,
                     preset=config.output.preset,
+                )
+                logger.info(
+                    "rules configured",
+                    extra={"context": {"rules": [rule.rule_id for rule in rules]}},
                 )
 
             for sample in reader.iter_sampled(
@@ -378,8 +387,12 @@ def run_ingestion(
                         features_writer.write(feature)
                         feature_count += 1
 
-                if event_engine is not None and zone_rule is not None:
-                    observations = zone_rule.observe(frame_result)
+                if event_engine is not None:
+                    observations = [
+                        observation
+                        for rule in rules
+                        for observation in rule.observe(frame_result)
+                    ]
                     update = event_engine.update(observations, sample.video_time_s)
                     if evidence_manager is not None:
                         evidence_manager.observe(
@@ -557,5 +570,5 @@ def run_ingestion(
         events_path=events_path,
         features_path=features_path,
         event_count=len(closed_events),
-        clips_dir=(out_dir / "clips") if zone_index is not None else None,
+        clips_dir=(out_dir / "clips") if event_engine is not None else None,
     )

@@ -2,8 +2,10 @@
 
 The demo is intentionally deterministic and offline: no weights, network, GPU, or real footage.
 It shows a worker walking into a workstation zone, holding a phone near the body for a few
-seconds, leaving the station, and the station staying empty. M3 only turns the zone occupancy into
-``zone_entry`` candidates; phone and absence rules arrive in M7.
+seconds, leaving the station, and the station staying empty. M7 turns the zone occupancy into
+``zone_entry`` candidates, the phone proximity into ``possible_phone_use``, and the empty station
+into ``unexpected_absence``. The profile declares a stationary task, so the still worker never
+produces an ``inactivity_candidate``.
 """
 
 from __future__ import annotations

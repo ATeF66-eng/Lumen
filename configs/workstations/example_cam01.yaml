@@ -1,6 +1,6 @@
 # Example workstation profile for a 1280x720 camera.
-# Workstation rules that consume expected occupancy arrive in M7; M3 only validates and records
-# the profile.
+# Absence uses expected_occupancy. Inactivity stays disabled by default and is skipped when
+# stationary_task or allowed_wait is true.
 schema_version: "1.0"
 id: station_1
 name: "Assembly station 1"
@@ -12,5 +12,6 @@ expected_occupancy:
     end_time: "17:00"
     timezone: "UTC"
 stationary_task: false
+allowed_wait: false
 rule_overrides: {}
 notes: "Example profile. Replace the occupancy window with the site's actual shift."

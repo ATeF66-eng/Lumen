@@ -304,16 +304,19 @@ def test_pipeline_persistence_is_readable_through_the_api(
         repository=repository,
     )
     stored, total = repository.list_events()
-    assert total == 1
-    event_id = stored[0].event_id
+    assert total == 3
+    zone_event = next(event for event in stored if event.event_type is EventType.ZONE_ENTRY)
+    event_id = zone_event.event_id
     stored_run = repository.get_run("demo")
     assert stored_run is not None
     assert stored_run.manifest.status is RunStatus.COMPLETED
 
     client = build_client(repository, tmp_path)
     events = client.get("/events").json()
-    assert events["total"] == 1
-    assert events["items"][0]["event_id"] == event_id
+    assert events["total"] == 3
+    assert {item["event_id"] for item in events["items"]} == {
+        event.event_id for event in stored
+    }
 
     detail = client.get(f"/events/{event_id}")
     assert detail.status_code == 200
@@ -322,7 +325,7 @@ def test_pipeline_persistence_is_readable_through_the_api(
     clip = client.get(f"/clips/{event_id}")
     assert clip.status_code == 200
     assert len(clip.content) > 0
-    clip_path = stored[0].evidence.clip_path
+    clip_path = zone_event.evidence.clip_path
     assert clip_path is not None
     assert clip.content == (result.run.output_dir / clip_path).read_bytes()
 

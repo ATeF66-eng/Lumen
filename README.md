@@ -22,7 +22,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M4 - API and storage
 - [x] M5 - Dashboard
 - [x] M6 - Pose and movement cues
-- [ ] M7 - Phone, absence, inactivity rules
+- [x] M7 - Phone, absence, inactivity rules
 - [ ] M8 - Evaluation
 - [ ] M9 - Polish, CI, documentation
 
@@ -38,12 +38,13 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M6 usage
+### Current M7 usage
 
 M4 added a queryable run/event/clip store and a local FastAPI service. M5 adds a Streamlit review
 dashboard over the same repository. M6 adds optional COCO-17 pose and per-track sliding-window
-movement features. Event scope is unchanged from M3: the pipeline still emits only `zone_entry`
-candidates until M7. Completed runs are persisted when `output.write_db` is true (the default).
+movement features. M7 adds the remaining Phase 1 candidates: `possible_phone_use`,
+`unexpected_absence`, and the disabled-by-default `inactivity_candidate`. Completed runs are
+persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -52,11 +53,13 @@ lumen demo --output-dir outputs/demo --force
 ```
 
 The demo generates a synthetic 640x360 video, runs the real pipeline with fake detector, tracker,
-and pose backends, and prints the output paths. It produces one reviewable `zone_entry` candidate
-for a worker who enters the assembly station, a phone detection near the worker (phone events
-arrive in M7), and an empty station afterward (absence events arrive in M7). It also writes
-deterministic pose keypoints and movement feature windows. Evidence clips and keyframes are
-written with head blur applied. The demo run is also persisted to the database.
+and pose backends, and prints the output paths. It produces three reviewable candidates: a
+`zone_entry` for a worker who enters the assembly station, a `possible_phone_use` while the phone
+is near the worker's visible wrist, and an `unexpected_absence` after the station stays empty. The
+workstation profile declares a stationary task, so the worker standing still never produces an
+`inactivity_candidate`. The demo also writes deterministic pose keypoints and movement feature
+windows. Evidence clips and keyframes are written with head blur applied. The demo run is also
+persisted to the database.
 
 Run a real recording with zones:
 
@@ -86,9 +89,9 @@ context:
 ```
 
 See `configs/zones/example_cam01.yaml` and `configs/workstations/example_cam01.yaml` for the file
-format. Editing a polygon changes which `zone_entry` events are produced; the model is unchanged.
-Zones are validated against the camera resolution, and a mismatch is an error rather than a silent
-scale.
+format. Editing a polygon changes which zone and workstation candidates are produced; the model is
+unchanged. Zones are validated against the camera resolution, and a mismatch is an error rather
+than a silent scale.
 
 For a deterministic, offline run with no weights and no GPU, use the fake backends:
 
@@ -152,6 +155,57 @@ observations about a temporary track, not worker scores, intent, or productivity
 
 Set `perception.pose.enabled: false` for a detector-only run. Movement windows can still be
 produced from boxes; keypoint-derived fields stay `null` and posture stays `unknown`.
+
+### Event rules
+
+`events` configures the four Phase 1 candidate rules:
+
+```yaml
+events:
+  zone_entry:
+    enabled: true
+    debounce_frames: 3
+    hysteresis_frames: 3
+    cooldown_s: 10.0
+  possible_phone_use:
+    enabled: true
+    persistence_s: 3.0
+    wrist_distance_person_heights: 0.35
+    min_wrist_visibility: 0.5
+    cooldown_s: 30.0
+  unexpected_absence:
+    enabled: true
+    threshold_s: 30.0
+  inactivity_candidate:
+    enabled: false
+    threshold_s: 60.0
+    movement_threshold: 0.01
+    cooldown_s: 60.0
+    require_pose: true
+```
+
+- `possible_phone_use` requires a tracked person, a visible wrist, and a cell-phone detection whose
+  center is in the person's upper-body band and whose distance to the wrist is at most
+  `wrist_distance_person_heights` times the person height. It persists for `persistence_s` before
+  a candidate opens. It is never a statement that the person used a phone.
+- `unexpected_absence` is workstation-scoped. A workstation profile must declare
+  `expected_occupancy`; the station must have no person foot point inside its zones for
+  `threshold_s` while the trusted wall clock is inside a declared window. With a video-relative
+  clock, no absence candidate is emitted. Confidence is null with basis `not_applicable`. Because
+  the evidence ring buffer only holds the configured pre-roll, a long absence debounce can start
+  the clip after the backdated event start; the evidence notes record the actual clip range.
+- `inactivity_candidate` is off by default. It needs a workstation profile that does not set
+  `stationary_task` or `allowed_wait`, a continuous window of at least `threshold_s` inside the
+  station, normalized centroid speed below `movement_threshold`, and, when `require_pose` is true,
+  pose visibility in at least half the window. Detection gaps and leaving the station reset the
+  window. Confidence is null with basis `not_applicable`.
+
+A profile can disable a rule for its own station with `rule_overrides`, for example
+`rule_overrides: {inactivity_candidate: {enabled: false}}`. Rules without their prerequisites (no
+zones, no eligible workstation, no pose for phone or inactivity) are not built, so a run does not
+create empty evidence directories. These are 2D heuristics: perspective, occlusion, and missed
+detections can still produce a candidate, which is why every event carries evidence and starts
+`pending` for human review.
 
 ### Storage
 

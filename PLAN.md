@@ -379,7 +379,7 @@ angle heuristic and stays `unknown` when evidence is insufficient. Head blur now
 face keypoints with the bbox-top fallback. M6 acceptance uses the deterministic fake path because
 no real pilot clip is available (D-005).
 
-### M7 - Remaining rules (Tier B/C) - [ ]
+### M7 - Remaining rules (Tier B/C) - [x]
 
 Deliverables:
 
@@ -401,6 +401,19 @@ Acceptance:
   still at a stationary task; wrists hidden; absence with untrusted clock; inactivity disabled.
 - No per-person productivity or intent fields anywhere in schemas/API/dashboard.
 - Commit/push.
+
+M7 implementation notes: the three rules are `Observation` producers over the shared
+`EventEngine`, so debounce, hysteresis, cooldown, merge, evidence, and review status stay in one
+place. `build_rules` omits a rule when its prerequisites are missing. Phone association uses a
+visible wrist and the person's upper-body band, with distance normalized by person height, 3.0 s
+persistence, and a cooldown. Absence is workstation-scoped, requires a trusted wall clock and an
+active same-day expected-occupancy window, and always reports null confidence with
+`not_applicable`. Inactivity is off by default, requires an eligible profile (not
+`stationary_task`, not `allowed_wait`, not disabled by `rule_overrides`), resets on detection gaps
+or leaving the station, and requires pose visibility across at least half the window when
+`require_pose` is true. The demo emits `zone_entry`, `possible_phone_use`, and
+`unexpected_absence`, while its stationary-task profile suppresses `inactivity_candidate`. M7
+acceptance remains synthetic/fake under D-005 because no real pilot clip is available.
 
 ### M8 - Evaluation (Tier B) - [ ]
 

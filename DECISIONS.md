@@ -344,3 +344,33 @@ hip-knee-ankle angles: insufficient or low-visibility keypoints produce `unknown
 keypoint metrics. Box-only windows may still report centroid speed when pose is disabled. These
 records are observations for review and later rules, never worker scores, intent, or productivity
 measures.
+
+## D-031 - M7 rules are observations over the shared lifecycle
+
+- Date: 2026-11-29
+- Status: accepted
+
+`possible_phone_use`, `unexpected_absence`, and `inactivity_candidate` reuse `EventEngine`; rules
+only produce per-frame `Observation` records. The factory omits rules whose prerequisites are
+absent. Phone requires a tracked person, a visible wrist, a phone center in the upper-body band,
+and a wrist distance at most 0.35 person heights; persistence is 3.0 s by default, and the event
+confidence is the mean per-frame minimum of person and phone detection confidence. Absence is
+workstation-scoped, requires a trusted wall clock and an active expected-occupancy window, and
+reports null confidence with `not_applicable`. Inactivity is disabled by default,
+workstation-scoped, and excluded for stationary tasks and allowed waits; it resets on detection
+gaps or leaving the station and requires continuous evidence. None of these events assert intent,
+distraction, productivity, or a worker score.
+
+## D-032 - The M7 demo proves the stationary-task exclusion
+
+- Date: 2026-11-29
+- Status: accepted
+
+The synthetic demo enables all three M7 rules in configuration. Its timeline shows a phone near a
+visible wrist and an empty station during expected occupancy, producing `possible_phone_use` and
+`unexpected_absence`. The same worker stands still at the station for an extended period, and the
+workstation profile declares `stationary_task: true`, so no `inactivity_candidate` is produced
+even though the inactivity rule is enabled. This keeps the standing-still false-positive visible
+in the demo rather than hiding it by disabling the rule. Acceptance remains deterministic
+fake-backend testing (D-005); a real pilot clip is still required before tuning thresholds for
+deployment.

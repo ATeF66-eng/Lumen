@@ -157,11 +157,13 @@ class PhoneUseConfig(_ConfigModel):
 
 
 class AbsenceConfig(_ConfigModel):
-    """Unexpected-absence rule parameters."""
+    """Unexpected-absence rule parameters.
+
+    The rule always requires a trusted wall clock; there is no untrusted-clock fallback.
+    """
 
     enabled: bool = True
     threshold_s: float = Field(default=30.0, gt=0.0)
-    require_trusted_clock: bool = True
 
 
 class InactivityConfig(_ConfigModel):

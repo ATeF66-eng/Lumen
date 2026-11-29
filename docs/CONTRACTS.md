@@ -213,6 +213,55 @@ foot point is inside an enabled zone with `emit_entry: true`.
 The rule never tracks phones, never uses the bbox center, and never infers activity. Its
 `params` record the zone id/name/kind and the effective lifecycle settings.
 
+### `lumen.events.rules.phone_use`
+
+Input: a `FrameResult` with tracked person detections, optional pose keypoints, and optional
+cell-phone detections. Output: one `Observation` per person track with a nearby visible phone.
+
+The phone must have a center inside the person's upper-body band and must lie within
+`wrist_distance_person_heights` person heights of a visible wrist (an elbow can refine the anchor,
+but at least one wrist must be visible). Persistence is converted to a debounce streak, and a
+cooldown prevents immediate repeats. The observation confidence is the minimum of the person and
+phone detection confidence per frame; the exported event confidence is the mean of those values.
+The rule never tracks phones, never claims the person used the phone, and never infers distraction
+or intent.
+
+### `lumen.events.rules.absence`
+
+Input: a `FrameResult`, a `ZoneIndex`, and workstation profiles with `expected_occupancy`. Output:
+one `Observation` per expected workstation that has no person foot point inside its zones.
+
+The rule requires a wall-clock timestamp from a trusted source (`cli`, `container_metadata`, or
+`synthetic`) and an active weekly occupancy window in the profile's timezone. Windows are same-day
+and half-open at the end. Without a trusted clock it emits nothing. The observation has
+`confidence: null` and `confidence_basis: not_applicable`; the event carries the workstation id,
+the effective threshold, and the occupancy windows used. A profile without expected occupancy is
+ignored.
+
+### `lumen.events.rules.inactivity`
+
+Input: a `FrameResult`, a `ZoneIndex`, and eligible workstation profiles. Output: at most one
+`Observation` per track/workstation pair when a continuous low-movement window is present.
+
+Inactivity is disabled by default and is workstation-scoped. Profiles with `stationary_task` or
+`allowed_wait` are ineligible, as are profiles whose `rule_overrides` disable the rule. The rule
+accumulates centroid samples only while the person's foot point is inside the station, resets on a
+detection gap or when the person leaves, and requires at least `threshold_s` of continuous
+evidence. Normalized centroid speed must stay below `movement_threshold`; when `require_pose` is
+true, at least half of the window samples must carry visible pose. Insufficient evidence produces
+no observation. Confidence is null with basis `not_applicable`, and the event is a candidate for
+human review, never a productivity judgement.
+
+### `lumen.events.factory`
+
+Input: event config, zones, workstation profiles, effective FPS, and whether pose is enabled.
+Output: the rule instances that can produce observations in this run.
+
+Rules without prerequisites are omitted: zone rules need a zones file, phone rules need pose,
+absence rules need expected-occupancy profiles in enabled zones, and inactivity rules need an
+enabled config plus an eligible profile (and pose when required). This keeps evidence directories
+and logs aligned with what the run can actually emit.
+
 ### `lumen.features.movement`
 
 Input: `FrameResult` records with tracked person detections and optional keypoints, plus the
@@ -236,7 +285,9 @@ A ring buffer keeps the configured pre-roll. Clips are rendered through the supp
 (head blur and boxes) and include post-roll after the event closes. Keyframes are the first,
 peak-confidence, and last active frames, deduplicated by time. `finalize()` and `close()` are
 idempotent; events still open at EOF still get a clip. Evidence paths are run-relative and reject
-`..`.
+`..`. The buffer covers only the configured pre-roll: when a rule's debounce is longer than the
+pre-roll (for example a 30 s absence threshold), the clip begins later than the backdated event
+start, and the evidence notes record the actual clip range.
 
 ### `lumen.storage`
 
@@ -287,15 +338,16 @@ Input: demo YAML, output directory, and `--force`. Output: a synthetic source vi
 directory, and a `DemoResult`.
 
 The demo is deterministic, offline, and weight-free. It uses fake detector, tracker, and pose
-backends with an explicit synthetic timestamp anchor. The scenario includes a zone entry, a phone
-detection near the worker, and an empty station; only `zone_entry` is emitted in M3. M6 also writes
-deterministic pose keypoints and movement feature windows.
+backends with an explicit synthetic timestamp anchor. The scenario emits `zone_entry`,
+`possible_phone_use`, and `unexpected_absence` candidates; the workstation profile declares a
+stationary task, so the still worker emits no `inactivity_candidate`. M6 also writes deterministic
+pose keypoints and movement feature windows.
 
 ### `lumen.cli`
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented through M6: `run` (perception, pose, features, events, evidence, optional DB
+Commands implemented through M7: `run` (perception, pose, features, events, evidence, optional DB
 persistence),
 `serve` (FastAPI), `dashboard` (Streamlit review UI), `purge` (old evidence cleanup), `demo`
 (offline synthetic scenario), `zones draw` (OpenCV polygon authoring), `export-schemas`,
@@ -321,6 +373,14 @@ them.
   on observed frames and never on a stale event.
 - Evidence closes after the configured post-roll; if the post-roll window has already elapsed when
   the event closes, the clip is finalized immediately. Finalization is idempotent.
+- Phone candidates key on the temporary person track; absence candidates key on the workstation;
+  inactivity candidates key on both. Track ids are never reused across runs.
+- Phone, absence, and inactivity observations carry the effective rule params and a human-readable
+  explanation. Absence and inactivity always use `confidence: null` and
+  `confidence_basis: not_applicable`; phone confidence is a detection-confidence aggregate.
+- A rule may be omitted entirely when its prerequisites are missing; absence is not evaluated with
+  a video-relative clock, and inactivity is not evaluated for stationary-task or allowed-wait
+  profiles.
 
 ## 6. Perception interfaces (M2+)
 

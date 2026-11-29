@@ -79,7 +79,7 @@ def test_demo_command(
     repository = Repository.from_url(database_url)
     try:
         assert repository.get_run("demo") is not None
-        assert repository.list_events()[1] == 1
+        assert repository.list_events()[1] == 3
     finally:
         repository.dispose()
 

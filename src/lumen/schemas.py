@@ -100,6 +100,15 @@ class TimestampSource(StrEnum):
     SYNTHETIC = "synthetic"
 
 
+TRUSTED_TIMESTAMP_SOURCES: frozenset[TimestampSource] = frozenset(
+    {
+        TimestampSource.CLI,
+        TimestampSource.CONTAINER_METADATA,
+        TimestampSource.SYNTHETIC,
+    }
+)
+
+
 class ReviewStatus(StrEnum):
     """Human review state. Events are candidates until a person reviews them."""
 
@@ -543,7 +552,11 @@ class ZonesFile(LumenModel):
 
 
 class OccupancyWindow(LumenModel):
-    """A weekly wall-clock window when a workstation is expected to be occupied."""
+    """A weekly wall-clock window when a workstation is expected to be occupied.
+
+    Windows are same-day and use a half-open interval: ``start_time`` is inside the window and
+    ``end_time`` is not.
+    """
 
     days: list[str]
     start_time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -587,6 +600,7 @@ class WorkstationProfile(LumenModel):
     zone_ids: list[str] = Field(min_length=1)
     expected_occupancy: list[OccupancyWindow] = Field(default_factory=list)
     stationary_task: bool = False
+    allowed_wait: bool = False
     rule_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     notes: str | None = None
 

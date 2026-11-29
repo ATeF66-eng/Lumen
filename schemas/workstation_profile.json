@@ -2,7 +2,7 @@
   "$defs": {
     "OccupancyWindow": {
       "additionalProperties": false,
-      "description": "A weekly wall-clock window when a workstation is expected to be occupied.",
+      "description": "A weekly wall-clock window when a workstation is expected to be occupied.\n\nWindows are same-day and use a half-open interval: ``start_time`` is inside the window and\n``end_time`` is not.",
       "properties": {
         "days": {
           "items": {
@@ -40,6 +40,11 @@
   "additionalProperties": false,
   "description": "Task context for a station. Rules read this context; it never scores people.",
   "properties": {
+    "allowed_wait": {
+      "default": false,
+      "title": "Allowed Wait",
+      "type": "boolean"
+    },
     "camera_id": {
       "minLength": 1,
       "title": "Camera Id",

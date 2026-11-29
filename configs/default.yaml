@@ -63,9 +63,9 @@ events:
     min_wrist_visibility: 0.5
     cooldown_s: 30.0
   unexpected_absence:
+    # Runs only for workstation profiles with expected_occupancy and a trusted wall clock.
     enabled: true
     threshold_s: 30.0
-    require_trusted_clock: true
   inactivity_candidate:
     # Standing still is not evidence of not working. Disabled by design.
     enabled: false

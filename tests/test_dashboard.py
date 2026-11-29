@@ -124,9 +124,9 @@ def test_dashboard_smoke_and_human_review(
         repository=repository,
     )
     events, total = repository.list_events()
-    assert total == 1
+    assert total == 3
     event_id = events[0].event_id
-    assert events[0].review_status is ReviewStatus.PENDING
+    assert all(event.review_status is ReviewStatus.PENDING for event in events)
 
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
@@ -154,4 +154,4 @@ def test_dashboard_smoke_and_human_review(
     assert audit[0].actor == "local"
     assert audit[0].new_value is not None
     assert audit[0].new_value["review_status"] == "confirmed"
-    assert result.run.event_count == 1
+    assert result.run.event_count == 3
