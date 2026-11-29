@@ -79,6 +79,11 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert all(frame.detections[0].confidence == pytest.approx(0.9) for frame in frames)
     assert frames[0].detections[0].bbox == pytest.approx((51.2, 132.0, 76.8, 216.0))
     assert all(frame.processing_ms is not None for frame in frames)
+    assert all(
+        set(frame.stage_timings_ms) == {"detector", "tracker"}
+        and all(value >= 0.0 for value in frame.stage_timings_ms.values())
+        for frame in frames
+    )
 
     detections = read_detections(result.detections_path)
     assert len(detections) == 15
@@ -95,6 +100,8 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert manifest.timestamp_anchor == datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)
     assert manifest.config_hash == loaded.config_hash
     assert manifest.device == "cpu"
+    assert manifest.peak_rss_mb is not None
+    assert manifest.peak_rss_mb > 0.0
     assert manifest.outputs["frames"] == "frames.jsonl"
     assert manifest.outputs["detections"] == "detections.jsonl"
     assert "annotated_video" not in manifest.outputs
@@ -166,6 +173,9 @@ def test_pose_and_movement_features_are_written(
     assert manifest.outputs["features"] == "features.jsonl"
     assert manifest.counts["poses"] == 15
     assert manifest.counts["feature_windows"] == len(records)
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    assert all("pose" in frame.stage_timings_ms for frame in frames)
+    assert all(frame.stage_timings_ms["pose"] >= 0.0 for frame in frames)
     assert [model.name for model in manifest.models] == [
         "fake-detector",
         "fake-tracker",
@@ -379,3 +389,4 @@ def test_failed_run_writes_failed_manifest(
     payload = json.loads((tmp_path / "failed" / "manifest.json").read_text(encoding="utf-8"))
     assert payload["status"] == "failed"
     assert "simulated writer failure" in payload["error"]
+    assert "peak_rss_mb" in payload

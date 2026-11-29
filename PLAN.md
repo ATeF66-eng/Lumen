@@ -415,15 +415,15 @@ or leaving the station, and requires pose visibility across at least half the wi
 `unexpected_absence`, while its stationary-task profile suppresses `inactivity_candidate`. M7
 acceptance remains synthetic/fake under D-005 because no real pilot clip is available.
 
-### M8 - Evaluation (Tier B) - [ ]
+### M8 - Evaluation (Tier B) - [x]
 
 Deliverables:
 
 - COCO-format detection evaluation: precision, recall, AP/mAP at IoU thresholds; error analysis.
-- MOT-format tracking evaluation: MOTA, IDF1, ID switches via motmetrics; HOTA via a compact
-  single-class evaluator or TrackEval extra, decided and documented at M8.
+- MOT-format tracking evaluation: MOTA, IDF1, ID switches; HOTA via a compact single-class
+  evaluator using the existing `lap` dependency (D-033). No TrackEval or motmetrics dependency.
 - Event evaluation against labeled intervals: per-type precision/recall/F1, false alerts per
-  camera-hour, event delay; temporal matching rules documented.
+  camera-hour, event delay; temporal matching rules documented (D-034).
 - Runtime evaluation: processing FPS, p50/p95 stage latency, peak RSS.
 - `lumen eval reviews`: per-rule precision from confirmed/dismissed reviews.
 - `reports/eval_report.md` with metrics, error analysis, latency, and honest limitations;
@@ -436,6 +436,16 @@ Acceptance:
 - Metrics are tested against hand-computed fixtures.
 - Review-based precision matches the audit/review data.
 - Commit/push.
+
+Implementation notes: `lumen eval report` reads a completed run directory, optionally accepts COCO
+detection, MOT tracking, and Lumen event ground truth, and writes Markdown with explicit
+"not evaluated" sections when an input is absent. Detection AP is 101-point interpolated; tracking
+is single-class CLEAR MOT plus compact HOTA; events use one-to-one temporal-IoU matching; review
+precision excludes `pending` and `uncertain`. `frames.jsonl` now records `detector`, `tracker`, and
+optional `pose` stage timings, and completed/failed manifests carry sampled `peak_rss_mb`. The
+committed sample report uses the synthetic demo and scripted event intervals only; detection and
+tracking remain unevaluated until a user supplies labels. This milestone does not tune thresholds
+or claim field accuracy (D-005).
 
 ### M9 - Polish and CI (Tier A/B) - [ ]
 

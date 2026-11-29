@@ -163,6 +163,19 @@
       "title": "Outputs",
       "type": "object"
     },
+    "peak_rss_mb": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Peak Rss Mb"
+    },
     "platform": {
       "minLength": 1,
       "title": "Platform",

@@ -22,6 +22,8 @@ data/raw/*
 !data/raw/.gitkeep
 data/labels/*
 !data/labels/.gitkeep
+data/annotations/*
+!data/annotations/demo_events.json
 models/*
 !models/.gitkeep
 outputs/*

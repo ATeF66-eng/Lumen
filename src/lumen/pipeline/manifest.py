@@ -131,6 +131,7 @@ def build_manifest(
     device: str,
     duration_s: float | None = None,
     models: list[ModelInfo] | None = None,
+    peak_rss_mb: float | None = None,
 ) -> RunManifest:
     """Build a schema-valid run manifest."""
     config = loaded_config.config
@@ -155,6 +156,7 @@ def build_manifest(
         started_at=started_at,
         finished_at=finished_at,
         device=device,
+        peak_rss_mb=peak_rss_mb,
         models=models if models else configured_models(config, device),
         outputs=outputs,
         counts=counts,

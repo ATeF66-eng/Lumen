@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "camera_id": "demo-cam",
+  "events": [
+    {
+      "event_type": "zone_entry",
+      "start_video_time_s": 3.4,
+      "end_video_time_s": 16.0,
+      "zone_id": "assembly_station",
+      "notes": "Scripted synthetic interval: the demo worker enters the assembly zone."
+    },
+    {
+      "event_type": "possible_phone_use",
+      "start_video_time_s": 8.0,
+      "end_video_time_s": 11.8,
+      "notes": "Scripted synthetic interval: a phone is visible near the worker's wrist."
+    },
+    {
+      "event_type": "unexpected_absence",
+      "start_video_time_s": 16.2,
+      "end_video_time_s": 23.8,
+      "workstation_id": "station_a",
+      "notes": "Scripted synthetic interval: the worker is away from the staffed station."
+    }
+  ]
+}

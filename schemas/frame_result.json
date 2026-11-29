@@ -272,6 +272,13 @@
       "title": "Schema Version",
       "type": "string"
     },
+    "stage_timings_ms": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Stage Timings Ms",
+      "type": "object"
+    },
     "timestamp": {
       "anyOf": [
         {

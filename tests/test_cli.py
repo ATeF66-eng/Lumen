@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from lumen.cli import app
 from lumen.config import get_settings
+from lumen.schemas import EventType, ReviewStatus
 from lumen.storage import Repository
 from tests.helpers import make_event, seed_run
 
@@ -265,6 +266,139 @@ def test_demo_missing_default_config_has_a_clear_error(
     assert result.exit_code == 1
     assert "configs/demo.yaml" in result.output
     assert "Run from the repository root or pass --config explicitly." in result.output
+
+
+def test_eval_help_lists_subcommands() -> None:
+    result = runner.invoke(app, ["eval", "--help"])
+    assert result.exit_code == 0
+    assert "report" in result.output
+    assert "reviews" in result.output
+
+
+def test_eval_report_command(
+    synthetic_video: Path, config_path: Path, tmp_path: Path
+) -> None:
+    output_dir = tmp_path / "eval-run"
+    run_result = runner.invoke(
+        app,
+        [
+            "run",
+            "--video",
+            str(synthetic_video),
+            "--camera-id",
+            "cam01",
+            "--config",
+            str(config_path),
+            "--output-dir",
+            str(output_dir),
+            "--max-frames",
+            "5",
+        ],
+    )
+    assert run_result.exit_code == 0, run_result.output
+
+    report_path = tmp_path / "reports" / "eval_report.md"
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "report",
+            "--run-dir",
+            str(output_dir),
+            "--out",
+            str(report_path),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Detection: not evaluated" in result.output
+    assert "Tracking: not evaluated" in result.output
+    assert "Events: not evaluated" in result.output
+    assert f"Report: {report_path}" in result.output
+    text = report_path.read_text(encoding="utf-8")
+    assert "# Lumen evaluation report" in text
+    assert "## Runtime" in text
+    assert "Processing FPS" in text
+    assert "## Limitations" in text
+
+
+def test_eval_report_rejects_failed_run(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "failed-run"
+
+    def boom(self: object, record: object) -> None:
+        raise RuntimeError("simulated writer failure")
+
+    monkeypatch.setattr("lumen.pipeline.run.JsonlWriter.write", boom)
+    run_result = runner.invoke(
+        app,
+        [
+            "run",
+            "--video",
+            str(synthetic_video),
+            "--camera-id",
+            "cam01",
+            "--config",
+            str(config_path),
+            "--output-dir",
+            str(output_dir),
+            "--max-frames",
+            "2",
+        ],
+    )
+    assert run_result.exit_code == 1
+
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "report",
+            "--run-dir",
+            str(output_dir),
+            "--out",
+            str(tmp_path / "report.md"),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "only completed runs can be evaluated" in result.output
+
+
+def test_eval_reviews_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database_url = f"sqlite:///{(tmp_path / 'eval-reviews.db').as_posix()}"
+    repository = Repository.from_url(database_url)
+    repository.initialize()
+    try:
+        seed_run(
+            repository,
+            tmp_path / "run-1",
+            [
+                make_event(event_id="zone-1"),
+                make_event(event_id="phone-1", event_type=EventType.POSSIBLE_PHONE_USE),
+            ],
+        )
+        repository.review_event("zone-1", ReviewStatus.CONFIRMED)
+        repository.review_event("phone-1", ReviewStatus.DISMISSED)
+    finally:
+        repository.dispose()
+
+    monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    out_path = tmp_path / "reviews.md"
+    try:
+        result = runner.invoke(app, ["eval", "reviews", "--out", str(out_path)])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 0, result.output
+    assert "zone_entry" in result.output
+    assert "possible_phone_use" in result.output
+    assert "100.0%" in result.output
+    assert "0.0%" in result.output
+    assert "50.0%" in result.output
+    assert out_path.exists()
+    assert "Review precision" in out_path.read_text(encoding="utf-8")
 
 
 def test_purge_cli_dry_run_then_delete(

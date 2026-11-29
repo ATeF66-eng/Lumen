@@ -374,3 +374,43 @@ even though the inactivity rule is enabled. This keeps the standing-still false-
 in the demo rather than hiding it by disabling the rule. Acceptance remains deterministic
 fake-backend testing (D-005); a real pilot clip is still required before tuning thresholds for
 deployment.
+
+## D-033 - Evaluation uses compact in-repo metrics over existing dependencies
+
+- Date: 2026-11-29
+- Status: accepted
+
+M8 implements COCO-style detection AP and single-class CLEAR MOT/HOTA inside `lumen.eval`
+instead of adding `pycocotools`, `motmetrics`, or TrackEval. Detection AP uses 101-point
+interpolation over IoU 0.50:0.05:0.95; tracking uses optimal IoU assignment through the existing
+`lap` dependency, MOTA/IDSW at 0.5 IoU, IDF1 from a global matched-count assignment, and HOTA
+averaged over 0.05:0.05:0.95. This keeps the offline install small and testable, but it is a
+compact evaluator rather than a bit-for-bit replacement for the reference toolkits. The report and
+`docs/CONTRACTS.md` state that limitation. No evaluation downloads data or weights.
+
+## D-034 - Events match by time and scope; review precision excludes uncertain
+
+- Date: 2026-11-29
+- Status: accepted
+
+Event ground truth is a Lumen JSON document of labeled video-time intervals. Matching is one-to-one
+per event type with a default minimum temporal IoU of 0.30; when a label declares a `zone_id` or
+`workstation_id`, the candidate must have the same scope. Track ids are not required because
+tracker ids are temporary and may switch inside one event. Reported delay is candidate start minus
+labeled start, so a positive value means the candidate was late. False alerts per camera-hour use
+the run's video duration. Review precision is `confirmed / (confirmed + dismissed)`; `pending` and
+`uncertain` are reported separately and excluded. A temporal match is not evidence that the
+candidate and label share a cause, and review precision is not a measure of worker behavior.
+
+## D-035 - Runtime instrumentation separates wall clock from stage latency
+
+- Date: 2026-11-29
+- Status: accepted
+
+`FrameResult.stage_timings_ms` records `detector`, `tracker`, and optional `pose` durations for
+each processed frame; `processing_ms` remains the total perception time for that frame.
+`RunManifest.peak_rss_mb` is the maximum sampled process RSS, written for completed and failed runs
+when the platform can report it. Evaluation reports wall-clock throughput from manifest
+start/finish (including model loading and evidence encoding) separately from per-frame p50/p95
+latency. Missing values stay null and render as `n/a`. These numbers are hardware- and
+codec-dependent and are not a deployment guarantee.

@@ -1,0 +1,178 @@
+# Lumen annotation guidelines
+
+This document describes the labels used by `lumen eval`. It is written for a reviewer who watches
+a recorded clip and marks what is visible. The goal is a reproducible measurement of candidate
+events, not a judgment about a worker.
+
+## 1. Scope and privacy
+
+- Annotate recorded video from a single camera. Do not use another camera to resolve an ambiguity.
+- Do not record names, faces, badges, employee numbers, or any other identity. Use the temporary
+  track id only when it is already visible in the run artifacts.
+- Describe visible behavior and context. Do not label intent, distraction, productivity, skill,
+  fatigue, or "not working".
+- Keep real annotation files and real pilot reports local. Only the synthetic demo annotation is
+  committed; `.gitignore` excludes the rest of `data/annotations/`.
+- If a label would require guessing about an occluded person or an unseen area, leave it out and
+  write a note in the annotation file.
+
+## 2. Time base
+
+All event intervals use **video-relative seconds**, measured from the first processed frame of the
+run (`video_time_s = frame_index / effective_fps`). Do not use wall-clock time in event labels:
+the run may have no trusted clock, and a wall-clock anchor can change without changing the video.
+
+An interval starts at the first frame where the labeled condition is visible and ends at the last
+frame where it is visible. If the condition continues to the end of the clip, end the interval at
+the run duration. Do not pad an interval to make matching easier.
+
+## 3. Event annotation file
+
+Create one JSON document per camera run:
+
+```json
+{
+  "schema_version": "1.0",
+  "camera_id": "cam01",
+  "events": [
+    {
+      "event_type": "zone_entry",
+      "start_video_time_s": 3.4,
+      "end_video_time_s": 16.0,
+      "zone_id": "assembly_station",
+      "notes": "Worker's foot point is inside the zone for the whole interval."
+    },
+    {
+      "event_type": "possible_phone_use",
+      "start_video_time_s": 8.0,
+      "end_video_time_s": 11.8,
+      "notes": "Phone is visible near the worker's wrist."
+    },
+    {
+      "event_type": "unexpected_absence",
+      "start_video_time_s": 16.2,
+      "end_video_time_s": 23.8,
+      "workstation_id": "station_a",
+      "notes": "Station is inside its expected-occupancy window and no foot point is inside."
+    }
+  ]
+}
+```
+
+Required fields are `event_type`, `start_video_time_s`, and `end_video_time_s`. `zone_id` and
+`workstation_id` are optional, but when present they must match the candidate's scope. `track_id`
+is accepted for reference and is deliberately not required for a match; tracker ids are temporary
+and may change within one clip. `notes` is free text for the reviewer.
+
+The evaluator matches one candidate to one label per event type using temporal IoU. The default
+minimum is 0.30. A match is not proof of the same cause; it only means the intervals overlap enough
+under the documented rule. Report precision, recall, F1, false alerts per camera-hour, and delay
+(candidate start minus labeled start) with that limitation.
+
+## 4. Event definitions
+
+### `zone_entry`
+
+Label the interval in which a tracked person's foot point (bbox bottom center) is inside the
+declared zone. Include the debounce interval only if the run's candidate also includes it; the
+label should describe the visible condition, not the rule's internal counter. Set `zone_id`.
+
+### `possible_phone_use`
+
+Label the interval in which a phone is visibly held or positioned near a person's upper body or
+wrist. The label means "possible phone use", never "the person used a phone". If the phone is in a
+pocket, on a table, or too small to identify, do not label it. Do not infer use from arm posture
+alone. No zone is required.
+
+### `unexpected_absence`
+
+Label an interval only when the workstation is inside a declared expected-occupancy window and no
+person's foot point is inside the station's zones. The run must have a trusted wall clock; a
+video-relative run cannot produce this candidate. Set `workstation_id`. Do not label normal breaks,
+shift changes, or an unstaffed station outside its window.
+
+### `inactivity_candidate`
+
+Label an interval only when a person is continuously inside a workstation, the profile does not
+declare a stationary task or allowed wait, and visible movement is low. Standing still at a
+station that is allowed to be stationary is **not** inactivity. If the profile has an exception,
+do not label the interval. This rule is disabled by default; most evaluation sets will have no
+labels for it.
+
+## 5. Detection ground truth (COCO)
+
+Use COCO JSON with `images`, `categories`, and `annotations`. `categories[].name` must match the
+detector class names in the run (`person`, `cell phone`, and any other configured class).
+
+- `images[].id` is the run frame index by default. If ids are arbitrary, add an integer
+  `frame_index` field to each image. Two images must not map to the same frame.
+- `annotations[].bbox` is `[x, y, width, height]` in native pixels.
+- Mark `iscrowd: 1` for a crowd region that cannot be separated into individuals. Crowd
+  annotations are counted and excluded from matching.
+- Label every visible instance in every annotated frame. A frame that is not in `images` is outside
+  the ground-truth scope; predictions there are counted and excluded.
+- Do not label a person from another camera or a reflection as a separate worker.
+
+## 6. Tracking ground truth (MOT)
+
+Use MOT `gt.txt` rows:
+
+```text
+frame,id,x,y,width,height,conf,class,visibility
+1,1,120,40,32,80,1,1,0.95
+```
+
+- `frame` is 1-based; the evaluator maps it to the run's 0-based `frame_index`.
+- `id` is an annotation-only track id. It does not need to match the run's temporary track id.
+- `conf < 1`, a class other than the configured person class, or visibility below the configured
+  minimum is ignored.
+- Keep one row per annotated track per frame. Duplicate ids in a frame are rejected.
+- Label only frames that the run processed. Use the run's effective FPS to align frame numbers.
+
+## 7. Review labels
+
+`lumen eval reviews` reads the repository, not a separate label file. A human review is one of:
+
+- `confirmed`: the candidate is supported by the evidence.
+- `dismissed`: the candidate is not supported by the evidence.
+- `uncertain`: the evidence is insufficient or ambiguous.
+
+Review precision is `confirmed / (confirmed + dismissed)`. `uncertain` and `pending` are shown
+separately and excluded from the denominator. Do not mark a candidate `confirmed` merely because
+the rule fired; inspect the clip and keyframes. Audit history records every transition.
+
+## 8. Quality checks
+
+Before running evaluation:
+
+1. Use the same camera id as the run manifest.
+2. Use video-relative seconds, not wall-clock timestamps.
+3. Check that intervals are ordered (`end >= start`) and do not extend past the run duration.
+4. Confirm that every declared zone/workstation id exists in the run config.
+5. For COCO, confirm every image maps to a unique frame and every category name matches.
+6. For MOT, confirm frames are 1-based and there is one row per track per frame.
+7. Run the evaluator on a small fixture first and compare with a hand count.
+
+## 9. Running evaluation
+
+```powershell
+lumen eval report `
+  --run-dir outputs/demo `
+  --coco-gt data/annotations/coco.json `
+  --mot-gt data/annotations/gt.txt `
+  --events-gt data/annotations/events.json `
+  --out reports/eval_report.md
+
+lumen eval reviews --run-id demo
+```
+
+The report marks any section without ground truth as "not evaluated". A synthetic or demo result
+is not evidence of field accuracy. Record the run id, config hash, git commit, model versions, and
+ground-truth paths so the result can be reproduced.
+
+## 10. Reporting
+
+State the data source, camera, run id, label author, and whether labels were independent of the
+system output. Report per-type event metrics and false alerts per camera-hour, not only an overall
+average. Call out classes or event types with no labels. Keep the limitations section intact: these
+metrics describe candidate events over temporary tracks, never worker performance.

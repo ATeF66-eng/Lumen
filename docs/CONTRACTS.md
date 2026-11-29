@@ -184,6 +184,22 @@ Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those a
 produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
 and the pre/post-roll frame counts.
 
+### `lumen.eval`
+
+Input: a completed run directory, optional COCO detection JSON, MOT `gt.txt`, Lumen event
+annotation JSON, and a repository for review precision. Output: `EvaluationResult`, a deterministic
+Markdown report, or a review table.
+
+The evaluator never changes run artifacts. Detection AP uses 101-point interpolation at
+IoU 0.50:0.05:0.95 and reports precision/recall/F1 at one score threshold. Tracking uses
+single-class CLEAR MOT (MOTA, IDSW) and a compact HOTA over IoU 0.05:0.05:0.95; the global IDF1
+assignment maximizes matched detection counts. Event matching is one-to-one per event type by
+temporal IoU, with an optional zone/workstation scope, and delay is candidate start minus labeled
+start. Predictions outside the ground-truth frames or category list are counted and excluded
+rather than matched. Review precision is `confirmed / (confirmed + dismissed)`; `pending` and
+`uncertain` are reported but excluded from the denominator. Missing ground truth yields an explicit
+"not evaluated" section, never a fabricated score.
+
 ### `lumen.context.zones`
 
 Input: zones YAML or `ZonesFile`. Output: validated `Zone` records and a prepared `ZoneIndex`.
@@ -430,7 +446,33 @@ requires the small `lap` dependency; it is declared in `pyproject.toml`.
 
 The dashboard reads the same repository. It does not bypass review/audit logic.
 
-## 9. Privacy and safety invariants
+## 9. Evaluation contract (M8+)
+
+- Detection ground truth is COCO JSON. Image `id` is the run frame index unless an integer
+  `frame_index` field is present. Category names must match detector class names; crowd annotations
+  are counted and ignored. Predictions on images absent from the ground truth are counted as
+  out-of-scope and excluded. AP is 101-point interpolated; the report also gives AP50, AP75,
+  precision/recall/F1 at the configured score threshold, and false-positive reasons
+  (`background`, `classification`, `duplicate`, `localization`).
+- Tracking ground truth is MOT `gt.txt`: `frame,id,x,y,width,height,conf,class,visibility`.
+  Frames are 1-based and mapped to 0-based `frame_index`. Rows with `conf < 1`, another class, or
+  visibility below the configured minimum are ignored. MOTA, IDF1, ID switches, HOTA, DetA, and
+  AssA are single-class and person-only. Temporary run track ids are never compared with MOT ids
+  directly; assignment is by IoU.
+- Event ground truth is a Lumen JSON document with `schema_version: "1.0"`, `camera_id`, and
+  labeled `event_type`/`start_video_time_s`/`end_video_time_s` intervals. Optional `zone_id` and
+  `workstation_id` must match the candidate's scope when declared. Matching is one-to-one per event
+  type with a minimum temporal IoU (default 0.30); delay is candidate start minus labeled start.
+  Track ids are not required for an event match. False alerts per camera-hour use the run's video
+  duration.
+- Runtime metrics read `frames.jsonl` `processing_ms` and `stage_timings_ms`, plus manifest
+  wall-clock and `peak_rss_mb`. Wall-clock FPS includes model loading and evidence encoding;
+  per-frame latency covers perception only. Missing values stay `null` and render as `n/a`.
+- Review precision comes from the repository's current review states. `confirmed` counts as a
+  confirmation, `dismissed` as a rejection, and `uncertain` is reported separately and excluded.
+  Audit history remains the record of how each state changed.
+
+## 10. Privacy and safety invariants
 
 - No face recognition, face embeddings, face crops, audio, or cross-camera re-identification.
 - Track IDs are temporary, per-camera, and reset per run.
@@ -442,7 +484,7 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 - No worker scoring, productivity metrics, intent inference, or machine/safety integration.
 - No restricted dataset downloads; only user-provided and synthetic data.
 
-## 10. Failure behavior
+## 11. Failure behavior
 
 - Invalid config: `ConfigError`, CLI exit 1, no partial success message.
 - Unreadable video: `VideoError`, CLI exit 1.
@@ -454,5 +496,9 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
   request-schema violation: `422`; missing/wrong API key: `401`.
 - Purge path outside the run root: skipped and counted as unsafe; missing files are counted without
   aborting the purge.
+- Evaluation: missing run directory or manifest, non-completed run, malformed ground truth,
+  duplicate COCO image/frame mappings, duplicate MOT track ids, camera mismatch, or a manifest
+  output path that escapes the run directory raises `EvalError`; the CLI exits 1 without writing a
+  report.
 - Insufficient evidence: internal diagnostic, no event.
 - Missing model version/device: explicit `null` or `n/a`, never a fabricated value.

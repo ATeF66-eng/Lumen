@@ -15,6 +15,8 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
+import psutil
+
 from lumen.config import ConfigError, LoadedConfig, get_settings
 from lumen.context.zones import ZoneIndex
 from lumen.events import EventEngine, Rule, build_rules
@@ -86,6 +88,14 @@ def _map_detection_to_native(detection: Detection, sample: FrameSample) -> Detec
     if (x1, y1, x2, y2) == detection.bbox:
         return detection
     return detection.model_copy(update={"bbox": (x1, y1, x2, y2)})
+
+
+def _process_rss_mb() -> float | None:
+    """Return the current process RSS in MiB, or ``None`` if the platform cannot report it."""
+    try:
+        return psutil.Process().memory_info().rss / (1024.0 * 1024.0)
+    except (psutil.Error, OSError):
+        return None
 
 
 def run_ingestion(
@@ -208,6 +218,7 @@ def run_ingestion(
         pose_count = 0
         feature_count = 0
         last_video_time_s = 0.0
+        peak_rss_mb: float | None = None
         device = "n/a"
         models: list[ModelInfo] = []
         error: Exception | None = None
@@ -328,28 +339,37 @@ def run_ingestion(
                 max_frames=max_frames,
             ):
                 started_frame = perf_counter()
+                detector_started = perf_counter()
                 raw_detections = detector.detect(
                     sample.image,
                     frame_index=sample.frame_index,
                     camera_id=camera_id,
                 )
+                detector_ms = (perf_counter() - detector_started) * 1000.0
                 native_detections = [
                     mapped
                     for detection in raw_detections
                     if (mapped := _map_detection_to_native(detection, sample)) is not None
                 ]
+                tracker_started = perf_counter()
                 tracked = tracker.update(native_detections, frame=sample.original)
-                keypoints = (
-                    pose_estimator.estimate(
+                tracker_ms = (perf_counter() - tracker_started) * 1000.0
+                pose_ms: float | None = None
+                if pose_estimator is not None:
+                    pose_started = perf_counter()
+                    keypoints = pose_estimator.estimate(
                         sample.original,
                         detections=tracked,
                         frame_index=sample.frame_index,
                         camera_id=camera_id,
                     )
-                    if pose_estimator is not None
-                    else []
-                )
+                    pose_ms = (perf_counter() - pose_started) * 1000.0
+                else:
+                    keypoints = []
                 processing_ms = (perf_counter() - started_frame) * 1000.0
+                stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
+                if pose_ms is not None:
+                    stage_timings_ms["pose"] = pose_ms
 
                 frame_result = FrameResult(
                     run_id=run_id,
@@ -361,6 +381,7 @@ def run_ingestion(
                     detections=tracked,
                     keypoints=keypoints,
                     processing_ms=processing_ms,
+                    stage_timings_ms=stage_timings_ms,
                 )
                 if frames_writer is not None:
                     frames_writer.write(frame_result)
@@ -427,6 +448,13 @@ def run_ingestion(
                     1 for detection in tracked if detection.class_name == "cell phone"
                 )
                 last_video_time_s = sample.video_time_s
+                current_rss_mb = _process_rss_mb()
+                if current_rss_mb is not None:
+                    peak_rss_mb = (
+                        current_rss_mb
+                        if peak_rss_mb is None
+                        else max(peak_rss_mb, current_rss_mb)
+                    )
 
             if event_engine is not None:
                 closed_events.extend(event_engine.finalize())
@@ -502,6 +530,7 @@ def run_ingestion(
                 device=device,
                 duration_s=reader.metadata.duration_s or last_video_time_s,
                 models=models or None,
+                peak_rss_mb=peak_rss_mb,
             )
             write_manifest(out_dir / "manifest.json", failed)
             raise error
@@ -522,6 +551,7 @@ def run_ingestion(
             device=device,
             duration_s=reader.metadata.duration_s or last_video_time_s,
             models=models,
+            peak_rss_mb=peak_rss_mb,
         )
         manifest_path = out_dir / "manifest.json"
         write_manifest(manifest_path, manifest)

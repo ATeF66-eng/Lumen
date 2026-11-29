@@ -21,6 +21,13 @@ from lumen.config import ConfigError, get_settings, load_config
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
 from lumen.demo import DemoError, run_demo
+from lumen.eval import (
+    EvalError,
+    evaluate_reviews,
+    evaluate_run,
+    render_review_table,
+    write_report,
+)
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
@@ -41,15 +48,6 @@ app = typer.Typer(
 def _fail(message: str, *, code: int = 1) -> None:
     typer.secho(f"Error: {message}", err=True, fg=typer.colors.RED)
     raise typer.Exit(code=code)
-
-
-def _not_implemented(command: str, milestone: str) -> None:
-    typer.secho(
-        f"'{command}' is planned for {milestone} and is not implemented yet.",
-        err=True,
-        fg=typer.colors.YELLOW,
-    )
-    raise typer.Exit(code=2)
 
 
 def _repo_root() -> Path | None:
@@ -380,10 +378,167 @@ def purge(
         typer.echo("Audit summary written.")
 
 
-@app.command("eval")
-def eval_command() -> None:
-    """Run evaluation reports (planned for M8)."""
-    _not_implemented("eval", "M8")
+eval_app = typer.Typer(
+    name="eval",
+    help="Offline evaluation reports and review-based precision.",
+    no_args_is_help=True,
+)
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.command("report")
+def eval_report(
+    run_dir: Annotated[
+        Path,
+        typer.Option(
+            "--run-dir",
+            exists=True,
+            file_okay=False,
+            readable=True,
+            help="Completed run directory containing manifest.json.",
+        ),
+    ],
+    coco_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--coco-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="COCO detection ground-truth JSON.",
+        ),
+    ] = None,
+    mot_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--mot-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="MOT gt.txt tracking ground truth.",
+        ),
+    ] = None,
+    events_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--events-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Lumen event annotation JSON.",
+        ),
+    ] = None,
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Markdown report path."),
+    ] = Path("reports/eval_report.md"),
+    score_threshold: Annotated[
+        float,
+        typer.Option("--score-threshold", min=0.0, max=1.0),
+    ] = 0.25,
+    match_iou: Annotated[
+        float,
+        typer.Option("--match-iou", min=0.01, max=1.0),
+    ] = 0.5,
+    event_iou: Annotated[
+        float,
+        typer.Option("--event-iou", min=0.0, max=1.0),
+    ] = 0.3,
+    mot_class: Annotated[
+        int,
+        typer.Option("--mot-class", min=0),
+    ] = 1,
+    mot_min_visibility: Annotated[
+        float,
+        typer.Option("--mot-min-visibility", min=0.0, max=1.0),
+    ] = 0.0,
+    include_reviews: Annotated[
+        bool,
+        typer.Option(
+            "--include-reviews",
+            help="Include confirmed/dismissed review precision for this run.",
+        ),
+    ] = False,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Override the configured database URL."),
+    ] = None,
+) -> None:
+    """Evaluate one completed run and write a Markdown report."""
+    repository: Repository | None = None
+    try:
+        if include_reviews:
+            repository = Repository.from_url(database_url or get_settings().database_url)
+            repository.initialize()
+        result = evaluate_run(
+            run_dir,
+            coco_gt=coco_gt,
+            mot_gt=mot_gt,
+            events_gt=events_gt,
+            score_threshold=score_threshold,
+            match_iou=match_iou,
+            event_iou=event_iou,
+            mot_class=mot_class,
+            mot_min_visibility=mot_min_visibility,
+            repository=repository,
+            include_reviews=include_reviews,
+        )
+        report_path = write_report(result, out)
+    except (EvalError, StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    finally:
+        if repository is not None:
+            repository.dispose()
+
+    typer.echo(f"Run: {result.manifest.run_id}")
+    typer.echo(f"Detection: {'evaluated' if result.detection else 'not evaluated'}")
+    typer.echo(f"Tracking: {'evaluated' if result.tracking else 'not evaluated'}")
+    typer.echo(f"Events: {'evaluated' if result.events else 'not evaluated'}")
+    typer.echo(f"Reviews: {'included' if result.reviews else 'not included'}")
+    typer.echo(f"Report: {report_path}")
+
+
+@eval_app.command("reviews")
+def eval_reviews(
+    run_id: Annotated[
+        str | None,
+        typer.Option("--run-id", help="Restrict precision to one run."),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Optional Markdown output path."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Override the configured database URL."),
+    ] = None,
+) -> None:
+    """Show per-rule precision from confirmed and dismissed reviews."""
+    repository: Repository | None = None
+    try:
+        repository = Repository.from_url(database_url or get_settings().database_url)
+        repository.initialize()
+        result = evaluate_reviews(repository, run_id=run_id)
+    except (StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    finally:
+        if repository is not None:
+            repository.dispose()
+
+    typer.echo(render_review_table(result))
+    if out is not None:
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            text = (
+                "# Review precision\n\n"
+                "Precision is confirmed / (confirmed + dismissed). Pending and uncertain "
+                "reviews are excluded from the denominator.\n\n"
+                f"{render_review_table(result)}\n"
+            )
+            out.write_text(text, encoding="utf-8", newline="\n")
+        except OSError as exc:
+            _fail(str(exc))
+        typer.echo(f"Report: {out}")
 
 
 if __name__ == "__main__":

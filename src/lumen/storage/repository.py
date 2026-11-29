@@ -332,6 +332,30 @@ class Repository:
             ).all()
             return [Event.model_validate_json(row.event_json) for row in rows], int(total or 0)
 
+    def review_counts_by_type(
+        self,
+        *,
+        run_id: str | None = None,
+    ) -> dict[str, dict[ReviewStatus, int]]:
+        """Return review-state counts grouped by event type, optionally for one run."""
+        with self._database.session() as session:
+            statement = (
+                select(
+                    EventRow.event_type,
+                    EventRow.review_status,
+                    func.count(),
+                )
+                .group_by(EventRow.event_type, EventRow.review_status)
+                .order_by(EventRow.event_type, EventRow.review_status)
+            )
+            if run_id is not None:
+                statement = statement.where(EventRow.run_id == run_id)
+            rows = session.execute(statement).all()
+        counts: dict[str, dict[ReviewStatus, int]] = {}
+        for event_type, review_status, total in rows:
+            counts.setdefault(event_type, {})[ReviewStatus(review_status)] = int(total)
+        return counts
+
     def get_event(self, event_id: str) -> Event | None:
         """Return one event or ``None``."""
         with self._database.session() as session:

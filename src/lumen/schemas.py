@@ -302,11 +302,22 @@ class FrameResult(LumenModel):
     detections: list[Detection] = Field(default_factory=list)
     keypoints: list[Keypoints] = Field(default_factory=list)
     processing_ms: float | None = Field(default=None, ge=0.0)
+    stage_timings_ms: dict[str, float] = Field(default_factory=dict)
 
     @field_validator("timestamp")
     @classmethod
     def _utc_timestamp(cls, value: datetime | None) -> datetime | None:
         return ensure_utc(value)
+
+    @field_validator("stage_timings_ms")
+    @classmethod
+    def _valid_stage_timings(cls, value: dict[str, float]) -> dict[str, float]:
+        for stage, duration in value.items():
+            if not stage:
+                raise ValueError("stage timing names must be non-empty")
+            if not math.isfinite(duration) or duration < 0.0:
+                raise ValueError("stage timings must be finite and non-negative")
+        return value
 
     @model_validator(mode="after")
     def _timestamp_consistency(self) -> FrameResult:
@@ -647,6 +658,7 @@ class RunManifest(LumenModel):
     started_at: datetime
     finished_at: datetime
     device: str = Field(min_length=1)
+    peak_rss_mb: float | None = Field(default=None, ge=0.0)
     models: list[ModelInfo] = Field(default_factory=list)
     outputs: dict[str, str] = Field(default_factory=dict)
     counts: dict[str, int] = Field(default_factory=dict)
@@ -660,6 +672,13 @@ class RunManifest(LumenModel):
     @classmethod
     def _utc_timestamps(cls, value: datetime | None) -> datetime | None:
         return ensure_utc(value)
+
+    @field_validator("peak_rss_mb")
+    @classmethod
+    def _finite_peak_rss(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("peak_rss_mb must be finite")
+        return value
 
     @model_validator(mode="after")
     def _manifest_consistency(self) -> RunManifest:

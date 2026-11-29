@@ -23,7 +23,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M5 - Dashboard
 - [x] M6 - Pose and movement cues
 - [x] M7 - Phone, absence, inactivity rules
-- [ ] M8 - Evaluation
+- [x] M8 - Evaluation
 - [ ] M9 - Polish, CI, documentation
 
 ## Quickstart
@@ -38,13 +38,15 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M7 usage
+### Current M8 usage
 
 M4 added a queryable run/event/clip store and a local FastAPI service. M5 adds a Streamlit review
 dashboard over the same repository. M6 adds optional COCO-17 pose and per-track sliding-window
 movement features. M7 adds the remaining Phase 1 candidates: `possible_phone_use`,
-`unexpected_absence`, and the disabled-by-default `inactivity_candidate`. Completed runs are
-persisted when `output.write_db` is true (the default).
+`unexpected_absence`, and the disabled-by-default `inactivity_candidate`. M8 adds offline
+evaluation: COCO detection metrics, MOT tracking metrics, event interval metrics, runtime
+measurements, and review-based precision. Completed runs are persisted when `output.write_db` is
+true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -106,14 +108,15 @@ Outputs go to `outputs/<run_id>/`:
 
 ```text
 config.yaml       config snapshot
-frames.jsonl      one FrameResult per processed frame, with detections and keypoints embedded
+frames.jsonl      one FrameResult per processed frame, with detections, keypoints, and stage timings
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
 features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
 annotated.mp4     H.264 boxes, track IDs, confidence, and time (head blur on by default)
 clips/            one H.264 evidence clip per event (pre-roll + event + post-roll)
 keyframes/        first, peak-confidence, and last active frame per event
-manifest.json     git commit/dirty, config hash, models, FPS, start/end, device, timestamp source
+manifest.json     git commit/dirty, config hash, models, FPS, start/end, device, timestamp source,
+                  and sampled peak process RSS
 ```
 
 The annotated video is encoded at the effective processing FPS, so a 30-second clip sampled at
@@ -271,6 +274,41 @@ Evidence paths are confined to the registered run directory, and null timestamps
 are shown as `n/a`, never filled in. The dashboard does not display identity, intent, or worker
 scores.
 
+### Evaluation
+
+`lumen eval report` reads a completed run directory and writes a deterministic Markdown report. It
+is offline and read-only: it never downloads a dataset, changes a run, or fabricates a score for
+missing labels.
+
+```powershell
+lumen eval report `
+  --run-dir outputs/demo `
+  --coco-gt data/annotations/coco.json `
+  --mot-gt data/annotations/gt.txt `
+  --events-gt data/annotations/demo_events.json `
+  --out reports/eval_report.md
+
+lumen eval reviews --run-id demo
+```
+
+- `--coco-gt` evaluates `detections.jsonl` with COCO annotations: AP/mAP at IoU 0.50:0.05:0.95,
+  AP50, AP75, precision/recall/F1 at `--score-threshold`, and false-positive reasons.
+- `--mot-gt` evaluates tracked person boxes with MOT `gt.txt`: MOTA, IDF1, ID switches, HOTA,
+  DetA, and AssA at `--match-iou`.
+- `--events-gt` matches candidate intervals against labeled video-time intervals, one-to-one per
+  event type, with temporal IoU and optional zone/workstation scope. It reports per-type and
+  overall precision/recall/F1, false alerts per camera-hour, and start delay.
+- Runtime metrics always come from the manifest and `frames.jsonl`: wall-clock throughput,
+  p50/p95 per-frame and per-stage latency, and peak process RSS.
+- `--include-reviews` adds `confirmed / (confirmed + dismissed)` precision for the run.
+  `pending` and `uncertain` are reported separately and excluded from the denominator.
+  `lumen eval reviews` prints the same table without a run report.
+
+Sections without ground truth are explicitly marked "not evaluated". The committed
+[reports/eval_report.md](reports/eval_report.md) is a synthetic demo sample; it does not claim
+field accuracy. See [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for label
+formats and matching rules.
+
 ### Purging old evidence
 
 ```powershell
@@ -311,9 +349,10 @@ without a legal review. See [DECISIONS.md](DECISIONS.md).
 
 ```text
 configs/       YAML configuration, zones, workstation profiles
-data/          local raw video and labels (gitignored)
+data/          local raw video and labels (gitignored); synthetic demo annotations are committed
 models/        local model weights (gitignored)
 outputs/       local runs, clips, videos, JSONL (gitignored)
+reports/       committed Markdown sample reports; local JSON/HTML reports are gitignored
 schemas/       exported JSON Schemas (committed)
 src/lumen/     application package
 tests/         deterministic, offline, CPU-only tests
@@ -325,3 +364,5 @@ docs/          contracts, rules, privacy, annotation guidance
 - [PLAN.md](PLAN.md) - milestone plan and acceptance criteria
 - [DECISIONS.md](DECISIONS.md) - architecture decisions and assumptions
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
+- [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
+- [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample
