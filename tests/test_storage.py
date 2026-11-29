@@ -1,0 +1,246 @@
+"""Repository tests: filters, review/audit, clip safety, replacement, and purge."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select, text
+
+from lumen.schemas import EventType, ReviewStatus
+from lumen.storage import (
+    DuplicateRunError,
+    EventFilter,
+    EventNotFoundError,
+    InvalidReviewError,
+    Repository,
+)
+from lumen.storage.models import AuditRow, ClipRow
+from tests.helpers import UTC_START, make_event, make_manifest, seed_run
+
+
+def test_sqlite_uses_wal_and_enforces_foreign_keys(repository: Repository) -> None:
+    with repository._database.session() as session:
+        journal_mode = session.execute(text("PRAGMA journal_mode")).scalar_one()
+        foreign_keys = session.execute(text("PRAGMA foreign_keys")).scalar_one()
+    assert str(journal_mode).lower() == "wal"
+    assert int(foreign_keys) == 1
+
+
+def test_event_filters_and_pagination(repository: Repository, tmp_path: Path) -> None:
+    events = [
+        make_event(event_id="e1", start_timestamp=UTC_START, zone_id="zone-a"),
+        make_event(
+            event_id="e2",
+            run_id="run-2",
+            camera_id="cam02",
+            start_timestamp=UTC_START + timedelta(hours=1),
+            zone_id="zone-a",
+        ),
+        make_event(
+            event_id="e3",
+            start_timestamp=UTC_START + timedelta(days=1),
+            zone_id="zone-b",
+        ),
+        make_event(
+            event_id="e4",
+            event_type=EventType.INACTIVITY_CANDIDATE,
+            zone_id="zone-a",
+            track_id=None,
+            start_timestamp=None,
+        ),
+    ]
+    seed_run(repository, tmp_path / "run-1", [events[0], events[2], events[3]])
+    seed_run(
+        repository,
+        tmp_path / "run-2",
+        [events[1]],
+        run_id="run-2",
+        camera_id="cam02",
+    )
+    repository.review_event("e1", ReviewStatus.CONFIRMED, actor="local")
+
+    by_date, total = repository.list_events(EventFilter(date=date(2026, 5, 1)))
+    assert total == 2
+    assert {event.event_id for event in by_date} == {"e1", "e2"}
+
+    by_camera, total = repository.list_events(EventFilter(camera_id="cam01"))
+    assert total == 3
+    assert {event.event_id for event in by_camera} == {"e1", "e3", "e4"}
+
+    by_zone, total = repository.list_events(EventFilter(zone_id="zone-b"))
+    assert total == 1
+    assert by_zone[0].event_id == "e3"
+
+    by_type, total = repository.list_events(
+        EventFilter(event_type=EventType.INACTIVITY_CANDIDATE)
+    )
+    assert total == 1
+    assert by_type[0].event_id == "e4"
+    assert by_type[0].start_timestamp is None
+
+    by_review, total = repository.list_events(
+        EventFilter(review_status=ReviewStatus.CONFIRMED)
+    )
+    assert total == 1
+    assert by_review[0].event_id == "e1"
+
+    first_page, total = repository.list_events(EventFilter(limit=2, offset=0))
+    second_page, _ = repository.list_events(EventFilter(limit=2, offset=2))
+    assert total == 4
+    assert len(first_page) == 2
+    assert len(second_page) == 2
+    assert {event.event_id for event in first_page + second_page} == {"e1", "e2", "e3", "e4"}
+
+
+def test_review_transitions_write_audit_history(repository: Repository, tmp_path: Path) -> None:
+    seed_run(repository, tmp_path / "run-1", [make_event()])
+
+    confirmed, first_audit = repository.review_event(
+        "event-1",
+        ReviewStatus.CONFIRMED,
+        note="Worker entered the assembly zone.",
+        actor="api",
+    )
+    assert confirmed.review_status is ReviewStatus.CONFIRMED
+    assert confirmed.review_note == "Worker entered the assembly zone."
+    assert confirmed.reviewed_at is not None
+    assert first_audit.action == "review"
+    assert first_audit.actor == "api"
+    assert first_audit.previous_value == {
+        "review_status": "pending",
+        "review_note": None,
+        "reviewed_at": None,
+    }
+    assert first_audit.new_value is not None
+    assert first_audit.new_value["review_status"] == "confirmed"
+
+    dismissed, second_audit = repository.review_event(
+        "event-1",
+        ReviewStatus.DISMISSED,
+        note="Corrected after a second look.",
+        actor="local",
+    )
+    assert dismissed.review_status is ReviewStatus.DISMISSED
+    assert dismissed.reviewed_at is not None
+    assert second_audit.previous_value is not None
+    assert second_audit.previous_value["review_status"] == "confirmed"
+    assert second_audit.new_value is not None
+    assert second_audit.new_value["review_status"] == "dismissed"
+
+    history = repository.list_audit("event-1")
+    assert [entry.action for entry in history] == ["review", "review"]
+    assert [entry.actor for entry in history] == ["api", "local"]
+    assert history[0].audit_id < history[1].audit_id
+    assert history[0].created_at <= history[1].created_at
+
+    with pytest.raises(InvalidReviewError):
+        repository.review_event("event-1", ReviewStatus.PENDING, actor="local")
+    with pytest.raises(EventNotFoundError):
+        repository.review_event("missing", ReviewStatus.CONFIRMED, actor="local")
+    with pytest.raises(EventNotFoundError):
+        repository.list_audit("missing")
+
+
+def test_clip_paths_are_confined_to_the_run_directory(
+    repository: Repository, tmp_path: Path
+) -> None:
+    run_dir = tmp_path / "run-1"
+    seed_run(
+        repository,
+        run_dir,
+        [make_event(clip_path="clips/event-1.mp4", keyframe_paths=("keyframes/first.jpg",))],
+    )
+
+    stored = repository.get_clip("event-1")
+    assert stored is not None
+    assert repository.resolve_clip_path(stored) == (run_dir / "clips" / "event-1.mp4").resolve()
+
+    with repository._database.session() as session:
+        row = session.get(ClipRow, "event-1")
+        assert row is not None
+        row.path = "../escape.mp4"
+    stored = repository.get_clip("event-1")
+    assert stored is not None
+    assert repository.resolve_clip_path(stored) is None
+
+    with repository._database.session() as session:
+        row = session.get(ClipRow, "event-1")
+        assert row is not None
+        row.path = str(tmp_path / "escape.mp4")
+    stored = repository.get_clip("event-1")
+    assert stored is not None
+    assert repository.resolve_clip_path(stored) is None
+
+
+def test_duplicate_run_requires_explicit_replacement(
+    repository: Repository, tmp_path: Path
+) -> None:
+    run_dir = tmp_path / "run-1"
+    seed_run(repository, run_dir, [make_event(event_id="e1")])
+
+    with pytest.raises(DuplicateRunError):
+        repository.save_run(make_manifest(), run_dir, events=[make_event(event_id="e2")])
+
+    repository.save_run(
+        make_manifest(),
+        run_dir,
+        events=[make_event(event_id="e2")],
+        replace=True,
+    )
+    assert repository.get_event("e1") is None
+    assert repository.get_event("e2") is not None
+    assert repository.get_run("run-1") is not None
+
+
+def test_purge_dry_run_then_delete_with_audit_summary(
+    repository: Repository, tmp_path: Path
+) -> None:
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    old_start = now - timedelta(days=60)
+    run_dir = tmp_path / "run-1"
+    old_event = make_event(
+        event_id="old",
+        start_timestamp=old_start,
+        clip_path="clips/old.mp4",
+        keyframe_paths=("keyframes/old-first.jpg", "keyframes/old-last.jpg"),
+    )
+    new_event = make_event(
+        event_id="new",
+        start_timestamp=now - timedelta(days=1),
+        clip_path="clips/new.mp4",
+    )
+    seed_run(repository, run_dir, [old_event, new_event])
+    repository.review_event("old", ReviewStatus.DISMISSED, note="tested", actor="local")
+
+    dry = repository.purge(30, dry_run=True, now=now)
+    assert dry.dry_run is True
+    assert (dry.events, dry.clips, dry.keyframes) == (1, 1, 2)
+    assert dry.cutoff == now - timedelta(days=30)
+    assert (run_dir / "clips" / "old.mp4").exists()
+    assert repository.get_event("old") is not None
+
+    real = repository.purge(30, now=now, actor="local")
+    assert real.dry_run is False
+    assert (real.events, real.clips, real.keyframes) == (1, 1, 2)
+    assert not (run_dir / "clips" / "old.mp4").exists()
+    assert not (run_dir / "keyframes" / "old-first.jpg").exists()
+    assert not (run_dir / "keyframes" / "old-last.jpg").exists()
+    assert (run_dir / "clips" / "new.mp4").exists()
+    assert repository.get_event("old") is None
+    assert repository.get_clip("old") is None
+    assert repository.get_event("new") is not None
+    assert repository.get_run("run-1") is not None
+
+    with repository._database.session() as session:
+        rows = session.scalars(select(AuditRow).order_by(AuditRow.audit_id)).all()
+    assert [row.action for row in rows] == ["review", "purge"]
+    assert rows[0].event_id is None  # review history survives the purge
+    assert rows[1].event_id is None
+    assert rows[1].actor == "local"
+    assert rows[1].new_value is not None
+    assert '"events":1' in rows[1].new_value
+
+    with pytest.raises(ValueError):
+        repository.purge(-1, now=now)

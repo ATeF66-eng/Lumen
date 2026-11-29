@@ -16,7 +16,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lumen.context.zones import ZoneError, validate_zones_file
@@ -237,9 +245,13 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
-    database_url: str = "sqlite:///./lumen.db"
+    database_url: str = Field(
+        default="sqlite:///./lumen.db",
+        validation_alias=AliasChoices("LUMEN_DATABASE_URL", "DATABASE_URL"),
+    )
     api_key: SecretStr | None = None
     output_dir: Path = Path("outputs")
     host: str = "127.0.0.1"

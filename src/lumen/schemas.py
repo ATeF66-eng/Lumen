@@ -596,7 +596,28 @@ class RunManifest(LumenModel):
         return self
 
 
+class AuditEntry(LumenModel):
+    """One immutable audit record for a review or purge action."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    audit_id: int = Field(ge=1)
+    event_id: str | None = None
+    run_id: str | None = None
+    action: str = Field(min_length=1)
+    previous_value: dict[str, Any] | None = None
+    new_value: dict[str, Any] | None = None
+    note: str | None = None
+    actor: str = Field(min_length=1)
+    created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _utc_created_at(cls, value: datetime) -> datetime:
+        return ensure_utc(value)
+
+
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
+    "audit_entry": AuditEntry,
     "camera_metadata": CameraMetadata,
     "detection": Detection,
     "detection_record": DetectionRecord,

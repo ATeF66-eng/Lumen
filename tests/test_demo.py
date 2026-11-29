@@ -27,6 +27,7 @@ from lumen.schemas import (
     ZoneKind,
     ZonesFile,
 )
+from lumen.storage import Repository
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_CONFIG = ROOT / "configs" / "demo.yaml"
@@ -40,8 +41,10 @@ def read_events(path: Path) -> list[Event]:
     ]
 
 
-def test_demo_runs_offline_and_produces_reviewable_evidence(tmp_path: Path) -> None:
-    result = run_demo(config_path=DEMO_CONFIG, output_dir=tmp_path / "demo")
+def test_demo_runs_offline_and_produces_reviewable_evidence(
+    tmp_path: Path, repository: Repository
+) -> None:
+    result = run_demo(config_path=DEMO_CONFIG, output_dir=tmp_path / "demo", repository=repository)
     run = result.run
 
     assert result.source_video.exists()
@@ -93,18 +96,32 @@ def test_demo_runs_offline_and_produces_reviewable_evidence(tmp_path: Path) -> N
     detection_lines = (run.output_dir / "detections.jsonl").read_text(encoding="utf-8")
     assert '"class_name":"cell phone"' in detection_lines
 
+    stored = repository.get_run("demo")
+    assert stored is not None
+    assert stored.manifest.run_id == "demo"
+    persisted, total = repository.list_events()
+    assert total == 1
+    assert persisted[0].event_id == event.event_id
+    clip_record = repository.get_clip(event.event_id)
+    assert clip_record is not None
+    assert repository.resolve_clip_path(clip_record) == clip
 
-def test_demo_refuses_to_replace_a_non_empty_directory(tmp_path: Path) -> None:
+
+def test_demo_refuses_to_replace_a_non_empty_directory(
+    tmp_path: Path, repository: Repository
+) -> None:
     output_dir = tmp_path / "demo"
     output_dir.mkdir()
     marker = output_dir / "keep.txt"
     marker.write_text("keep", encoding="utf-8")
 
     with pytest.raises(DemoError, match="not empty"):
-        run_demo(config_path=DEMO_CONFIG, output_dir=output_dir)
+        run_demo(config_path=DEMO_CONFIG, output_dir=output_dir, repository=repository)
     assert marker.exists()
 
-    result = run_demo(config_path=DEMO_CONFIG, output_dir=output_dir, force=True)
+    result = run_demo(
+        config_path=DEMO_CONFIG, output_dir=output_dir, force=True, repository=repository
+    )
     assert not marker.exists()
     assert result.run.event_count == 1
 
@@ -114,6 +131,7 @@ def test_editing_zone_yaml_changes_events_without_model_change(tmp_path: Path) -
     render_source_video(source_video)
     demo_config = load_config(DEMO_CONFIG)
     base_payload = demo_config.config.model_dump(mode="json")
+    base_payload["output"]["write_db"] = False
 
     inside_zone = Zone(
         id="assembly_station",

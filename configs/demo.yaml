@@ -77,7 +77,7 @@ evidence:
 output:
   annotated_video: true
   write_jsonl: true
-  write_db: false
+  write_db: true
   codec: libx264
   crf: 23
   preset: veryfast

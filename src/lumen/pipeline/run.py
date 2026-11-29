@@ -36,6 +36,7 @@ from lumen.schemas import (
     RunStatus,
     utcnow,
 )
+from lumen.storage import Repository
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ def run_ingestion(
     probe_container: bool = True,
     detector: Detector | None = None,
     tracker: Tracker | None = None,
+    repository: Repository | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
 
@@ -113,6 +115,8 @@ def run_ingestion(
         probe_container: Set false in tests to skip ffmpeg container-metadata probing.
         detector: Optional detector override, mainly for deterministic tests.
         tracker: Optional tracker override, mainly for deterministic tests.
+        repository: Optional storage repository. When omitted and ``output.write_db`` is true,
+            a repository is created from the environment database URL.
 
     Returns:
         A :class:`RunResult` describing the files written.
@@ -122,6 +126,7 @@ def run_ingestion(
         VideoError: If the video cannot be opened or decoded.
         PerceptionError: If a detector or tracker backend cannot be configured or run.
         EvidenceError: If evidence clips or keyframes cannot be encoded.
+        StorageError: If ``output.write_db`` is true and persistence fails.
     """
     config = loaded_config.config
     if camera_id != config.camera.id:
@@ -363,12 +368,15 @@ def run_ingestion(
             if evidence_manager is not None:
                 evidence_map = evidence_manager.finalize()
 
+            exported_events: list[Event] = []
             for event in closed_events:
                 evidence = evidence_map.get(event.event_id)
                 if evidence is not None:
                     event = event.model_copy(update={"evidence": evidence})
                 if events_writer is not None:
                     events_writer.write(event)
+                exported_events.append(event)
+            closed_events = exported_events
         except Exception as exc:
             error = exc
         finally:
@@ -441,6 +449,25 @@ def run_ingestion(
         )
         manifest_path = out_dir / "manifest.json"
         write_manifest(manifest_path, manifest)
+        if config.output.write_db:
+            owned = repository is None
+            storage = repository or Repository.from_url(get_settings().database_url)
+            try:
+                storage.initialize()
+                storage.save_run(manifest, out_dir, events=closed_events, replace=True)
+                logger.info(
+                    "run persisted",
+                    extra={
+                        "context": {
+                            "run_id": run_id,
+                            "database_url": storage.database_url,
+                            "events": len(closed_events),
+                        }
+                    },
+                )
+            finally:
+                if owned:
+                    storage.dispose()
 
     logger.info(
         "run completed",

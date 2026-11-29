@@ -312,7 +312,7 @@ with a clear message when no display is available. The demo uses an explicit
 phone and absence rules remain disabled because they belong to M7. M3 acceptance runs on the
 synthetic demo because no real pilot clip is available (D-005).
 
-### M4 - API and storage (Tier A) - [ ]
+### M4 - API and storage (Tier A) - [x]
 
 Deliverables:
 

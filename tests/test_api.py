@@ -1,0 +1,318 @@
+"""FastAPI tests: filters, review/audit, auth, clips, health, and pipeline integration."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lumen.api import create_app
+from lumen.config import Settings
+from lumen.demo import run_demo
+from lumen.schemas import EventType, ReviewStatus, RunStatus
+from lumen.storage import Repository
+from lumen.storage.models import ClipRow
+from tests.helpers import UTC_START, make_event, make_manifest, seed_run
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _clear_api_key_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LUMEN_API_KEY", raising=False)
+
+
+def build_client(
+    repository: Repository,
+    tmp_path: Path,
+    *,
+    api_key: str | None = None,
+) -> TestClient:
+    settings = Settings(
+        database_url=repository.database_url,
+        api_key=api_key,
+        output_dir=tmp_path / "outputs",
+    )
+    return TestClient(create_app(settings=settings, repository=repository))
+
+
+def test_health_is_open_and_warns_when_auth_is_disabled(
+    repository: Repository, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="lumen.api.app"):
+        client = build_client(repository, tmp_path)
+
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["database"] == "ok"
+    assert response.json()["version"]
+    assert "LUMEN_API_KEY is not set" in caplog.text
+
+
+def test_health_reports_database_failure(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = build_client(repository, tmp_path)
+
+    def fail() -> None:
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(repository, "ping", fail)
+    response = client.get("/health")
+    assert response.status_code == 503
+    assert "database unavailable" in response.json()["detail"]
+
+
+def test_api_key_protects_data_endpoints_but_not_health(
+    repository: Repository, tmp_path: Path
+) -> None:
+    seed_run(repository, tmp_path / "run-1", [make_event()])
+    client = build_client(repository, tmp_path, api_key="s3cret")
+
+    assert client.get("/health").status_code == 200
+    assert client.get("/events").status_code == 401
+    assert client.get("/events", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/events", headers={"X-API-Key": "s3cret"}).status_code == 200
+
+    response = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "confirmed", "note": "Authenticated review."},
+        headers={"X-API-Key": "s3cret"},
+    )
+    assert response.status_code == 200
+    assert response.json()["audit"]["actor"] == "api"
+
+    unauthorized = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "dismissed"},
+    )
+    assert unauthorized.status_code == 401
+
+
+def test_event_filters_detail_and_pagination(repository: Repository, tmp_path: Path) -> None:
+    events = [
+        make_event(event_id="e1", zone_id="zone-a"),
+        make_event(
+            event_id="e2",
+            run_id="run-2",
+            camera_id="cam02",
+            zone_id="zone-a",
+            start_timestamp=UTC_START + timedelta(hours=1),
+        ),
+        make_event(
+            event_id="e3",
+            zone_id="zone-b",
+            start_timestamp=UTC_START + timedelta(days=1),
+        ),
+    ]
+    seed_run(repository, tmp_path / "run-1", [events[0], events[2]])
+    seed_run(
+        repository,
+        tmp_path / "run-2",
+        [events[1]],
+        run_id="run-2",
+        camera_id="cam02",
+    )
+    repository.review_event("e1", ReviewStatus.CONFIRMED, actor="local")
+    client = build_client(repository, tmp_path)
+
+    response = client.get("/events")
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+
+    response = client.get("/events", params={"date": "2026-05-01"})
+    assert {item["event_id"] for item in response.json()["items"]} == {"e1", "e2"}
+
+    response = client.get("/events", params={"camera_id": "cam01"})
+    assert {item["event_id"] for item in response.json()["items"]} == {"e1", "e3"}
+
+    response = client.get("/events", params={"zone_id": "zone-b"})
+    assert [item["event_id"] for item in response.json()["items"]] == ["e3"]
+
+    response = client.get("/events", params={"event_type": EventType.ZONE_ENTRY.value})
+    assert response.json()["total"] == 3
+
+    response = client.get("/events", params={"review_status": "confirmed"})
+    assert [item["event_id"] for item in response.json()["items"]] == ["e1"]
+
+    response = client.get("/events", params={"run_id": "run-2"})
+    assert [item["event_id"] for item in response.json()["items"]] == ["e2"]
+
+    response = client.get(
+        "/events",
+        params={
+            "date": "2026-05-01",
+            "camera_id": "cam01",
+            "zone_id": "zone-a",
+            "event_type": "zone_entry",
+            "review_status": "confirmed",
+        },
+    )
+    assert response.json()["total"] == 1
+    assert response.json()["items"][0]["event_id"] == "e1"
+
+    response = client.get("/events", params={"limit": 1, "offset": 1})
+    payload = response.json()
+    assert payload["total"] == 3
+    assert payload["limit"] == 1
+    assert payload["offset"] == 1
+    assert len(payload["items"]) == 1
+
+    detail = client.get("/events/e1")
+    assert detail.status_code == 200
+    assert detail.json()["event_id"] == "e1"
+    assert detail.json()["review_status"] == "confirmed"
+    assert client.get("/events/missing").status_code == 404
+
+
+def test_review_transitions_and_audit_history(repository: Repository, tmp_path: Path) -> None:
+    seed_run(repository, tmp_path / "run-1", [make_event()])
+    client = build_client(repository, tmp_path)
+
+    pending = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "pending"},
+    )
+    assert pending.status_code == 400
+    assert "cannot be set back to pending" in pending.json()["detail"]
+
+    confirmed = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "confirmed", "note": "Person entered the zone."},
+    )
+    assert confirmed.status_code == 200
+    payload = confirmed.json()
+    assert payload["event"]["review_status"] == "confirmed"
+    assert payload["event"]["review_note"] == "Person entered the zone."
+    assert payload["audit"]["action"] == "review"
+    assert payload["audit"]["actor"] == "local"
+    assert payload["audit"]["previous_value"]["review_status"] == "pending"
+    assert payload["audit"]["new_value"]["review_status"] == "confirmed"
+
+    corrected = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "dismissed", "note": "Not the configured zone."},
+    )
+    assert corrected.status_code == 200
+    assert corrected.json()["audit"]["previous_value"]["review_status"] == "confirmed"
+    assert corrected.json()["audit"]["new_value"]["review_status"] == "dismissed"
+
+    history = client.get("/events/event-1/audit")
+    assert history.status_code == 200
+    entries = history.json()
+    assert [entry["action"] for entry in entries] == ["review", "review"]
+    assert [entry["note"] for entry in entries] == [
+        "Person entered the zone.",
+        "Not the configured zone.",
+    ]
+    assert entries[0]["audit_id"] < entries[1]["audit_id"]
+
+    assert client.get("/events/missing/audit").status_code == 404
+    assert (
+        client.patch(
+            "/events/missing/review",
+            json={"review_status": "confirmed"},
+        ).status_code
+        == 404
+    )
+    invalid = client.patch("/events/event-1/review", json={"review_status": "bogus"})
+    assert invalid.status_code == 422
+
+
+def test_clip_serving_rejects_traversal_and_missing_files(
+    repository: Repository, tmp_path: Path
+) -> None:
+    run_dir = tmp_path / "run-1"
+    seed_run(
+        repository,
+        run_dir,
+        [make_event(clip_path="clips/event-1.mp4", keyframe_paths=("keyframes/first.jpg",))],
+    )
+    client = build_client(repository, tmp_path)
+
+    response = client.get("/clips/event-1")
+    assert response.status_code == 200
+    assert response.content == b"lumen-evidence"
+    assert response.headers["content-type"] == "video/mp4"
+    assert client.get("/clips/missing").status_code == 404
+
+    with repository._database.session() as session:
+        row = session.get(ClipRow, "event-1")
+        assert row is not None
+        row.path = "../secret.mp4"
+    assert client.get("/clips/event-1").status_code == 404
+
+    with repository._database.session() as session:
+        row = session.get(ClipRow, "event-1")
+        assert row is not None
+        row.path = "clips/event-1.mp4"
+    (run_dir / "clips" / "event-1.mp4").unlink()
+    assert client.get("/clips/event-1").status_code == 404
+
+
+def test_create_run_endpoint_and_duplicate_conflict(
+    repository: Repository, tmp_path: Path
+) -> None:
+    client = build_client(repository, tmp_path)
+    manifest = make_manifest(run_id="api-run")
+    output_dir = tmp_path / "api-run"
+
+    response = client.post(
+        "/runs",
+        json=manifest.model_dump(mode="json"),
+        params={"output_dir": str(output_dir)},
+    )
+    assert response.status_code == 201
+    assert response.json()["run_id"] == "api-run"
+    stored = repository.get_run("api-run")
+    assert stored is not None
+    assert stored.output_dir == output_dir.resolve()
+
+    duplicate = client.post("/runs", json=manifest.model_dump(mode="json"))
+    assert duplicate.status_code == 409
+    assert "already exists" in duplicate.json()["detail"]
+
+
+def test_pipeline_persistence_is_readable_through_the_api(
+    repository: Repository, tmp_path: Path
+) -> None:
+    result = run_demo(
+        config_path=ROOT / "configs" / "demo.yaml",
+        output_dir=tmp_path / "demo",
+        repository=repository,
+    )
+    stored, total = repository.list_events()
+    assert total == 1
+    event_id = stored[0].event_id
+    stored_run = repository.get_run("demo")
+    assert stored_run is not None
+    assert stored_run.manifest.status is RunStatus.COMPLETED
+
+    client = build_client(repository, tmp_path)
+    events = client.get("/events").json()
+    assert events["total"] == 1
+    assert events["items"][0]["event_id"] == event_id
+
+    detail = client.get(f"/events/{event_id}")
+    assert detail.status_code == 200
+    assert detail.json()["event_type"] == EventType.ZONE_ENTRY.value
+
+    clip = client.get(f"/clips/{event_id}")
+    assert clip.status_code == 200
+    assert len(clip.content) > 0
+    clip_path = stored[0].evidence.clip_path
+    assert clip_path is not None
+    assert clip.content == (result.run.output_dir / clip_path).read_bytes()
+
+    reviewed = client.patch(
+        f"/events/{event_id}/review",
+        json={"review_status": "confirmed", "note": "Demo event reviewed."},
+    )
+    assert reviewed.status_code == 200
+    audit = client.get(f"/events/{event_id}/audit").json()
+    assert len(audit) == 1
+    assert audit[0]["actor"] == "local"

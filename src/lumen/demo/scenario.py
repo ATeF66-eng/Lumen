@@ -16,6 +16,7 @@ from lumen.ingestion.camera import TimestampAnchor
 from lumen.perception.fake import FakeDetector, FakeTracker
 from lumen.pipeline.run import RunResult, run_ingestion
 from lumen.schemas import TimestampSource
+from lumen.storage import Repository
 
 
 class DemoError(RuntimeError):
@@ -36,6 +37,7 @@ def run_demo(
     config_path: Path,
     output_dir: Path,
     force: bool = False,
+    repository: Repository | None = None,
 ) -> DemoResult:
     """Generate the synthetic video and run the pipeline with fake perception backends."""
     config_path = Path(config_path).resolve()
@@ -70,5 +72,6 @@ def run_demo(
         probe_container=False,
         detector=FakeDetector(build_detection_script()),
         tracker=FakeTracker(),
+        repository=repository,
     )
     return DemoResult(output_dir=output_dir, source_video=source_video, run=run)

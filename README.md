@@ -19,7 +19,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M1 - Schemas, ingestion, CLI skeleton
 - [x] M2 - Detection and tracking
 - [x] M3 - Zones, events, evidence, demo
-- [ ] M4 - API and storage
+- [x] M4 - API and storage
 - [ ] M5 - Dashboard
 - [ ] M6 - Pose and movement cues
 - [ ] M7 - Phone, absence, inactivity rules
@@ -38,12 +38,11 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M3 usage
+### Current M4 usage
 
-M3 adds static zones, the `zone_entry` event rule, evidence clips, and a fully offline demo. It
-still reads video, samples it at the configured target FPS, runs a YOLO person/cell-phone detector
-and ByteTrack, writes schema-valid frame and detection records, renders an annotated H.264 video,
-and records a run manifest.
+M4 adds a queryable run/event/clip store and a local FastAPI service for review. Perception and
+event scope is unchanged from M3: the pipeline still emits only `zone_entry` candidates until M7.
+Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -55,7 +54,7 @@ The demo generates a synthetic 640x360 video, runs the real pipeline with fake p
 backends, and prints the output paths. It produces one reviewable `zone_entry` candidate for a
 worker who enters the assembly station, a phone detection near the worker (phone events arrive in
 M7), and an empty station afterward (absence events arrive in M7). Evidence clips and keyframes
-are written with head blur applied.
+are written with head blur applied. The demo run is also persisted to the database.
 
 Run a real recording with zones:
 
@@ -117,8 +116,59 @@ the configured pre-roll and post-roll. YOLO weights are downloaded on the first 
 path, the demo, and the test suite never download weights. Real videos stay in `data/raw/` and
 outputs stay in `outputs/`; both are gitignored.
 
-Once M5 lands, `lumen dashboard` will read these runs. Until then, review `events.jsonl` and open
-the clips/keyframes directly.
+### Storage
+
+SQLite is the default: completed runs, their events, clips, and review audit rows are written to
+`lumen.db` (WAL mode, foreign keys on) when `output.write_db` is true. The JSONL and manifest files
+remain the human-readable source of truth; the database is a queryable projection.
+
+PostgreSQL is selected with `DATABASE_URL` or `LUMEN_DATABASE_URL`:
+
+```powershell
+uv pip install -e ".[dev,postgres]"
+$env:DATABASE_URL = "postgresql+psycopg://lumen:secret@localhost:5432/lumen"
+lumen run --video data/raw/pilot.mp4 --camera-id cam01 --config configs/default.yaml
+```
+
+The `LUMEN_DATABASE_URL` spelling takes precedence when both are set. Tables are created on
+startup; there is no migration tool in Phase 1. Back up the database before changing versions.
+
+### Review API
+
+```powershell
+lumen serve --host 127.0.0.1 --port 8000
+```
+
+Interactive documentation is at `http://127.0.0.1:8000/docs`. Endpoints:
+
+- `POST /runs` - register an externally produced run manifest (returns `409` for a duplicate).
+- `GET /events` - filter by `date` (UTC), `camera_id`, `zone_id`, `event_type`, `review_status`,
+  `run_id`, with `limit` and `offset`.
+- `GET /events/{event_id}` - full candidate event with evidence references.
+- `PATCH /events/{event_id}/review` - set `confirmed`, `dismissed`, or `uncertain`, with an
+  optional note. Each change appends an audit row; `pending` cannot be set through the API.
+- `GET /events/{event_id}/audit` - append-only review history for one event.
+- `GET /clips/{clip_id}` - evidence clip. Only files under the registered run output directory
+  are served; traversal and absolute paths are rejected.
+- `GET /health` - liveness plus a database ping.
+
+Set `LUMEN_API_KEY` to require an `X-API-Key` header on every endpoint except `/health`. When the
+key is unset, the API is open on the configured bind address and logs a warning at startup. The
+audit actor is `api` when a key is configured and `local` otherwise.
+
+### Purging old evidence
+
+```powershell
+lumen purge --older-than-days 30 --dry-run
+lumen purge --older-than-days 30
+```
+
+Purge removes old events and their clip/keyframe files, then writes one audit summary row. Events
+with a wall-clock start use `start_timestamp`; video-relative events use their creation time. Runs
+and review audit history are retained. A dry run reports counts without changing rows or files.
+
+The M5 dashboard will read the same repository. Until then, use the API or review `events.jsonl`
+and the clips/keyframes directly.
 
 ## Privacy and safety
 

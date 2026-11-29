@@ -211,3 +211,23 @@ def test_settings_read_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         assert settings.database_url == "sqlite:///./test.db"
     finally:
         get_settings.cache_clear()
+
+
+def test_settings_accept_plain_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LUMEN_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./plain.db")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().database_url == "sqlite:///./plain.db"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_prefixed_database_url_wins_over_plain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./plain.db")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", "sqlite:///./prefixed.db")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().database_url == "sqlite:///./prefixed.db"
+    finally:
+        get_settings.cache_clear()

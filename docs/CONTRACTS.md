@@ -58,7 +58,8 @@ A camera/zone resolution mismatch is a configuration error. Do not scale zones s
 Input: Python values from modules. Output: validated Pydantic v2 models and JSON Schemas.
 
 Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `Event`, `Zone`,
-`ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`, `EventEvidence`.
+`ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`, `EventEvidence`,
+`AuditEntry`.
 
 Invariants include: finite bboxes with positive area, confidence in `[0, 1]`, COCO-17 keypoint
 order, consistent timestamps, event end >= start, review timestamps for reviewed events, and
@@ -73,9 +74,9 @@ Unknown YAML keys are rejected. Referenced files are resolved relative to the co
 the current working directory. Cross-file checks: camera ids match, zone/workstation resolutions
 match the camera, workstation zone ids exist, and workstation ids are unique.
 
-Environment settings (`lumen.config.Settings`): `LUMEN_DATABASE_URL`, `LUMEN_API_KEY`,
-`LUMEN_OUTPUT_DIR`, `LUMEN_HOST`, `LUMEN_PORT`, `LUMEN_DASHBOARD_PORT`, `LUMEN_LOG_LEVEL`,
-`LUMEN_LOG_FORMAT`. No secret is committed.
+Environment settings (`lumen.config.Settings`): `DATABASE_URL` (fallback for
+`LUMEN_DATABASE_URL`), `LUMEN_API_KEY`, `LUMEN_OUTPUT_DIR`, `LUMEN_HOST`, `LUMEN_PORT`,
+`LUMEN_DASHBOARD_PORT`, `LUMEN_LOG_LEVEL`, `LUMEN_LOG_FORMAT`. No secret is committed.
 
 ### `lumen.ingestion.sampling`
 
@@ -207,6 +208,35 @@ peak-confidence, and last active frames, deduplicated by time. `finalize()` and 
 idempotent; events still open at EOF still get a clip. Evidence paths are run-relative and reject
 `..`.
 
+### `lumen.storage`
+
+Input: a `RunManifest`, `Event` records, review decisions, and a database URL. Output: persisted
+rows plus `StoredRun`, `StoredClip`, `AuditEntry`, and `PurgeResult` views.
+
+`Repository` is the single write/read path for the pipeline, API, and future dashboard. Tables are
+`runs`, `events`, `clips`, and `audit_log`. Full manifest/event JSON is stored next to indexed
+filter columns, so the database is a projection over the JSON artifacts rather than a second source
+of truth. SQLite is the default and enables WAL, foreign keys, and a busy timeout. PostgreSQL is
+selected with `DATABASE_URL` or `LUMEN_DATABASE_URL`; the `postgres` extra installs psycopg 3.
+Tables are created on startup; Phase 1 has no migrations.
+
+Saving a run is atomic. A duplicate run id raises `DuplicateRunError` unless the caller explicitly
+requests replacement, which deletes the old run/events/clips. Review changes update the event row
+and append an audit row in the same transaction. Purge deletes events and their evidence files, but
+keeps runs and audit history (`audit_log.event_id` becomes `null`).
+
+### `lumen.api`
+
+Input: HTTP requests, a `Settings` object, and a `Repository`. Output: JSON contracts, evidence
+files, and audit rows.
+
+`create_app(settings=..., repository=...)` builds the FastAPI application and is the test seam.
+`/health` is always open; every data endpoint requires `X-API-Key` when `LUMEN_API_KEY` is set.
+`GET /events` applies UTC-date, camera, zone, event-type, review-status, and run filters before
+limit/offset. `PATCH /events/{id}/review` accepts `confirmed`, `dismissed`, or `uncertain`; `pending`
+is rejected because only initial pipeline output may be pending. Clip responses are resolved under
+the registered run output directory and reject absolute or traversal paths.
+
 ### `lumen.demo`
 
 Input: demo YAML, output directory, and `--force`. Output: a synthetic source video, a full run
@@ -220,9 +250,10 @@ the worker, and an empty station; only `zone_entry` is emitted in M3.
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented through M3: `run` (perception, events, evidence), `demo` (offline synthetic
-scenario), `zones draw` (OpenCV polygon authoring), `export-schemas`, `validate-config`, `version`.
-Commands reserved for later milestones fail with exit code 2 and a milestone message.
+Commands implemented through M4: `run` (perception, events, evidence, optional DB persistence),
+`serve` (FastAPI), `purge` (old evidence cleanup), `demo` (offline synthetic scenario),
+`zones draw` (OpenCV polygon authoring), `export-schemas`, `validate-config`, `version`. Commands
+reserved for later milestones fail with exit code 2 and a milestone message.
 
 ## 5. Event lifecycle contract (M3+)
 
@@ -256,13 +287,27 @@ requires the small `lap` dependency; it is declared in `pyproject.toml`.
 
 ## 7. Storage/API contracts (M4+)
 
-- `runs` stores run manifests and status.
-- `events` stores final candidate events with review fields.
-- `clips` stores evidence paths, time ranges, and frame counts.
-- `audit_log` stores every review change: timestamp, action, previous value, new value, note,
-  actor.
-- `GET /clips/{id}` serves only files under the configured output root; reject traversal.
-- Optional API key auth uses `LUMEN_API_KEY`; when unset, the API logs a warning.
+- `runs` stores the full `RunManifest` JSON plus indexed run id, camera, status, timestamps, output
+  root, and frame count.
+- `events` stores the full `Event` JSON plus indexed camera, type, zone, workstation, start time,
+  rule, and review fields.
+- `clips` stores one evidence clip per event: run-relative path, frame range, frame count, bbox,
+  and evidence notes. Clip ids equal event ids in Phase 1.
+- `audit_log` is append-only for review changes: timestamp, action, previous value, new value, note,
+  actor. Review audit rows survive event purge with a `null` event id; purge appends a summary row.
+- `GET /events` filters are combined with AND: UTC `date` on `start_timestamp`, `camera_id`,
+  `zone_id`, `event_type`, `review_status`, and `run_id`, then `limit`/`offset`. The response
+  carries the total count before paging.
+- Review transitions: `pending -> confirmed|dismissed|uncertain` and corrections among reviewed
+  states. `pending` is never accepted through the API. Every accepted change writes an audit row
+  with actor `api` when a key is configured, otherwise `local`.
+- `GET /clips/{id}` serves only files under the registered run output root; absolute paths,
+  `..` traversal, and missing files return `404`.
+- Optional API key auth uses `LUMEN_API_KEY` and the `X-API-Key` header. `/health` stays open. When
+  the key is unset, the API logs a warning and treats the actor as `local`.
+- `lumen purge --older-than-days N` selects events by `start_timestamp` (or `created_at` when the
+  timestamp is null), deletes their clip/keyframe files and event rows, keeps runs and review audit
+  history, and appends one purge audit row. `--dry-run` reports the same counts without writing.
 
 The dashboard reads the same repository. It does not bypass review/audit logic.
 
@@ -282,5 +327,11 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 - Unreadable video: `VideoError`, CLI exit 1.
 - Unavailable or invalid perception backend: `PerceptionError`, CLI exit 1.
 - Pipeline exception after video open: failed manifest with error text, then re-raise.
+- Database unavailable at startup: `StorageError`, CLI exit 1; the API fails to start. A runtime
+  health-check failure returns `503`.
+- Duplicate run registration: `409`; unknown event/clip: `404`; invalid review transition: `400`;
+  request-schema violation: `422`; missing/wrong API key: `401`.
+- Purge path outside the run root: skipped and counted as unsafe; missing files are counted without
+  aborting the purge.
 - Insufficient evidence: internal diagnostic, no event.
 - Missing model version/device: explicit `null` or `n/a`, never a fabricated value.

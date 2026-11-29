@@ -244,3 +244,53 @@ fixed synthetic timestamp anchor (`timestamp_source: synthetic`) and never downl
 touches the network. The scenario intentionally shows a phone near the worker and an empty station
 after the worker leaves, but the phone and absence rules stay disabled until M7; M3 only emits the
 `zone_entry` candidate. Demo output is written under `outputs/` and is gitignored.
+
+## D-024 - The database is a queryable projection over the JSON artifacts
+
+- Date: 2026-11-29
+- Status: accepted
+
+Completed runs, events, clips, and audit rows are stored in SQLAlchemy 2.0 tables when
+`output.write_db` is true. Each row keeps the full validated manifest/event JSON alongside indexed
+scalar columns, so the database can filter quickly without becoming a second source of truth.
+SQLite is the default (`lumen.db`, WAL, foreign keys on, busy timeout); PostgreSQL is selected with
+`DATABASE_URL` or `LUMEN_DATABASE_URL`, and the optional `postgres` extra installs psycopg 3.
+Tables are created at startup because Phase 1 has no migration tool. Saving a run is atomic and
+replaces an existing run id only when the caller asks for replacement; failed pipeline runs keep
+their on-disk failed manifest and are not persisted.
+
+## D-025 - Reviews are explicit transitions with append-only audit rows
+
+- Date: 2026-11-29
+- Status: accepted
+
+A pipeline event starts `pending`. A human may move it to `confirmed`, `dismissed`, or `uncertain`,
+and may correct that decision later; the API never accepts `pending` as a review. Every accepted
+change updates the event and appends one audit row in the same transaction, with timestamp, action,
+previous value, new value, note, and actor (`api` when `LUMEN_API_KEY` is configured, otherwise
+`local`). Audit rows are append-only. Purging an event sets its audit rows' event id to `null`
+instead of deleting them, so the review trail survives evidence retention.
+
+## D-026 - The local API is optional-key and clip serving is root-confined
+
+- Date: 2026-11-29
+- Status: accepted
+
+`lumen serve` binds to the configured local host by default. `/health` is always open; when
+`LUMEN_API_KEY` is set, every data endpoint requires the matching `X-API-Key` header. Without a key
+the API is intentionally usable for local review and logs a startup warning. Clip responses resolve
+the stored run-relative path under the registered run output root and reject absolute paths,
+traversal, and missing files. `POST /runs` registers an externally produced manifest; it does not
+accept arbitrary events, which keeps event creation in the pipeline.
+
+## D-027 - Purge uses event time and keeps runs and audit history
+
+- Date: 2026-11-29
+- Status: accepted
+
+`lumen purge --older-than-days N` selects events whose `start_timestamp` is older than the cutoff;
+video-relative events without a wall clock use `created_at`. It deletes the event rows and their
+clip/keyframe files, keeps the run rows and review audit history, and appends one purge audit
+summary row. `--dry-run` computes the same counts without deleting rows or files. Files outside the
+run root are skipped and counted as unsafe rather than followed; missing files are counted without
+aborting. Retention is manual in Phase 1: there is no scheduler and no automatic deletion.

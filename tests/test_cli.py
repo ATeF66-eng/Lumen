@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 from lumen.cli import app
+from lumen.config import get_settings
+from lumen.storage import Repository
+from tests.helpers import make_event, seed_run
 
 runner = CliRunner()
 
@@ -26,6 +31,8 @@ def test_help_lists_commands() -> None:
     assert "export-schemas" in result.output
     assert "demo" in result.output
     assert "zones" in result.output
+    assert "serve" in result.output
+    assert "purge" in result.output
 
 
 def test_zones_help_lists_draw() -> None:
@@ -39,29 +46,44 @@ def test_zones_help_lists_draw() -> None:
     assert "--camera-id" in result.output
 
 
-def test_demo_command(tmp_path: Path) -> None:
+def test_demo_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite:///{(tmp_path / 'cli-demo.db').as_posix()}"
+    monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+    get_settings.cache_clear()
     output_dir = tmp_path / "demo"
-    result = runner.invoke(
-        app,
-        [
-            "demo",
-            "--config",
-            "configs/demo.yaml",
-            "--output-dir",
-            str(output_dir),
-        ],
-    )
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "demo",
+                "--config",
+                "configs/demo.yaml",
+                "--output-dir",
+                str(output_dir),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert (output_dir / "manifest.json").exists()
     assert (output_dir / "events.jsonl").exists()
     assert "event(s)" in result.output
     assert "Evidence clips:" in result.output
 
+    repository = Repository.from_url(database_url)
+    try:
+        assert repository.get_run("demo") is not None
+        assert repository.list_events()[1] == 1
+    finally:
+        repository.dispose()
+
 
 def test_export_schemas(tmp_path: Path) -> None:
     result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
     assert result.exit_code == 0, result.output
-    assert len(list((tmp_path / "schemas").glob("*.json"))) == 11
+    assert len(list((tmp_path / "schemas").glob("*.json"))) == 12
 
 
 def test_validate_config(config_path: Path) -> None:
@@ -128,7 +150,63 @@ def test_naive_start_time_fails(synthetic_video: Path, config_path: Path, tmp_pa
     assert result.exit_code == 1
 
 
-def test_later_milestone_command_is_explicit() -> None:
-    result = runner.invoke(app, ["serve"])
-    assert result.exit_code == 2
-    assert "M4" in result.stderr
+def test_serve_passes_settings_without_starting_a_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uvicorn
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(app_path: str, **kwargs: Any) -> None:
+        captured["app_path"] = app_path
+        captured.update(kwargs)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    result = runner.invoke(app, ["serve", "--host", "127.0.0.1", "--port", "8123"])
+    assert result.exit_code == 0, result.output
+    assert captured["app_path"] == "lumen.api.app:create_app"
+    assert captured["factory"] is True
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 8123
+
+
+def test_purge_cli_dry_run_then_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite:///{(tmp_path / 'purge.db').as_posix()}"
+    run_dir = tmp_path / "run-1"
+    repository = Repository.from_url(database_url)
+    repository.initialize()
+    old_event = make_event(
+        event_id="old",
+        start_timestamp=datetime.now(UTC) - timedelta(days=60),
+        clip_path="clips/old.mp4",
+        keyframe_paths=("keyframes/old.jpg",),
+    )
+    seed_run(repository, run_dir, [old_event])
+    repository.dispose()
+
+    monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+    get_settings.cache_clear()
+    try:
+        dry = runner.invoke(app, ["purge", "--older-than-days", "30", "--dry-run"])
+        assert dry.exit_code == 0, dry.output
+        assert "Would delete 1 event(s), 1 clip(s), 1 keyframe(s)" in dry.output
+        assert "Dry run only" in dry.output
+        assert (run_dir / "clips" / "old.mp4").exists()
+
+        real = runner.invoke(app, ["purge", "--older-than-days", "30"])
+        assert real.exit_code == 0, real.output
+        assert "Deleted 1 event(s), 1 clip(s), 1 keyframe(s)" in real.output
+        assert "Audit summary written." in real.output
+        assert not (run_dir / "clips" / "old.mp4").exists()
+        assert not (run_dir / "keyframes" / "old.jpg").exists()
+    finally:
+        get_settings.cache_clear()
+
+    repository = Repository.from_url(database_url)
+    try:
+        assert repository.get_event("old") is None
+        assert repository.ping() is None
+    finally:
+        repository.dispose()

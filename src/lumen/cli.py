@@ -14,7 +14,7 @@ from typing import Annotated
 import typer
 
 from lumen import __version__
-from lumen.config import ConfigError, load_config
+from lumen.config import ConfigError, get_settings, load_config
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
 from lumen.demo import DemoError, run_demo
@@ -23,6 +23,7 @@ from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import export_schemas
+from lumen.storage import Repository, StorageError
 
 logger = logging.getLogger(__name__)
 
@@ -164,13 +165,26 @@ def validate_config_command(
 
 @app.command()
 def serve(
-    host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
-    port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8000,
-    reload: Annotated[bool, typer.Option("--reload")] = False,
+    host: Annotated[str | None, typer.Option("--host", help="Bind host; defaults to LUMEN_HOST.")] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", min=1, max=65535, help="Bind port; defaults to LUMEN_PORT."),
+    ] = None,
+    reload: Annotated[bool, typer.Option("--reload", help="Reload on code changes.")] = False,
 ) -> None:
-    """Serve the FastAPI application (planned for M4)."""
-    _ = (host, port, reload)
-    _not_implemented("serve", "M4")
+    """Serve the FastAPI application."""
+    import uvicorn
+
+    settings = get_settings()
+    configure_logging(level=settings.log_level, fmt=settings.log_format)
+    uvicorn.run(
+        "lumen.api.app:create_app",
+        factory=True,
+        host=host or settings.host,
+        port=port or settings.port,
+        reload=reload,
+        log_level=settings.log_level.lower(),
+    )
 
 
 @app.command()
@@ -263,11 +277,35 @@ def demo(
 @app.command()
 def purge(
     older_than_days: Annotated[int, typer.Option("--older-than-days", min=0)] = 30,
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Report without deleting.")] = False,
 ) -> None:
-    """Delete old clips and events (planned for M4)."""
-    _ = (older_than_days, dry_run)
-    _not_implemented("purge", "M4")
+    """Delete old events and evidence files, and write an audit summary."""
+    settings = get_settings()
+    try:
+        repository = Repository.from_url(settings.database_url)
+    except StorageError as exc:
+        _fail(str(exc))
+    try:
+        repository.initialize()
+        result = repository.purge(older_than_days, dry_run=dry_run, actor="local")
+    except (StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+    prefix = "Would delete" if result.dry_run else "Deleted"
+    typer.echo(
+        f"{prefix} {result.events} event(s), {result.clips} clip(s), "
+        f"{result.keyframes} keyframe(s)"
+    )
+    if result.missing_files:
+        typer.echo(f"Missing files: {result.missing_files}")
+    if result.unsafe_paths:
+        typer.echo(f"Skipped unsafe paths: {result.unsafe_paths}")
+    typer.echo(f"Cutoff: {result.cutoff.isoformat()}")
+    if result.dry_run:
+        typer.echo("Dry run only; no database rows or files were changed.")
+    else:
+        typer.echo("Audit summary written.")
 
 
 @app.command("eval")

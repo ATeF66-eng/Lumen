@@ -11,6 +11,23 @@ import numpy as np
 import pytest
 import yaml
 
+from lumen.storage import Repository
+
+
+@pytest.fixture
+def database_url(tmp_path: Path) -> str:
+    """A file-backed SQLite database URL, so WAL and cross-session reads are exercised."""
+    return f"sqlite:///{(tmp_path / 'lumen.db').as_posix()}"
+
+
+@pytest.fixture
+def repository(database_url: str) -> Repository:
+    """An initialized repository backed by a temporary SQLite file."""
+    repo = Repository.from_url(database_url)
+    repo.initialize()
+    yield repo
+    repo.dispose()
+
 
 @pytest.fixture
 def synthetic_video(tmp_path: Path) -> Path:

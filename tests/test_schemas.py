@@ -307,7 +307,7 @@ def test_run_manifest_requires_error_only_for_failed_runs() -> None:
 
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 11
+    assert len(first) == 12
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")
