@@ -49,6 +49,8 @@ outputs/*
 lumen.db*
 reports/*.html
 reports/*.json
+reports/*.md
+!reports/eval_report.md
 
 # OS and editor noise
 .DS_Store

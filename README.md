@@ -12,8 +12,8 @@ systems. Track IDs are temporary and exist only inside one camera run.
 
 ## Status
 
-Phase 1 is under construction. See [PLAN.md](PLAN.md) for milestones and acceptance criteria,
-and [DECISIONS.md](DECISIONS.md) for the decisions log.
+Phase 1 is feature-complete. See [PLAN.md](PLAN.md) for milestones and acceptance criteria, and
+[DECISIONS.md](DECISIONS.md) for the decisions log.
 
 - [x] M0 - Setup
 - [x] M1 - Schemas, ingestion, CLI skeleton
@@ -24,7 +24,33 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M6 - Pose and movement cues
 - [x] M7 - Phone, absence, inactivity rules
 - [x] M8 - Evaluation
-- [ ] M9 - Polish, CI, documentation
+- [x] M9 - Polish, CI, documentation
+
+## Architecture
+
+```mermaid
+flowchart LR
+    V["Recorded video"] --> I["Ingestion<br/>timestamp + FPS sampling"]
+    I --> D["Detector<br/>YOLO or fake"]
+    D --> T["Tracker<br/>ByteTrack or fake"]
+    T --> P["Pose<br/>optional"]
+    P --> F["Movement features"]
+    T --> C["Zones and workstation profiles"]
+    C --> R["Rule engine<br/>zone_entry, phone, absence, inactivity"]
+    F --> R
+    R --> E["Candidate events<br/>and evidence clips"]
+    E --> J["JSONL + manifest"]
+    E --> DB[("SQLite or PostgreSQL")]
+    DB --> A["FastAPI"]
+    DB --> UI["Streamlit dashboard"]
+    J --> EV["Offline evaluation"]
+    DB --> EV
+```
+
+The pipeline is one camera per run. Detections, temporary tracks, keypoints, and features are
+written next to the candidate events, so a reviewer can inspect the evidence without rerunning the
+model. The API and dashboard read the same repository; the JSONL files remain the human-readable
+source of truth.
 
 ## Quickstart
 
@@ -38,15 +64,16 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M8 usage
+### Current Phase 1 usage
 
 M4 added a queryable run/event/clip store and a local FastAPI service. M5 adds a Streamlit review
 dashboard over the same repository. M6 adds optional COCO-17 pose and per-track sliding-window
 movement features. M7 adds the remaining Phase 1 candidates: `possible_phone_use`,
 `unexpected_absence`, and the disabled-by-default `inactivity_candidate`. M8 adds offline
 evaluation: COCO detection metrics, MOT tracking metrics, event interval metrics, runtime
-measurements, and review-based precision. Completed runs are persisted when `output.write_db` is
-true (the default).
+measurements, and review-based precision. M9 adds CI, the architecture/CLI/privacy/rule docs, and a
+final demo/evaluation pass. Completed runs are persisted when `output.write_db` is true (the
+default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -62,6 +89,20 @@ workstation profile declares a stationary task, so the worker standing still nev
 `inactivity_candidate`. The demo also writes deterministic pose keypoints and movement feature
 windows. Evidence clips and keyframes are written with head blur applied. The demo run is also
 persisted to the database.
+
+Review the demo in a browser:
+
+```powershell
+lumen serve --host 127.0.0.1 --port 8000
+# interactive API docs: http://127.0.0.1:8000/docs
+
+lumen dashboard --port 8501
+# dashboard: http://127.0.0.1:8501
+```
+
+Both surfaces read the same local database. Open a candidate, inspect its clip and keyframes, then
+choose Confirm, Dismiss, or Uncertain. Reviews are append-only audit transitions; the event starts
+`pending` and is never auto-confirmed.
 
 Run a real recording with zones:
 
@@ -323,6 +364,49 @@ and review audit history are retained. A dry run reports counts without changing
 The dashboard and API read the same repository. You can also review `events.jsonl`,
 `features.jsonl`, and the clips/keyframes directly.
 
+## CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
+| `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
+| `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |
+| `lumen validate-config configs/default.yaml` | Validate YAML and print the config hash |
+| `lumen export-schemas` | Write `schemas/*.json` |
+| `lumen serve --host 127.0.0.1 --port 8000` | Start the review API |
+| `lumen dashboard --port 8501` | Start the Streamlit review dashboard |
+| `lumen eval report --run-dir ...` | Write a Markdown evaluation report |
+| `lumen eval reviews --run-id ...` | Show review-based precision |
+| `lumen purge --older-than-days 30 --dry-run` | Preview evidence retention |
+| `lumen version` | Print the package version |
+
+Run `lumen <command> --help` for every option. `lumen run` accepts `--start-time` for a trusted
+wall clock; omit it to keep timestamps null and use video-relative time. `lumen eval report`
+accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writes explicit
+"not evaluated" sections for missing inputs.
+
+## Limitations
+
+- Phase 1 is offline, single-camera, and 2D. It has no activity recognition, 3D reconstruction,
+  trajectory prediction, digital twin, or machine/safety integration.
+- Events are candidates, not conclusions. Confidence values are detection/rule aggregates, not
+  calibrated probabilities.
+- Phone detection is limited by phone size, occlusion, and wrist visibility. The rule observes
+  proximity, not use.
+- Absence requires a trusted wall clock and an expected-occupancy window. A video-relative run
+  never emits it.
+- Inactivity is disabled by default, excludes stationary tasks and allowed waits, and still needs
+  review when enabled.
+- Track IDs are temporary and per-camera; ID switches can split or merge evidence intervals.
+- Head blur reduces identifiability but is not anonymization. Evidence is sensitive workplace data.
+- SQLite is the default repository and Phase 1 has no migration tool. Retention is manual; there is
+  no scheduler.
+- Runtime and accuracy depend on hardware, codecs, model files, camera geometry, and thresholds.
+  Synthetic and fixture results are not field accuracy. A real pilot clip and independent labels
+  are still required.
+- Ultralytics YOLO is AGPL-3.0; the project has no `LICENSE` file yet. See
+  [DECISIONS.md](DECISIONS.md) for the open licensing TODO.
+
 ## Privacy and safety
 
 - Alerts are candidates, never conclusions. Event names use words such as
@@ -336,7 +420,8 @@ The dashboard and API read the same repository. You can also review `events.json
   workstation profile with explicit exceptions.
 - No integration with machine control or safety systems.
 
-See [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/RULES.md](docs/RULES.md) when they land.
+See [docs/PRIVACY.md](docs/PRIVACY.md) for the data-flow, retention, head-blur, and access
+guarantees, and [docs/RULES.md](docs/RULES.md) for rule semantics and workstation profiles.
 
 ## Licensing
 
@@ -356,7 +441,7 @@ reports/       committed Markdown sample reports; local JSON/HTML reports are gi
 schemas/       exported JSON Schemas (committed)
 src/lumen/     application package
 tests/         deterministic, offline, CPU-only tests
-docs/          contracts, rules, privacy, annotation guidance
+docs/          contracts, rules, privacy, annotation guidance, extension guide
 ```
 
 ## Documentation
@@ -364,5 +449,8 @@ docs/          contracts, rules, privacy, annotation guidance
 - [PLAN.md](PLAN.md) - milestone plan and acceptance criteria
 - [DECISIONS.md](DECISIONS.md) - architecture decisions and assumptions
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
+- [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
+- [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
+- [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
 - [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample

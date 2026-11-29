@@ -414,3 +414,17 @@ when the platform can report it. Evaluation reports wall-clock throughput from m
 start/finish (including model loading and evidence encoding) separately from per-frame p50/p95
 latency. Missing values stay null and render as `n/a`. These numbers are hardware- and
 codec-dependent and are not a deployment guarantee.
+
+## D-036 - Phase 1 closes with local packaging and a demo-based CI smoke
+
+- Date: 2026-11-29
+- Status: accepted
+
+M9 keeps the supported Phase 1 deployment path as a local Python install. Docker packaging remains
+optional and is not included because the dashboard binds to loopback and has no remote
+authentication layer; a compose file that exposed it would need an authenticated proxy and a site
+privacy review. CI runs on Ubuntu with Python 3.11, CPU-only PyTorch, `ruff`, the full test suite,
+the offline demo, and an evaluation report smoke against the committed synthetic event labels.
+The final docs state the AGPL-3.0 Ultralytics implication, the missing project `LICENSE` TODO, and
+the privacy/retention limits. Phase 1 remains synthetic/fixture-validated under D-005; a real pilot
+clip and independent labels are required before any field-accuracy claim.

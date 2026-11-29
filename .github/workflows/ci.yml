@@ -41,3 +41,15 @@ jobs:
 
       - name: Test
         run: pytest -q
+
+      - name: Demo and evaluation smoke
+        run: |
+          lumen demo --output-dir outputs/ci-demo --force
+          test -f outputs/ci-demo/manifest.json
+          test -f outputs/ci-demo/events.jsonl
+          lumen eval report \
+            --run-dir outputs/ci-demo \
+            --events-gt data/annotations/demo_events.json \
+            --out reports/ci-eval.md
+          test -f reports/ci-eval.md
+          grep -q "zone_entry" reports/ci-eval.md

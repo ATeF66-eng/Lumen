@@ -1,0 +1,136 @@
+# Privacy and safety
+
+Lumen is a local, offline review tool for recorded industrial video. It is designed to surface
+candidate events for a human reviewer, not to monitor, score, or identify workers. This document
+states the Phase 1 guarantees, the data flows, and the limits a reviewer must keep in mind.
+
+## 1. Non-goals
+
+Lumen Phase 1 does **not** provide:
+
+- face recognition, face embeddings, face matching, or identity storage;
+- cross-camera re-identification;
+- audio capture, transcription, or analysis;
+- activity recognition, intent inference, distraction detection, or fatigue detection;
+- worker scores, productivity metrics, performance ranking, or discipline support;
+- 3D reconstruction, trajectory prediction, digital twins, or machine control;
+- integration with safety systems, access control, or payroll systems.
+
+Track ids are temporary, per-camera, and reset for each run. A track id is not a person id and must
+never be treated as one.
+
+## 2. Data flow
+
+```text
+recorded video -> local process -> frames, detections, tracks, features, events
+                                  -> JSONL + manifest
+                                  -> SQLite/PostgreSQL
+                                  -> local API / local dashboard
+```
+
+- Processing is local. The demo and test suite are fully offline.
+- A real YOLO run may download model weights on first use. That is a model download, not video or
+  event upload. After the weights are present, processing does not require a network connection.
+- The API and dashboard read the local repository. They do not send events or clips to a remote
+  service.
+- `POST /runs` registers a local run directory; it does not upload video.
+
+## 3. What is stored
+
+- `data/raw/` — user-provided recordings. Gitignored.
+- `outputs/<run_id>/` — frames, detections, features, events, evidence clips, keyframes, annotated
+  video, config snapshot, and manifest. Gitignored.
+- `lumen.db` (or the configured PostgreSQL database) — run/event/clip projections and append-only
+  review audit rows. Gitignored when SQLite.
+- `data/annotations/` — evaluation labels. Only the synthetic demo label is committed; all other
+  annotation files are gitignored.
+- `reports/eval_report.md` — the committed sample is synthetic. Real reports are local unless a
+  reviewer explicitly chooses to share them.
+
+No `.env`, API keys, tokens, or credentials are committed. The database URL and API key come from
+environment variables. Model weights are never committed.
+
+## 4. Evidence and head blur
+
+Rendered annotated video and evidence clips apply head blur by default:
+
+- when pose is available, visible face keypoints define the head region;
+- otherwise, the top fraction of each person box (`bbox_top_fraction`, default 0.18) is blurred;
+- blur runs before boxes, labels, and HUD text are drawn, so the rendered output does not contain
+  the unblurred head pixels in that region.
+
+Head blur reduces identifiability but is not anonymization. Clothing, gait, posture, workstation,
+and context can still identify someone to a viewer. Treat evidence clips as sensitive workplace
+data. Blur can be configured, but disabling it weakens privacy and should be a deliberate local
+decision.
+
+## 5. Review access
+
+- `lumen serve` binds to loopback by default. A non-loopback bind is refused unless
+  `LUMEN_API_KEY` is set.
+- With an API key, every data endpoint requires `X-API-Key`; `/health` stays open.
+- Without a key, the API is intended for local review only and logs a warning.
+- The dashboard binds to loopback and has no separate remote authentication layer. It is a local
+  review surface, not a shared service.
+- Clip responses resolve only paths under the registered run directory. Absolute paths, `..`
+  traversal, and missing files are rejected.
+- Reviews are explicit transitions (`confirmed`, `dismissed`, `uncertain`) with an append-only
+  audit row containing timestamp, previous state, new state, note, and actor. `pending` cannot be
+  set through the API.
+
+Do not expose the API or dashboard to an untrusted network without an authenticated reverse proxy
+and a site privacy review.
+
+## 6. Retention and purge
+
+Evidence retention is manual in Phase 1. `lumen purge --older-than-days N` removes old events and
+their clip/keyframe files, keeps run rows, and preserves review audit history by setting the
+audit's event id to `null`. A dry run reports counts without deleting. There is no scheduler and no
+automatic deletion.
+
+Before sharing a database, report, or evidence directory, check for:
+
+- absolute filesystem paths that reveal local usernames or site layout;
+- clips or keyframes that still allow visual identification;
+- annotation notes that contain names or free-text personal data;
+- database rows or audit notes that contain unnecessary personal information.
+
+## 7. Candidate events are not facts
+
+Every event name is cautious: `possible_phone_use`, `inactivity_candidate`,
+`unexpected_absence`. Confidence values are detection/rule aggregates, not calibrated
+probabilities. A candidate can be wrong because of perspective, occlusion, missed detections,
+track switches, a clock mismatch, or a threshold that does not fit the site.
+
+A reviewer must inspect the evidence and may confirm, dismiss, or mark the event uncertain. Do not
+use Lumen output as the sole basis for discipline, safety action, or a claim about a person's
+behavior.
+
+## 8. Standing still and absence
+
+- Standing still is not treated as not working. `inactivity_candidate` is disabled by default and
+  excluded for profiles that declare a stationary task or allowed wait.
+- `unexpected_absence` requires a trusted wall clock and an active expected-occupancy window. A
+  video-relative run never emits it.
+- Breaks, shift changes, and unstaffed stations outside their window are not candidates.
+
+## 9. Data minimization and site review
+
+Before a pilot:
+
+1. Confirm that recording and review are lawful and covered by site policy and worker
+   consultation.
+2. Point the camera only at the work area needed for the review use case.
+3. Use the smallest evidence pre/post-roll that still supports review.
+4. Keep raw video, outputs, and databases on access-controlled local storage.
+5. Decide a retention period and run `lumen purge` on a schedule.
+6. Tell reviewers that events are candidates, not conclusions.
+7. Do not add identity, audio, cross-camera matching, or worker scoring without a new privacy and
+   legal review.
+
+## 10. Reporting a concern
+
+If a candidate or report appears to identify a person, expose unnecessary data, or make a claim
+about worker behavior, stop sharing it and review the evidence and configuration. The project
+should fix the behavior rather than normalize it. This document is a Phase 1 engineering
+statement, not legal advice.

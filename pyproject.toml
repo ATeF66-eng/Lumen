@@ -42,9 +42,6 @@ dev = [
     "pytest>=8.2,<10",
     "ruff>=0.5,<1",
 ]
-eval = [
-    "motmetrics>=1.4,<2",
-]
 postgres = [
     "psycopg[binary]>=3.1,<4",
 ]

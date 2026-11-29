@@ -162,7 +162,7 @@ src/lumen/
   eval/                  annotations.py, detection.py, tracking.py, events.py, runtime.py, reviews.py, report.py, runner.py
   demo/                  synthetic.py, scenario.py
 tests/
-docs/                    CONTRACTS.md, RULES.md, PRIVACY.md, ANNOTATION_GUIDELINES.md
+docs/                    CONTRACTS.md, RULES.md, PRIVACY.md, ANNOTATION_GUIDELINES.md, EXTENDING.md
 reports/                 eval_report.md (sample synthetic report committed)
 .github/workflows/ci.yml
 PLAN.md  DECISIONS.md  README.md  pyproject.toml
@@ -447,7 +447,7 @@ committed sample report uses the synthetic demo and scripted event intervals onl
 tracking remain unevaluated until a user supplies labels. This milestone does not tune thresholds
 or claim field accuracy (D-005).
 
-### M9 - Polish and CI (Tier A/B) - [ ]
+### M9 - Polish and CI (Tier A/B) - [x]
 
 Deliverables:
 
@@ -464,6 +464,16 @@ Acceptance:
 - A teammate can clone, install, run demo, run a video, review an event, and read the
   limitations/privacy docs from scratch.
 - Final commit/push.
+
+Implementation notes: CI now runs lint, tests, the offline demo, and an evaluation report smoke on
+Ubuntu/Python 3.11. The README has an architecture diagram, a CLI reference, a limitations section,
+and links to the new rule, privacy, and extension docs. `docs/RULES.md` documents the shared
+lifecycle and all four rules, `docs/PRIVACY.md` documents data flow/retention/access, and
+`docs/EXTENDING.md` documents adding rules, workstation profiles, perception backends, and metrics.
+Docker packaging remains optional and was not added: the supported Phase 1 path is a local install,
+and the dashboard is loopback-only with no remote authentication. The final demo and evaluation
+report are generated from the committed synthetic config and labels; real pilot validation is
+still required under D-005.
 
 ## 8. Priority mapping
 

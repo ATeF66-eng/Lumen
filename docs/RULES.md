@@ -1,0 +1,210 @@
+# Lumen rules
+
+Lumen produces **candidate events**, not conclusions. A rule observes one processed frame and
+reports `Observation` records. The shared event engine owns debounce, hysteresis, cooldown,
+merging, event export, and review state. A rule never decides intent, identity, productivity, or
+whether a worker is doing their job.
+
+This document describes the four Phase 1 rules and the workstation context they use. For the
+public record shapes, see [CONTRACTS.md](CONTRACTS.md). For evaluation labels, see
+[ANNOTATION_GUIDELINES.md](ANNOTATION_GUIDELINES.md).
+
+## 1. Shared lifecycle
+
+All rules use the same lifecycle policy:
+
+- **Debounce** — an event opens only after the observation is present for
+  `debounce_frames` consecutive processed frames.
+- **Hysteresis** — an open event closes only after the observation is absent for
+  `hysteresis_frames` consecutive processed frames. A short detection gap does not split the event.
+- **Cooldown** — after an event closes, the same event key cannot open again until `cooldown_s`
+  video seconds have elapsed.
+- **Merge** — observations with the same event key extend the open event instead of creating a new
+  one. The key is `(rule_id, camera_id, track_id, zone_id/workstation_id)` as applicable.
+- **Open at end** — an event still active when the video ends is exported with
+  `event_status: open_at_end`, not silently closed as if the condition ended.
+
+Event start is the first active frame of the debounce streak, not the frame where the event opened.
+Event end is the last active frame. Confidence is the mean of per-frame observation confidences
+when the rule provides them; absence and inactivity always use `confidence: null` with
+`confidence_basis: not_applicable`.
+
+Rules are built by `lumen.events.factory.build_rules`. A rule whose prerequisites are absent is
+omitted, so a run does not create empty evidence directories for it:
+
+- `zone_entry` requires zones with `emit_entry: true`.
+- `possible_phone_use` requires pose keypoints.
+- `unexpected_absence` requires zones plus a workstation profile with `expected_occupancy`.
+- `inactivity_candidate` requires zones, an eligible workstation profile, and pose unless
+  `require_pose: false`.
+
+## 2. Configuration
+
+All four rules live under `events` in the run YAML:
+
+```yaml
+events:
+  zone_entry:
+    enabled: true
+    debounce_frames: 3
+    hysteresis_frames: 3
+    cooldown_s: 10.0
+  possible_phone_use:
+    enabled: true
+    persistence_s: 3.0
+    wrist_distance_person_heights: 0.35
+    min_wrist_visibility: 0.5
+    cooldown_s: 30.0
+  unexpected_absence:
+    enabled: true
+    threshold_s: 30.0
+  inactivity_candidate:
+    enabled: false
+    threshold_s: 60.0
+    movement_threshold: 0.01
+    cooldown_s: 60.0
+    require_pose: true
+```
+
+Unknown keys are rejected. Durations are in seconds; frame counts refer to processed frames at the
+effective FPS, not source frames.
+
+## 3. `zone_entry`
+
+**Observes:** a tracked person whose bbox bottom-center foot point is inside an enabled zone with
+`emit_entry: true`.
+
+- Scope: one event per temporary track and zone.
+- Confidence: mean person-detection confidence, basis
+  `mean_person_detection_confidence`.
+- Evidence: the event carries the zone id/name/kind and a person bbox.
+- Defaults: 3-frame debounce, 3-frame hysteresis, 10 s cooldown.
+
+Use it for entry into a station or walkway. It is informational: being in a zone is not a
+violation. Perspective, occlusion, and foot-point ambiguity can still produce a candidate. Draw
+zones in native pixels on the actual camera view; never rescale a zone silently.
+
+## 4. `possible_phone_use`
+
+**Observes:** a tracked person with a visible wrist or elbow and a `cell phone` detection whose
+center is in the person's upper-body band and whose shortest distance to a visible wrist/elbow is
+at most `wrist_distance_person_heights` times the person height.
+
+- Scope: one event per temporary person track.
+- Confidence: mean of the per-frame minimum of person and phone detection confidence, basis
+  `mean_min_person_phone_detection_confidence`.
+- Persistence: the condition must last `persistence_s`; the rule converts that to a frame streak.
+- Defaults: 3.0 s persistence, 0.35 person heights, 0.5 wrist visibility, 30 s cooldown.
+- Prerequisites: pose keypoints and a phone class in the detector configuration.
+
+The name is deliberately cautious. The rule does **not** decide that a person is using a phone,
+is distracted, or is unproductive. A phone on a table, in a pocket, or too small to detect is not
+a candidate. Arm posture alone is not enough. The event parameters record the observed distance,
+anchor keypoint, phone bbox, and phone confidence so a reviewer can judge the evidence.
+
+## 5. `unexpected_absence`
+
+**Observes:** a workstation profile with `expected_occupancy` that has no person foot point inside
+its zones during an active occupancy window, continuously for `threshold_s`.
+
+- Scope: one event per workstation.
+- Confidence: `null`, basis `not_applicable`.
+- Default threshold: 30.0 s.
+- Prerequisites: a trusted wall clock (`cli`, `container_metadata`, or `synthetic` timestamp
+  source) and a workstation profile with at least one enabled zone.
+- Cooldown: none; the rule opens a new candidate after the previous one closes if the station is
+  still empty.
+
+A video-relative run never emits this event. Do not infer absence from a missing detection alone:
+the rule requires an active expected-occupancy window and an empty station. Normal breaks, shift
+changes, and unstaffed stations outside their window are not candidates. If a long debounce starts
+the evidence clip after the event start, the clip notes record the actual clip range; the event
+keeps its true start.
+
+## 6. `inactivity_candidate`
+
+**Observes:** a tracked person who stays inside an eligible workstation zone for at least
+`threshold_s`, whose normalized centroid speed stays below `movement_threshold`, and whose pose is
+visible in at least half the window when `require_pose` is true.
+
+- Scope: one event per temporary track and workstation.
+- Confidence: `null`, basis `not_applicable`.
+- Defaults: disabled, 60.0 s threshold, 0.01 person-heights/s, 60 s cooldown, pose required.
+- Exclusions: the profile must not set `stationary_task: true` or `allowed_wait: true`, and must not
+  disable the rule through `rule_overrides`.
+- Reset: a detection gap longer than 1.5 frame intervals or leaving the station restarts the
+  window.
+
+Standing still is not evidence of not working. This rule is off by default and is intended only for
+stations whose profile explicitly says that low movement is meaningful. Even then, the output is a
+candidate for review, never a productivity measure.
+
+## 7. Workstation profiles
+
+A workstation profile supplies task context for absence and inactivity:
+
+```yaml
+schema_version: "1.0"
+id: station_1
+name: "Assembly station 1"
+camera_id: cam01
+zone_ids: ["assembly_station"]
+expected_occupancy:
+  - days: ["mon", "tue", "wed", "thu", "fri"]
+    start_time: "08:00"
+    end_time: "17:00"
+    timezone: "UTC"
+stationary_task: false
+allowed_wait: false
+rule_overrides: {}
+notes: "Replace the window with the site's actual shift."
+```
+
+- `id` must be unique across workstation files.
+- `zone_ids` must reference zones in the camera's zones file. Profiles with no enabled zone are
+  ignored by the factory.
+- `expected_occupancy` windows use lowercase day names, `HH:MM` times, and an IANA timezone.
+  Windows cannot cross midnight in Phase 1; split a night shift into two windows.
+- `stationary_task: true` excludes the profile from `inactivity_candidate`.
+- `allowed_wait: true` excludes the profile from `inactivity_candidate`.
+- `rule_overrides` can disable a rule for this profile, for example
+  `{inactivity_candidate: {enabled: false}}`. Unknown rule ids are rejected.
+
+Reference workstation files from the run config:
+
+```yaml
+context:
+  zones_file: zones/cam01.yaml
+  workstation_files: ["workstations/cam01.yaml"]
+```
+
+A profile is not a performance target or a worker score. It describes the station's expected
+occupancy and whether stillness is allowed.
+
+## 8. Adding a rule
+
+1. Add a config model in `src/lumen/config.py` with explicit defaults and validation.
+2. Implement the `Rule` Protocol in `src/lumen/events/rules/`: set `rule_id` and `rule_version`,
+   and return `Observation` records from `observe(frame_result)`.
+3. Reuse `LifecyclePolicy` for debounce, hysteresis, and cooldown; do not implement a second
+   lifecycle in the rule.
+4. Add the rule to `build_rules` only when its run-level prerequisites exist.
+5. Add the event type to `EventType` only if it is a new public candidate type; otherwise reuse an
+   existing type and a distinct `rule_id`.
+6. Add unit tests for observations, lifecycle behavior, prerequisite omission, and false-positive
+   guards.
+7. Add evaluation labels and matching behavior if the event has a time interval.
+8. Update `docs/CONTRACTS.md`, `docs/ANNOTATION_GUIDELINES.md`, and the schema export if public
+   records change.
+
+Rules must be observation-only. If a proposed rule needs identity, face recognition, audio,
+cross-camera re-identification, worker scores, or machine/safety integration, it is out of scope
+for Phase 1.
+
+## 9. Evaluation and tuning
+
+Event evaluation matches labeled intervals by temporal IoU and optional zone/workstation scope.
+Thresholds in this document are untuned starting points; changing them changes which candidates
+are produced. Record the config hash and run id with any comparison. A synthetic or demo run is
+not evidence of field accuracy. See [ANNOTATION_GUIDELINES.md](ANNOTATION_GUIDELINES.md) and
+`reports/eval_report.md`.
