@@ -159,7 +159,7 @@ src/lumen/
   pipeline/              run.py, manifest.py, writers.py
   api/                   app.py, db.py, models.py, repository.py, auth.py, audit.py
   dashboard/             app.py
-  eval/                  detection.py, tracking.py, events.py, runtime.py, reviews.py, report.py
+  eval/                  annotations.py, detection.py, tracking.py, events.py, runtime.py, reviews.py, report.py, runner.py
   demo/                  synthetic.py, scenario.py
 tests/
 docs/                    CONTRACTS.md, RULES.md, PRIVACY.md, ANNOTATION_GUIDELINES.md
@@ -492,6 +492,8 @@ weakening privacy or reviewability constraints.
 - `models/` is gitignored; weights never committed.
 - `outputs/` is gitignored; evidence and videos never committed.
 - `schemas/` is committed; `reports/eval_report.md` sample is committed with synthetic provenance.
+  `data/annotations/demo_events.json` is the only committed annotation; other annotation files are
+  local and gitignored.
 - No `.env`, tokens, API keys, or credentials in the repo. Configuration uses env vars and
   documented defaults.
 - No dataset auto-download. Only user-provided videos/labels and synthetic data.
