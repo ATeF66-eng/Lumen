@@ -151,3 +151,46 @@ contract while refusing to fabricate a wall-clock value.
 The run manifest records both `git_commit` and `git_dirty`. A dirty flag means the outputs came
 from code that differs from the recorded commit. This prevents a manifest from implying that an
 uncommitted run matches the named commit exactly.
+
+## D-016 - Frame and flat detection records are both written
+
+- Date: 2026-11-29
+- Status: accepted
+
+M2 writes `frames.jsonl` with one `FrameResult` per processed frame and detections embedded, plus
+`detections.jsonl` with one flat `DetectionRecord` per detection. The flat rows repeat run, camera,
+frame, video time, timestamp, and timestamp source so they can be filtered or evaluated without a
+join. The duplication is intentional: frame-level reads stay convenient, and detection-level
+evaluation stays simple.
+
+## D-017 - Model identity is explicit and never invented
+
+- Date: 2026-11-29
+- Status: accepted
+
+Ultralytics checkpoints do not expose a semantic model version. A YOLO checkpoint reports
+`version: "sha256:<12 hex>"` computed from the local weight file, which is reproducible and honest.
+ByteTrack has no weight version and reports `null`. Pose models are omitted from manifests until
+M6 because the pipeline does not yet produce keypoints. The manifest `device` is the resolved
+detector device (`cpu` or `cuda:N`), not the requested `auto` value.
+
+## D-018 - Annotated video is H.264 at the effective processing FPS
+
+- Date: 2026-11-29
+- Status: accepted
+
+Annotated video is encoded with imageio-ffmpeg/libx264 at the effective processing FPS, so playback
+duration matches the sampled run rather than the source frame rate. Head blur is applied to the top
+fraction of each person box before boxes, labels, and HUD text are drawn. The HUD shows camera,
+video-relative time, and the wall-clock timestamp or an explicit unavailable line.
+
+## D-019 - ByteTrack tracks persons only
+
+- Date: 2026-11-29
+- Status: accepted
+
+Only person detections are passed to ByteTrack; cell-phone detections keep their detector identity
+and `track_id: null`. This avoids treating a phone as a persistent object track and keeps the
+future phone-use rule anchored to the person track. The `lap` dependency is declared because
+ByteTrack requires it. BoT-SORT is accepted by the config schema but rejected at runtime until a
+later milestone implements it; there is no silent fallback.

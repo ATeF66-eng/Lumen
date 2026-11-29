@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from lumen.schemas import (
     COCO_KEYPOINT_NAMES,
+    DetectionRecord,
     Event,
     EventEvidence,
     EventStatus,
@@ -83,6 +84,36 @@ def test_detection_rejects_non_finite_coordinates() -> None:
 
     with pytest.raises(ValidationError):
         Detection.model_validate(make_detection_bbox((0.0, 0.0, float("inf"), 10.0)))
+
+
+def test_detection_record_carries_frame_and_timestamp_context() -> None:
+    record = DetectionRecord.model_validate(
+        {
+            **make_detection_bbox((10.0, 20.0, 50.0, 90.0)),
+            "run_id": "run-1",
+            "camera_id": "cam01",
+            "frame_index": 4,
+            "video_time_s": 0.8,
+            "timestamp": datetime(2026, 1, 1, 8, 0, 0, 800000, tzinfo=UTC),
+            "timestamp_source": TimestampSource.CLI,
+        }
+    )
+    assert record.track_id == 1
+    assert record.frame_index == 4
+    assert record.timestamp_source is TimestampSource.CLI
+
+    with pytest.raises(ValidationError):
+        DetectionRecord.model_validate(
+            {
+                **make_detection_bbox((10.0, 20.0, 50.0, 90.0)),
+                "run_id": "run-1",
+                "camera_id": "cam01",
+                "frame_index": 4,
+                "video_time_s": 0.8,
+                "timestamp": None,
+                "timestamp_source": TimestampSource.CLI,
+            }
+        )
 
 
 def test_relative_frame_has_null_wall_clock() -> None:
@@ -276,7 +307,7 @@ def test_run_manifest_requires_error_only_for_failed_runs() -> None:
 
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 10
+    assert len(first) == 11
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")
@@ -286,3 +317,4 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     frame_schema = json.loads(first_bytes["frame_result.json"])
     assert frame_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert '"const": "1.0"' in first_bytes["frame_result.json"].decode("utf-8")
+    assert "detection_record.json" in first_bytes

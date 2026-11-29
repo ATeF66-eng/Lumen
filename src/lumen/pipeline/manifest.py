@@ -71,10 +71,10 @@ def relative_display_path(path: Path) -> str:
 
 
 def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
-    """Describe the models a run is configured to use.
+    """Describe the detector and tracker a run is configured to use.
 
-    Version is left null until a backend reports it. This avoids inventing a model version for
-    an ingestion-only run.
+    Version is left null until a backend reports a real identity. Pose is intentionally absent
+    until M6, so a manifest never claims pose output that the pipeline did not produce.
     """
     models: list[ModelInfo] = []
     detector = config.perception.detector
@@ -90,19 +90,13 @@ def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
     else:
         models.append(ModelInfo(name="fake-detector", version="1.0", backend="fake", device="cpu"))
 
-    pose = config.perception.pose
-    if pose.enabled:
-        if pose.backend == "yolo":
-            models.append(
-                ModelInfo(
-                    name=Path(pose.model).name,
-                    version=None,
-                    backend="ultralytics",
-                    device=device,
-                )
-            )
-        else:
-            models.append(ModelInfo(name="fake-pose", version="1.0", backend="fake", device="cpu"))
+    tracker = config.perception.tracker
+    if tracker.backend == "fake":
+        models.append(ModelInfo(name="fake-tracker", version="1.0", backend="fake", device="cpu"))
+    else:
+        models.append(
+            ModelInfo(name=tracker.backend, version=None, backend="ultralytics", device=None)
+        )
     return models
 
 
@@ -122,6 +116,7 @@ def build_manifest(
     error: str | None,
     device: str,
     duration_s: float | None = None,
+    models: list[ModelInfo] | None = None,
 ) -> RunManifest:
     """Build a schema-valid run manifest."""
     config = loaded_config.config
@@ -146,7 +141,7 @@ def build_manifest(
         started_at=started_at,
         finished_at=finished_at,
         device=device,
-        models=configured_models(config, device),
+        models=models if models else configured_models(config, device),
         outputs=outputs,
         counts=counts,
         status=status,

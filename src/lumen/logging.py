@@ -40,10 +40,12 @@ def configure_logging(level: str = "INFO", fmt: str = "json") -> None:
     """
     root = logging.getLogger()
     for handler in list(root.handlers):
-        root.removeHandler(handler)
-        handler.close()
+        if getattr(handler, "_lumen_handler", False):
+            root.removeHandler(handler)
+            handler.close()
 
     handler = logging.StreamHandler(stream=sys.stderr)
+    handler._lumen_handler = True  # type: ignore[attr-defined]
     if fmt == "text":
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     else:

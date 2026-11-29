@@ -1,4 +1,4 @@
-"""End-to-end M1 ingestion tests: video -> frames.jsonl + manifest.json."""
+"""End-to-end M2 pipeline tests: video -> detections/tracks -> JSONL + annotated video."""
 
 from __future__ import annotations
 
@@ -6,16 +6,32 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import cv2
 import pytest
+import yaml
 
 from lumen.config import ConfigError, load_config
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import FrameResult, RunManifest, RunStatus, TimestampSource
+from lumen.schemas import (
+    DetectionRecord,
+    FrameResult,
+    RunManifest,
+    RunStatus,
+    TimestampSource,
+)
 
 
-def read_jsonl(path: Path) -> list[FrameResult]:
+def read_frames(path: Path) -> list[FrameResult]:
     return [
         FrameResult.model_validate_json(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def read_detections(path: Path) -> list[DetectionRecord]:
+    return [
+        DetectionRecord.model_validate_json(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line
     ]
@@ -35,13 +51,27 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
 
     assert result.processed_frames == 15
     assert result.frames_path is not None
-    frames = read_jsonl(result.frames_path)
+    assert result.detections_path is not None
+    assert result.annotated_video_path is None
+    frames = read_frames(result.frames_path)
     assert len(frames) == 15
     assert frames[0].frame_index == 0
     assert frames[0].timestamp == datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)
     assert frames[-1].timestamp == datetime(2026, 1, 1, 8, 0, 2, 800000, tzinfo=UTC)
     assert all(frame.timestamp_source is TimestampSource.CLI for frame in frames)
-    assert all(frame.detections == [] for frame in frames)
+    assert all(len(frame.detections) == 1 for frame in frames)
+    assert all(frame.detections[0].class_name == "person" for frame in frames)
+    assert all(frame.detections[0].track_id == 1 for frame in frames)
+    assert all(frame.detections[0].confidence == pytest.approx(0.9) for frame in frames)
+    assert frames[0].detections[0].bbox == pytest.approx((51.2, 132.0, 76.8, 216.0))
+    assert all(frame.processing_ms is not None for frame in frames)
+
+    detections = read_detections(result.detections_path)
+    assert len(detections) == 15
+    assert detections[0].frame_index == 0
+    assert detections[0].track_id == 1
+    assert detections[0].timestamp == datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)
+    assert detections[-1].timestamp == datetime(2026, 1, 1, 8, 0, 2, 800000, tzinfo=UTC)
 
     manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
     assert manifest.status is RunStatus.COMPLETED
@@ -50,8 +80,15 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert manifest.timestamp_source is TimestampSource.CLI
     assert manifest.timestamp_anchor == datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)
     assert manifest.config_hash == loaded.config_hash
+    assert manifest.device == "cpu"
     assert manifest.outputs["frames"] == "frames.jsonl"
+    assert manifest.outputs["detections"] == "detections.jsonl"
+    assert "annotated_video" not in manifest.outputs
     assert manifest.counts["frames"] == 15
+    assert manifest.counts["detections"] == 15
+    assert manifest.counts["tracked_persons"] == 1
+    assert manifest.counts["phones"] == 0
+    assert [model.name for model in manifest.models] == ["fake-detector", "fake-tracker"]
     assert (result.output_dir / "config.yaml").exists()
     assert (result.output_dir / "manifest.json").exists()
 
@@ -70,9 +107,11 @@ def test_relative_run_has_null_wall_clock(
         probe_container=False,
     )
 
-    frames = read_jsonl(result.frames_path)  # type: ignore[arg-type]
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
     assert all(frame.timestamp is None for frame in frames)
     assert all(frame.timestamp_source is TimestampSource.VIDEO_RELATIVE for frame in frames)
+    detections = read_detections(result.detections_path)  # type: ignore[arg-type]
+    assert all(record.timestamp is None for record in detections)
     manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
     assert manifest.timestamp_anchor is None
     assert manifest.timestamp_source is TimestampSource.VIDEO_RELATIVE
@@ -89,7 +128,66 @@ def test_max_frames_is_respected(synthetic_video: Path, config_path: Path, tmp_p
         probe_container=False,
     )
     assert result.processed_frames == 3
-    assert len(read_jsonl(result.frames_path)) == 3  # type: ignore[arg-type]
+    assert len(read_frames(result.frames_path)) == 3  # type: ignore[arg-type]
+    assert len(read_detections(result.detections_path)) == 3  # type: ignore[arg-type]
+
+
+def test_annotated_video_is_h264_and_readable(
+    synthetic_video: Path,
+    config_path: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = dict(config_payload)
+    payload["output"] = {
+        "annotated_video": True,
+        "write_jsonl": True,
+        "write_db": False,
+        "codec": "libx264",
+        "crf": 23,
+        "preset": "veryfast",
+    }
+    annotated_config = tmp_path / "annotated.yaml"
+    annotated_config.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    loaded = load_config(annotated_config)
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        start_time="2026-01-01T08:00:00Z",
+        output_dir=tmp_path / "annotated",
+        max_frames=5,
+        probe_container=False,
+    )
+
+    assert result.annotated_video_path is not None
+    assert result.annotated_video_path.exists()
+    assert result.annotated_video_path.stat().st_size > 0
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.outputs["annotated_video"] == "annotated.mp4"
+
+    capture = cv2.VideoCapture(str(result.annotated_video_path))
+    try:
+        assert capture.isOpened()
+        fourcc = int(capture.get(cv2.CAP_PROP_FOURCC))
+        assert fourcc in {
+            cv2.VideoWriter_fourcc(*"h264"),
+            cv2.VideoWriter_fourcc(*"avc1"),
+        }
+        assert capture.get(cv2.CAP_PROP_FPS) == pytest.approx(5.0, abs=0.1)
+        assert int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) == 320
+        assert int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) == 240
+        frames = 0
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            assert frame.shape == (240, 320, 3)
+            frames += 1
+        assert frames == 5
+    finally:
+        capture.release()
 
 
 def test_camera_id_must_match_config(

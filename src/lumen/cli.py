@@ -17,6 +17,7 @@ from lumen import __version__
 from lumen.config import ConfigError, load_config
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
+from lumen.perception.base import PerceptionError
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import export_schemas
 
@@ -87,7 +88,7 @@ def run(
         typer.Option("--log-level", help="Override the configured log level."),
     ] = None,
 ) -> None:
-    """Process a recorded video into frame records and a run manifest."""
+    """Process a recorded video into detections, tracks, annotated video, and a manifest."""
     configure_logging(level=log_level or "INFO", fmt="json")
     try:
         loaded = load_config(config)
@@ -103,12 +104,23 @@ def run(
             output_dir=output_dir,
             max_frames=max_frames,
         )
-    except (ConfigError, VideoError, ValueError, OSError) as exc:
+    except (
+        ConfigError,
+        VideoError,
+        PerceptionError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as exc:
         logger.error("run failed", extra={"context": {"error": str(exc)}})
         _fail(str(exc))
     typer.echo(f"Run {result.run_id} completed: {result.processed_frames} frames")
     typer.echo(f"Output: {result.output_dir}")
     typer.echo(f"Manifest: {result.manifest_path}")
+    if result.detections_path is not None:
+        typer.echo(f"Detections: {result.detections_path}")
+    if result.annotated_video_path is not None:
+        typer.echo(f"Annotated video: {result.annotated_video_path}")
 
 
 @app.command("export-schemas")

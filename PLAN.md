@@ -244,7 +244,7 @@ present. Runs without a trusted anchor write `timestamp_source: video_relative`.
 includes `git_dirty` so an uncommitted working tree is visible. M1 writes `frames.jsonl` with
 empty detections and a `config.yaml` snapshot; M2 extends the same run directory.
 
-### M2 - Detection, tracking, annotated output (Tier A) - [ ]
+### M2 - Detection, tracking, annotated output (Tier A) - [x]
 
 Deliverables:
 
@@ -267,6 +267,15 @@ M2 acceptance uses the synthetic/fake path because no real pilot clip is availab
 (DECISIONS.md D-005). **Deferred item:** validate on a real clip when available - run
 `lumen run`, record detection quality and failure cases, and add the results to the evaluation
 notes.
+
+M2 implementation notes: `frames.jsonl` keeps embedded detections; `detections.jsonl` adds flat
+`DetectionRecord` rows with frame/timestamp context. ByteTrack tracks persons only; cell phones
+remain untracked. The annotated H.264 video is written at the effective processing FPS and applies
+head blur before drawing boxes/labels. YOLO checkpoints report a content-hash version
+(`sha256:<12>`) because Ultralytics does not expose a semantic model version; ByteTrack reports
+`version: null`. Pose remains absent from manifests until M6. The fake backend path is
+`configs/fake.yaml`; a real YOLO smoke run on the synthetic clip also completed, but detection
+quality there is not meaningful.
 
 ### M3 - Zones, zone events, evidence, demo (Tier A) - [ ]
 

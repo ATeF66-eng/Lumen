@@ -197,6 +197,37 @@ class Detection(LumenModel):
         return _validate_bbox(value)
 
 
+class DetectionRecord(Detection):
+    """A flat detection row with the frame context needed for ``detections.jsonl``.
+
+    ``FrameResult`` embeds detections for convenient frame-level reads. This record repeats the
+    frame and timestamp provenance so detection rows can be filtered or evaluated without
+    joining against another file.
+    """
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    run_id: str = Field(min_length=1)
+    camera_id: str = Field(min_length=1)
+    frame_index: int = Field(ge=0)
+    video_time_s: float = Field(ge=0.0)
+    timestamp: datetime | None = None
+    timestamp_source: TimestampSource
+
+    @field_validator("timestamp")
+    @classmethod
+    def _utc_timestamp(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value)
+
+    @model_validator(mode="after")
+    def _timestamp_consistency(self) -> DetectionRecord:
+        if self.timestamp_source is TimestampSource.VIDEO_RELATIVE:
+            if self.timestamp is not None:
+                raise ValueError("video_relative detections must have timestamp=null")
+        elif self.timestamp is None:
+            raise ValueError("wall-clock timestamp sources require a timestamp")
+        return self
+
+
 class Keypoint(LumenModel):
     """One COCO-17 keypoint. Missing coordinates are explicit nulls."""
 
@@ -551,6 +582,7 @@ class RunManifest(LumenModel):
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "camera_metadata": CameraMetadata,
     "detection": Detection,
+    "detection_record": DetectionRecord,
     "event": Event,
     "frame_result": FrameResult,
     "keypoints": Keypoints,

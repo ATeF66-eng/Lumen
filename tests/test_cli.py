@@ -29,7 +29,7 @@ def test_help_lists_commands() -> None:
 def test_export_schemas(tmp_path: Path) -> None:
     result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
     assert result.exit_code == 0, result.output
-    assert len(list((tmp_path / "schemas").glob("*.json"))) == 10
+    assert len(list((tmp_path / "schemas").glob("*.json"))) == 11
 
 
 def test_validate_config(config_path: Path) -> None:
@@ -71,7 +71,9 @@ def test_run_ingestion_command(synthetic_video: Path, config_path: Path, tmp_pat
     assert result.exit_code == 0, result.output
     assert (output_dir / "manifest.json").exists()
     assert (output_dir / "frames.jsonl").exists()
+    assert (output_dir / "detections.jsonl").exists()
     assert "completed: 3 frames" in result.output
+    assert "Detections:" in result.output
 
 
 def test_naive_start_time_fails(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:

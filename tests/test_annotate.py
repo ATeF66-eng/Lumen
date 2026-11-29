@@ -1,0 +1,110 @@
+"""Head blur and annotated-video output tests."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from lumen.config import HeadBlurConfig
+from lumen.pipeline.annotate import AnnotationWriter, annotate_frame, blur_heads
+from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource
+
+MODEL = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
+
+
+def person(bbox: tuple[float, float, float, float]) -> Detection:
+    return Detection(
+        class_id=0,
+        class_name="person",
+        bbox=bbox,
+        confidence=0.9,
+        track_id=1,
+        model=MODEL,
+    )
+
+
+def frame_result(detections: list[Detection]) -> FrameResult:
+    return FrameResult(
+        run_id="run-1",
+        camera_id="cam01",
+        frame_index=0,
+        video_time_s=0.0,
+        timestamp=datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC),
+        timestamp_source=TimestampSource.CLI,
+        detections=detections,
+    )
+
+
+def test_blur_heads_changes_the_head_region_only() -> None:
+    rng = np.random.default_rng(7)
+    frame = rng.integers(0, 256, size=(200, 200, 3), dtype=np.uint8)
+    config = HeadBlurConfig(enabled=True, bbox_top_fraction=0.25, kernel=31)
+    blurred = blur_heads(frame, [person((40.0, 20.0, 140.0, 160.0))], config)
+
+    assert blurred.shape == frame.shape
+    assert not np.array_equal(blurred[20:55, 40:140], frame[20:55, 40:140])
+    assert np.array_equal(blurred[80:160, 40:140], frame[80:160, 40:140])
+    assert np.array_equal(blurred[:, 0:30], frame[:, 0:30])
+
+
+def test_blur_disabled_leaves_pixels_unchanged() -> None:
+    frame = np.full((100, 100, 3), 90, dtype=np.uint8)
+    config = HeadBlurConfig(enabled=False)
+    blurred = blur_heads(frame, [person((20.0, 20.0, 80.0, 90.0))], config)
+    assert np.array_equal(blurred, frame)
+    assert blurred is not frame
+
+
+def test_annotate_frame_draws_person_box_and_hud() -> None:
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    result = frame_result([person((50.0, 80.0, 150.0, 200.0))])
+    rendered = annotate_frame(frame, result, HeadBlurConfig(enabled=False))
+
+    assert rendered.shape == frame.shape
+    green = np.all(rendered == np.array([0, 200, 0], dtype=np.uint8), axis=2)
+    assert green.sum() > 0
+    assert rendered[6, 6].tolist() == [20, 20, 20]
+    assert not np.array_equal(rendered, frame)
+
+
+def test_annotation_writer_creates_a_readable_h264_video(tmp_path: Path) -> None:
+    path = tmp_path / "annotated.mp4"
+    size = (320, 240)
+    with AnnotationWriter(path, size, fps=5.0) as writer:
+        for index in range(3):
+            frame = np.full((240, 320, 3), 40 + index * 20, dtype=np.uint8)
+            writer.write(frame)
+
+    assert path.exists()
+    assert path.stat().st_size > 0
+    capture = cv2.VideoCapture(str(path))
+    try:
+        assert capture.isOpened()
+        fourcc = int(capture.get(cv2.CAP_PROP_FOURCC))
+        assert fourcc in {
+            cv2.VideoWriter_fourcc(*"h264"),
+            cv2.VideoWriter_fourcc(*"avc1"),
+        }
+        assert capture.get(cv2.CAP_PROP_FPS) == pytest.approx(5.0, abs=0.1)
+        frames = 0
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            assert frame.shape == (240, 320, 3)
+            frames += 1
+        assert frames == 3
+    finally:
+        capture.release()
+
+
+def test_annotation_writer_rejects_a_different_frame_size(tmp_path: Path) -> None:
+    with (
+        AnnotationWriter(tmp_path / "bad.mp4", (320, 240), fps=5.0) as writer,
+        pytest.raises(ValueError, match="does not match"),
+    ):
+        writer.write(np.zeros((100, 100, 3), dtype=np.uint8))

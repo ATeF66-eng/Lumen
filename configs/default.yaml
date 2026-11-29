@@ -31,6 +31,7 @@ perception:
     tracker_yaml: bytetrack.yaml
     persist: false
   pose:
+    # Wired in M6. Until then the pipeline logs a warning and writes no keypoints.
     enabled: true
     backend: yolo
     model: yolo11n-pose.pt
@@ -75,6 +76,7 @@ evidence:
     apply_to_evidence: true
 
 output:
+  # Annotated video is encoded at the effective processing FPS (target_fps, capped by source).
   annotated_video: true
   write_jsonl: true
   write_db: true

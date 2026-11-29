@@ -1,0 +1,193 @@
+"""Deterministic fake perception backends for offline tests and demos.
+
+These backends never download weights, use a GPU, or depend on a model file. They are deliberately
+simple: the fake detector moves one person box across the frame, and the fake tracker assigns
+stable ids by greedy IoU matching.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from lumen.schemas import Detection, ModelInfo
+
+_FAKE_DETECTOR = ModelInfo(
+    name="fake-detector",
+    version="1.0",
+    backend="fake",
+    device="cpu",
+)
+_FAKE_TRACKER = ModelInfo(
+    name="fake-tracker",
+    version="1.0",
+    backend="fake",
+    device="cpu",
+)
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(value, high))
+
+
+def _iou(
+    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
+) -> float:
+    x1 = max(first[0], second[0])
+    y1 = max(first[1], second[1])
+    x2 = min(first[2], second[2])
+    y2 = min(first[3], second[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if intersection == 0.0:
+        return 0.0
+    first_area = max(0.0, first[2] - first[0]) * max(0.0, first[3] - first[1])
+    second_area = max(0.0, second[2] - second[0]) * max(0.0, second[3] - second[1])
+    union = first_area + second_area - intersection
+    return intersection / union if union > 0.0 else 0.0
+
+
+class FakeDetector:
+    """Deterministic detector with an optional explicit per-frame script."""
+
+    def __init__(self, script: Mapping[int, Sequence[Detection]] | None = None) -> None:
+        """Create a fake detector.
+
+        Args:
+            script: Optional mapping from source frame index to detections. Missing frames yield
+                no detections. When omitted, one person box moves slowly across the frame.
+        """
+        self._script = (
+            {int(index): list(detections) for index, detections in script.items()}
+            if script is not None
+            else None
+        )
+        self._model_info = _FAKE_DETECTOR
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Identity of the deterministic detector."""
+        return self._model_info
+
+    def detect(
+        self,
+        frame: np.ndarray,
+        *,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Detection]:
+        """Return scripted detections or one slowly moving person box."""
+        del camera_id
+        if self._script is not None:
+            return [
+                detection.model_copy(deep=True) for detection in self._script.get(frame_index, [])
+            ]
+
+        height, width = frame.shape[:2]
+        if height < 2 or width < 2:
+            return []
+        progress = min(max(frame_index, 0), 100) / 100.0
+        center_x = width * (0.2 + 0.5 * progress)
+        box_width = max(8.0, width * 0.08)
+        box_height = max(16.0, height * 0.35)
+        x1 = _clamp(center_x - box_width / 2.0, 0.0, width - 1.0)
+        x2 = _clamp(center_x + box_width / 2.0, x1 + 1.0, float(width))
+        bottom = height * 0.9
+        y1 = _clamp(bottom - box_height, 0.0, height - 1.0)
+        y2 = _clamp(bottom, y1 + 1.0, float(height))
+        return [
+            Detection(
+                class_id=0,
+                class_name="person",
+                bbox=(x1, y1, x2, y2),
+                confidence=0.9,
+                track_id=None,
+                model=self._model_info,
+            )
+        ]
+
+
+@dataclass
+class _TrackState:
+    bbox: tuple[float, float, float, float]
+    missed: int = 0
+
+
+class FakeTracker:
+    """Greedy IoU tracker used for deterministic tests and the offline demo."""
+
+    def __init__(self, *, iou_threshold: float = 0.1, max_age: int = 2) -> None:
+        """Create a fake tracker.
+
+        Args:
+            iou_threshold: Minimum IoU for matching a person detection to an existing track.
+            max_age: Number of consecutive missed updates before a track is discarded.
+        """
+        if not 0.0 <= iou_threshold <= 1.0:
+            raise ValueError("iou_threshold must be in [0, 1]")
+        if max_age < 0:
+            raise ValueError("max_age must be non-negative")
+        self._iou_threshold = iou_threshold
+        self._max_age = max_age
+        self._next_id = 1
+        self._tracks: dict[int, _TrackState] = {}
+        self._model_info = _FAKE_TRACKER
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Identity of the deterministic tracker."""
+        return self._model_info
+
+    def update(
+        self,
+        detections: list[Detection],
+        *,
+        frame: np.ndarray | None = None,
+    ) -> list[Detection]:
+        """Assign stable track ids to person detections and leave other classes unchanged."""
+        del frame
+        persons = [detection for detection in detections if detection.class_name == "person"]
+        others = [detection for detection in detections if detection.class_name != "person"]
+
+        candidates: list[tuple[float, int, int]] = []
+        for track_id, state in self._tracks.items():
+            for index, detection in enumerate(persons):
+                score = _iou(state.bbox, detection.bbox)
+                if score >= self._iou_threshold:
+                    candidates.append((score, track_id, index))
+        candidates.sort(reverse=True)
+
+        matched_tracks: set[int] = set()
+        matched_detections: set[int] = set()
+        assignments: dict[int, int] = {}
+        for _, track_id, index in candidates:
+            if track_id in matched_tracks or index in matched_detections:
+                continue
+            matched_tracks.add(track_id)
+            matched_detections.add(index)
+            assignments[index] = track_id
+
+        tracked: list[Detection] = []
+        for index, detection in enumerate(persons):
+            track_id = assignments.get(index)
+            if track_id is None:
+                track_id = self._next_id
+                self._next_id += 1
+            self._tracks[track_id] = _TrackState(bbox=detection.bbox, missed=0)
+            tracked.append(detection.model_copy(update={"track_id": track_id}))
+
+        for track_id in list(self._tracks):
+            if track_id in matched_tracks:
+                continue
+            state = self._tracks[track_id]
+            state.missed += 1
+            if state.missed > self._max_age:
+                del self._tracks[track_id]
+
+        return tracked + others
+
+    def reset(self) -> None:
+        """Clear all tracks and restart ids at 1."""
+        self._next_id = 1
+        self._tracks.clear()

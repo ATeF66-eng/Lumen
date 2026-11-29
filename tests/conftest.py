@@ -61,6 +61,20 @@ def config_payload() -> dict[str, Any]:
             "target_fps": 5.0,
             "max_inference_width": 160,
         },
+        "perception": {
+            "detector": {
+                "backend": "fake",
+                "model": "fake-detector",
+                "classes": ["person", "cell phone"],
+            },
+            "tracker": {"backend": "fake"},
+            "pose": {"enabled": False},
+        },
+        "output": {
+            "annotated_video": False,
+            "write_jsonl": True,
+            "write_db": False,
+        },
         "context": {
             "zones_file": None,
             "workstation_files": [],

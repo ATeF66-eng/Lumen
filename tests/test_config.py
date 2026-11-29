@@ -191,6 +191,15 @@ def test_paths_resolve_relative_to_config_file(
     assert loaded.zones_path == (config_dir / "zones" / "cam01.yaml").resolve()
 
 
+@pytest.mark.parametrize("name", ["default.yaml", "fake.yaml"])
+def test_repository_configs_are_valid(name: str) -> None:
+    root = Path(__file__).resolve().parents[1]
+    loaded = load_config(root / "configs" / name)
+    assert loaded.config.camera.id == "cam01"
+    assert loaded.config.ingestion.target_fps > 0
+    assert loaded.config.output.codec == "libx264"
+
+
 def test_settings_read_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LUMEN_API_KEY", "local-test-key")
     monkeypatch.setenv("LUMEN_DATABASE_URL", "sqlite:///./test.db")

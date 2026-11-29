@@ -1,0 +1,61 @@
+"""Small perception interfaces shared by real and deterministic backends.
+
+The domain layer depends on these Protocols, not on Ultralytics. A detector returns boxes in the
+coordinate space of the frame it receives; the pipeline maps them back to native pixels before
+tracking and storage. A tracker only assigns temporary per-camera track ids.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+from lumen.schemas import Detection, ModelInfo
+
+
+class PerceptionError(RuntimeError):
+    """Raised when a perception backend cannot be configured or run."""
+
+
+@runtime_checkable
+class Detector(Protocol):
+    """Object detector boundary."""
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Identity of the loaded detector, including a real device when known."""
+        ...
+
+    def detect(
+        self,
+        frame: np.ndarray,
+        *,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Detection]:
+        """Detect objects in ``frame`` and return boxes in that frame's pixel space."""
+        ...
+
+
+@runtime_checkable
+class Tracker(Protocol):
+    """Multi-object tracker boundary. Track ids are temporary and per-camera."""
+
+    @property
+    def model_info(self) -> ModelInfo | None:
+        """Identity of the tracking algorithm, or ``None`` when it has no model identity."""
+        ...
+
+    def update(
+        self,
+        detections: list[Detection],
+        *,
+        frame: np.ndarray | None = None,
+    ) -> list[Detection]:
+        """Assign track ids and return detections, preserving non-tracked classes."""
+        ...
+
+    def reset(self) -> None:
+        """Drop all track state so a new run starts with fresh ids."""
+        ...

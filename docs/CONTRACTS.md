@@ -44,8 +44,9 @@ event.
 - Keypoints: `(x, y, visibility)` in native pixels; missing joints are `(null, null, 0)`.
 - Zone polygons: native pixels, validated against the configured camera resolution.
 - Inference resize: `VideoReader` returns `image` (resized) and `original` (native) plus
-  `scale_x`/`scale_y`. Perception backends must map detections back to native coordinates before
-  returning them. Stored coordinates are always native.
+  `scale_x`/`scale_y` as inference/native ratios. Detectors return boxes in the pixel space of the
+  frame they receive; the pipeline divides by those ratios, clamps to the native frame, and drops
+  degenerate boxes before tracking. Stored coordinates are always native.
 - Foot point for zone containment: `((x1 + x2) / 2, y2)`.
 
 A camera/zone resolution mismatch is a configuration error. Do not scale zones silently.
@@ -56,8 +57,8 @@ A camera/zone resolution mismatch is a configuration error. Do not scale zones s
 
 Input: Python values from modules. Output: validated Pydantic v2 models and JSON Schemas.
 
-Public models: `Detection`, `Keypoints`, `FrameResult`, `Event`, `Zone`, `ZonesFile`,
-`WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`, `EventEvidence`.
+Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `Event`, `Zone`,
+`ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`, `EventEvidence`.
 
 Invariants include: finite bboxes with positive area, confidence in `[0, 1]`, COCO-17 keypoint
 order, consistent timestamps, event end >= start, review timestamps for reviewed events, and
@@ -109,22 +110,63 @@ Input: run identity, loaded config, video metadata, timestamp anchor, outputs, c
 Output: `RunManifest` with git commit, `git_dirty`, config hash, model identities, FPS,
 start/end, device, seed, Python/platform, and output paths.
 
-Model versions are `null` until a backend reports them. No version is invented.
+Model versions are `null` until a backend reports them. A YOLO checkpoint reports
+`sha256:<12 hex>` of the local weight file as its content identity; ByteTrack has no weight version
+and reports `null`. Pose models are absent from the manifest until M6 so the manifest never claims
+output that was not produced.
+
+Manifest counts are run summaries: `frames` and `detections` are totals, `tracked_persons` counts
+distinct temporary person track ids (not per-frame detections), and `phones` counts cell-phone
+detections.
+
+### `lumen.perception.base`
+
+Input: decoded frames. Output: `Detection` records, then the same records with temporary track ids.
+
+`Detector` and `Tracker` are Protocols. A detector returns boxes in the pixel space of the frame it
+receives and exposes `model_info`. A tracker preserves non-person detections unchanged, assigns
+per-camera ids only to person detections, and can be reset at run boundaries.
+
+### `lumen.perception.detector` and `lumen.perception.tracker`
+
+`YoloDetector` lazily imports Ultralytics, resolves `device: auto` to a real device, rejects
+`half: true` on CPU, and resolves configured class names against the checkpoint's class map.
+`ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are tracked. Unsupported
+tracker backends fail with a clear `PerceptionError` instead of silently falling back.
+
+### `lumen.perception.fake`
+
+`FakeDetector` and `FakeTracker` are deterministic, weight-free, and CPU-only. They are used by
+tests and the offline demo. The fake detector returns one moving person box by default or an
+explicit per-frame script.
+
+### `lumen.pipeline.annotate`
+
+Input: native frame, `FrameResult`, head-blur config. Output: rendered native frame or H.264 MP4.
+
+Head blur is applied to the top fraction of each person box before boxes and labels are drawn.
+Labels show temporary track id, class, and detector confidence; the HUD shows camera, video time,
+and the wall-clock timestamp or an explicit "unavailable" line. Annotated video is encoded at the
+effective processing FPS, so playback duration matches the sampled run.
 
 ### `lumen.pipeline.run`
 
-Input: video path, camera id, `LoadedConfig`, optional start time/output dir/max frames/run id.
-Output: run directory containing `config.yaml`, `frames.jsonl` (M1), `manifest.json`.
+Input: video path, camera id, `LoadedConfig`, optional start time/output dir/max frames/run id, and
+optional detector/tracker overrides for tests. Output: run directory containing `config.yaml`,
+`frames.jsonl`, `detections.jsonl`, `annotated.mp4` when enabled, and `manifest.json`.
 
-M1 writes empty `detections`/`keypoints`. M2 adds detection/tracking/annotation outputs to the
-same layout. A failure after the video opens still writes a `failed` manifest.
+`frames.jsonl` contains one `FrameResult` per processed frame with detections embedded.
+`detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame and timestamp
+context for filtering and evaluation. Keypoints stay empty until M6. A failure after the video
+opens still writes a `failed` manifest. `frames.jsonl` and `detections.jsonl` are not written when
+`output.write_jsonl` is false; annotated video is skipped when `output.annotated_video` is false.
 
 ### `lumen.cli`
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented in M1: `run` (ingestion), `export-schemas`, `validate-config`, `version`.
-Commands reserved for later milestones fail with exit code 2 and a milestone message.
+Commands implemented through M2: `run` (perception pipeline), `export-schemas`, `validate-config`,
+`version`. Commands reserved for later milestones fail with exit code 2 and a milestone message.
 
 ## 5. Event lifecycle contract (M3+)
 
@@ -141,13 +183,14 @@ Commands reserved for later milestones fail with exit code 2 and a milestone mes
 ## 6. Perception interfaces (M2+)
 
 ```text
-Detector.detect(frame, frame_index, camera_id) -> list[Detection]
-Tracker.update(detections, frame) -> list[Detection]  # track_id populated
-PoseEstimator.estimate(frame, detections) -> list[Keypoints]
+Detector.detect(frame, *, frame_index, camera_id) -> list[Detection]
+Tracker.update(detections, *, frame=None) -> list[Detection]  # track_id populated
+PoseEstimator.estimate(frame, detections) -> list[Keypoints]  # M6
 ```
 
 Backends must be swappable (YOLO/ByteTrack first; RT-DETR/RTMPose/BoT-SORT later). Tests use
-`FakeDetector`/`FakeTracker`/`FakePose` and never require weights, network, or a GPU.
+`FakeDetector`/`FakeTracker`/`FakePose` and never require weights, network, or a GPU. ByteTrack
+requires the small `lap` dependency; it is declared in `pyproject.toml`.
 
 ## 7. Storage/API contracts (M4+)
 
@@ -165,7 +208,9 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 
 - No face recognition, face embeddings, face crops, audio, or cross-camera re-identification.
 - Track IDs are temporary, per-camera, and reset per run.
-- Head blur is on by default for all rendered video and evidence clips.
+- Head blur is on by default for all rendered video and evidence clips. It runs before boxes,
+  labels, or HUD text are drawn, so the underlying head pixels are not recoverable from the
+  rendered output.
 - No worker scoring, productivity metrics, intent inference, or machine/safety integration.
 - No restricted dataset downloads; only user-provided and synthetic data.
 
@@ -173,6 +218,7 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 
 - Invalid config: `ConfigError`, CLI exit 1, no partial success message.
 - Unreadable video: `VideoError`, CLI exit 1.
+- Unavailable or invalid perception backend: `PerceptionError`, CLI exit 1.
 - Pipeline exception after video open: failed manifest with error text, then re-raise.
 - Insufficient evidence: internal diagnostic, no event.
 - Missing model version/device: explicit `null` or `n/a`, never a fabricated value.

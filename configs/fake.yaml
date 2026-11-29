@@ -1,0 +1,44 @@
+# Deterministic offline smoke configuration.
+# Uses the fake detector/tracker, so it never downloads weights and needs no GPU.
+schema_version: "1.0"
+seed: 42
+
+camera:
+  id: cam01
+  name: "Synthetic smoke camera"
+  location: null
+  # Null lets the fake config run against any test clip; set native pixels before adding zones.
+  resolution: null
+  timezone: "UTC"
+  fps: null
+
+ingestion:
+  target_fps: 5.0
+  max_inference_width: 1280
+
+perception:
+  detector:
+    backend: fake
+    model: fake-detector
+    classes: ["person", "cell phone"]
+  tracker:
+    backend: fake
+  pose:
+    # Pose is implemented in M6. Keep it off for the M2 smoke path.
+    enabled: false
+
+output:
+  annotated_video: true
+  write_jsonl: true
+  write_db: false
+  codec: libx264
+  crf: 23
+  preset: veryfast
+
+logging:
+  level: INFO
+  format: json
+
+context:
+  zones_file: null
+  workstation_files: []

@@ -33,7 +33,11 @@ class VideoMetadata:
 
 @dataclass(frozen=True)
 class FrameSample:
-    """A decoded frame prepared for inference plus its native-size counterpart."""
+    """A decoded frame prepared for inference plus its native-size counterpart.
+
+    ``scale_x``/``scale_y`` are inference/native ratios. Divide detector coordinates by these
+    values to map them back to native video pixels.
+    """
 
     frame_index: int
     video_time_s: float
