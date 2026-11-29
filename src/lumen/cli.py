@@ -7,6 +7,7 @@ that belong to later milestones fail with a clear message instead of pretending 
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from pathlib import Path
 from typing import Annotated
@@ -49,6 +50,47 @@ def _not_implemented(command: str, milestone: str) -> None:
     raise typer.Exit(code=2)
 
 
+def _repo_root() -> Path | None:
+    """Find the repository root used for default config paths."""
+    for candidate in (Path(__file__).resolve().parent, Path.cwd().resolve()):
+        current = candidate
+        while True:
+            if (current / "pyproject.toml").is_file() and (current / "configs").is_dir():
+                return current
+            if current.parent == current:
+                break
+            current = current.parent
+    return None
+
+
+def _resolve_config_path(explicit: Path | None, default_relative: str) -> Path:
+    """Resolve an explicit config or the repository default, with a clear failure."""
+    if explicit is not None:
+        if not explicit.is_file():
+            _fail(f"Config file not found: {explicit}")
+        return explicit
+    root = _repo_root()
+    if root is not None:
+        candidate = root / default_relative
+        if candidate.is_file():
+            return candidate
+    _fail(
+        f"Default config {default_relative!r} was not found. "
+        "Run from the repository root or pass --config explicitly."
+    )
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return true for localhost and loopback IP literals."""
+    normalized = host.strip().lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 @app.command()
 def version() -> None:
     """Print the Lumen package version."""
@@ -63,15 +105,13 @@ def run(
     ],
     camera_id: Annotated[str, typer.Option("--camera-id", help="Camera id from the config.")],
     config: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--config",
-            exists=True,
             dir_okay=False,
-            readable=True,
-            help="YAML run configuration.",
+            help="YAML run configuration; defaults to configs/default.yaml.",
         ),
-    ] = Path("configs/default.yaml"),
+    ] = None,
     start_time: Annotated[
         str | None,
         typer.Option(
@@ -94,8 +134,9 @@ def run(
 ) -> None:
     """Process a recorded video into detections, tracks, annotated video, and a manifest."""
     configure_logging(level=log_level or "INFO", fmt="json")
+    config_path = _resolve_config_path(config, "configs/default.yaml")
     try:
-        loaded = load_config(config)
+        loaded = load_config(config_path)
         configure_logging(
             level=log_level or loaded.config.logging.level,
             fmt=loaded.config.logging.format,
@@ -177,10 +218,16 @@ def serve(
 
     settings = get_settings()
     configure_logging(level=settings.log_level, fmt=settings.log_format)
+    resolved_host = host or settings.host
+    if not _is_loopback_host(resolved_host) and settings.api_key is None:
+        _fail(
+            f"Refusing to bind {resolved_host!r} without LUMEN_API_KEY. "
+            "Set LUMEN_API_KEY or bind a loopback host such as 127.0.0.1."
+        )
     uvicorn.run(
         "lumen.api.app:create_app",
         factory=True,
-        host=host or settings.host,
+        host=resolved_host,
         port=port or settings.port,
         reload=reload,
         log_level=settings.log_level.lower(),
@@ -241,15 +288,13 @@ def zones_draw(
 @app.command()
 def demo(
     config: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--config",
-            exists=True,
             dir_okay=False,
-            readable=True,
-            help="Demo run configuration.",
+            help="Demo run configuration; defaults to configs/demo.yaml.",
         ),
-    ] = Path("configs/demo.yaml"),
+    ] = None,
     output_dir: Annotated[
         Path,
         typer.Option("--output-dir", help="Demo output directory; replaced only with --force."),
@@ -258,8 +303,9 @@ def demo(
 ) -> None:
     """Run the fully synthetic offline demo with fake perception backends."""
     configure_logging(level="INFO", fmt="text")
+    config_path = _resolve_config_path(config, "configs/demo.yaml")
     try:
-        result = run_demo(config_path=config, output_dir=output_dir, force=force)
+        result = run_demo(config_path=config_path, output_dir=output_dir, force=force)
     except (DemoError, ConfigError, VideoError, PerceptionError, ValueError, OSError, RuntimeError) as exc:
         _fail(str(exc))
     run = result.run

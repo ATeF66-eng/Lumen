@@ -31,8 +31,8 @@ perception:
     tracker_yaml: bytetrack.yaml
     persist: false
   pose:
-    # Wired in M6. Until then the pipeline logs a warning and writes no keypoints.
-    enabled: true
+    # Disabled until M6. The pipeline logs a warning if this is enabled.
+    enabled: false
     backend: yolo
     model: yolo11n-pose.pt
     confidence: 0.25

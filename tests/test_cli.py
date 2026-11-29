@@ -170,6 +170,76 @@ def test_serve_passes_settings_without_starting_a_server(
     assert captured["port"] == 8123
 
 
+def test_serve_refuses_non_loopback_without_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uvicorn
+
+    def fail_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("uvicorn.run must not be called without an API key")
+
+    monkeypatch.setattr(uvicorn, "run", fail_run)
+    monkeypatch.delenv("LUMEN_API_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["serve", "--host", "0.0.0.0"])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 1
+    assert "Refusing to bind '0.0.0.0'" in result.output
+    assert "LUMEN_API_KEY" in result.output
+
+
+def test_serve_allows_non_loopback_with_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uvicorn
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(app_path: str, **kwargs: Any) -> None:
+        captured["app_path"] = app_path
+        captured.update(kwargs)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setenv("LUMEN_API_KEY", "test-key")
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["serve", "--host", "0.0.0.0", "--port", "8124"])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 0, result.output
+    assert captured["host"] == "0.0.0.0"
+    assert captured["port"] == 8124
+
+
+def test_demo_default_config_works_from_another_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite:///{(tmp_path / 'outside-demo.db').as_posix()}"
+    monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+    monkeypatch.chdir(tmp_path)
+    get_settings.cache_clear()
+    output_dir = tmp_path / "demo"
+    try:
+        result = runner.invoke(app, ["demo", "--output-dir", str(output_dir)])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 0, result.output
+    assert (output_dir / "manifest.json").exists()
+
+
+def test_demo_missing_default_config_has_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("lumen.cli._repo_root", lambda: None)
+    result = runner.invoke(app, ["demo", "--output-dir", str(tmp_path / "demo")])
+    assert result.exit_code == 1
+    assert "configs/demo.yaml" in result.output
+    assert "Run from the repository root or pass --config explicitly." in result.output
+
+
 def test_purge_cli_dry_run_then_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

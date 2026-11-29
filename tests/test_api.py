@@ -259,18 +259,36 @@ def test_create_run_endpoint_and_duplicate_conflict(
 ) -> None:
     client = build_client(repository, tmp_path)
     manifest = make_manifest(run_id="api-run")
-    output_dir = tmp_path / "api-run"
+    output_root = tmp_path / "outputs"
 
-    response = client.post(
-        "/runs",
-        json=manifest.model_dump(mode="json"),
-        params={"output_dir": str(output_dir)},
-    )
+    response = client.post("/runs", json=manifest.model_dump(mode="json"))
     assert response.status_code == 201
     assert response.json()["run_id"] == "api-run"
     stored = repository.get_run("api-run")
     assert stored is not None
-    assert stored.output_dir == output_dir.resolve()
+    assert stored.output_dir == (output_root / "api-run").resolve()
+
+    # The client cannot choose the output root; an unknown query parameter is ignored.
+    other = make_manifest(run_id="api-run-2")
+    response = client.post(
+        "/runs",
+        json=other.model_dump(mode="json"),
+        params={"output_dir": str(tmp_path / "outside")},
+    )
+    assert response.status_code == 201
+    stored = repository.get_run("api-run-2")
+    assert stored is not None
+    assert stored.output_dir == (output_root / "api-run-2").resolve()
+    assert stored.output_dir != (tmp_path / "outside").resolve()
+
+    openapi = client.get("/openapi.json").json()
+    parameters = openapi["paths"]["/runs"]["post"].get("parameters", [])
+    assert all(parameter["name"] != "output_dir" for parameter in parameters)
+
+    traversal = make_manifest(run_id="../escape")
+    response = client.post("/runs", json=traversal.model_dump(mode="json"))
+    assert response.status_code == 400
+    assert "LUMEN_OUTPUT_DIR" in response.json()["detail"]
 
     duplicate = client.post("/runs", json=manifest.model_dump(mode="json"))
     assert duplicate.status_code == 409

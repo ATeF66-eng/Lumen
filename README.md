@@ -153,8 +153,10 @@ Interactive documentation is at `http://127.0.0.1:8000/docs`. Endpoints:
 - `GET /health` - liveness plus a database ping.
 
 Set `LUMEN_API_KEY` to require an `X-API-Key` header on every endpoint except `/health`. When the
-key is unset, the API is open on the configured bind address and logs a warning at startup. The
-audit actor is `api` when a key is configured and `local` otherwise.
+key is unset, the API is open only on a loopback bind address; `lumen serve` refuses a non-loopback
+host such as `0.0.0.0` and prints an error before starting. The audit actor is `api` when a key is
+configured and `local` otherwise. `POST /runs` always registers the run under
+`LUMEN_OUTPUT_DIR/<run_id>`; clients cannot choose another output root.
 
 ### Purging old evidence
 

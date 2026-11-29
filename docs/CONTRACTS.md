@@ -232,10 +232,12 @@ files, and audit rows.
 
 `create_app(settings=..., repository=...)` builds the FastAPI application and is the test seam.
 `/health` is always open; every data endpoint requires `X-API-Key` when `LUMEN_API_KEY` is set.
-`GET /events` applies UTC-date, camera, zone, event-type, review-status, and run filters before
-limit/offset. `PATCH /events/{id}/review` accepts `confirmed`, `dismissed`, or `uncertain`; `pending`
-is rejected because only initial pipeline output may be pending. Clip responses are resolved under
-the registered run output directory and reject absolute or traversal paths.
+`lumen serve` refuses a non-loopback host without a key. `POST /runs` registers manifests under
+`LUMEN_OUTPUT_DIR/<run_id>` and rejects a `run_id` that resolves outside that root. `GET /events`
+applies UTC-date, camera, zone, event-type, review-status, and run filters before limit/offset.
+`PATCH /events/{id}/review` accepts `confirmed`, `dismissed`, or `uncertain`; `pending` is rejected
+because only initial pipeline output may be pending. Clip responses are resolved under the
+registered run output directory and reject absolute or traversal paths.
 
 ### `lumen.demo`
 
@@ -253,7 +255,9 @@ Input: command-line arguments. Output: files, exit codes, user-facing summaries,
 Commands implemented through M4: `run` (perception, events, evidence, optional DB persistence),
 `serve` (FastAPI), `purge` (old evidence cleanup), `demo` (offline synthetic scenario),
 `zones draw` (OpenCV polygon authoring), `export-schemas`, `validate-config`, `version`. Commands
-reserved for later milestones fail with exit code 2 and a milestone message.
+reserved for later milestones fail with exit code 2 and a milestone message. The default
+`configs/default.yaml` and `configs/demo.yaml` paths are resolved from the repository root, so
+commands work outside the repository directory; `--config` overrides them.
 
 ## 5. Event lifecycle contract (M3+)
 

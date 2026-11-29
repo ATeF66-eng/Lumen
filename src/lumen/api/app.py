@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import date as date_type
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
@@ -65,18 +64,16 @@ def create_app(
     def create_run(
         manifest: RunManifest,
         request: Request,
-        output_dir: str | None = Query(
-            default=None,
-            description="Run output root for clip serving; defaults to LUMEN_OUTPUT_DIR/<run_id>.",
-        ),
         _: None = Depends(require_api_key),
     ) -> RunManifest:
         settings_value: Settings = request.app.state.settings
-        target = (
-            Path(output_dir).expanduser().resolve()
-            if output_dir
-            else (settings_value.output_dir / manifest.run_id).resolve()
-        )
+        output_root = settings_value.output_dir.resolve()
+        target = (output_root / manifest.run_id).resolve()
+        if target == output_root or not target.is_relative_to(output_root):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="run_id must stay within LUMEN_OUTPUT_DIR",
+            )
         try:
             request.app.state.repository.save_run(manifest, target)
         except DuplicateRunError as exc:

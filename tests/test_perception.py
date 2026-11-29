@@ -116,6 +116,7 @@ def test_model_content_version_is_stable(tmp_path: Path) -> None:
 
 
 def test_bytetrack_assigns_a_stable_id_and_preserves_phones() -> None:
+    pytest.importorskip("ultralytics")
     tracker = build_tracker(TrackerConfig(backend="bytetrack"))
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
     track_ids: list[int | None] = []

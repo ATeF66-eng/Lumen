@@ -294,3 +294,17 @@ clip/keyframe files, keeps the run rows and review audit history, and appends on
 summary row. `--dry-run` computes the same counts without deleting rows or files. Files outside the
 run root are skipped and counted as unsafe rather than followed; missing files are counted without
 aborting. Retention is manual in Phase 1: there is no scheduler and no automatic deletion.
+
+## D-028 - Local review cannot be exposed by accident
+
+- Date: 2026-11-29
+- Status: accepted
+
+`lumen serve` refuses a non-loopback bind when `LUMEN_API_KEY` is unset and prints an actionable
+error before uvicorn starts. Loopback review remains key-free. `POST /runs` no longer accepts a
+client-supplied output root: the run is registered under `LUMEN_OUTPUT_DIR/<run_id>`, and a
+`run_id` that resolves outside that root is rejected. Default config paths are resolved from the
+repository root when available (or from `--config`), so `lumen demo` and `lumen run` work from
+another working directory and fail with a clear message when the repository cannot be found. CI
+runs lint and tests on Python 3.11 with CPU-only PyTorch; the ByteTrack test skips itself when
+Ultralytics is unavailable.
