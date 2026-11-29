@@ -1,0 +1,83 @@
+# Lumen - KAI Human Intelligence Engine, Phase 1
+
+**Illuminating the shop floor: human-aware industrial perception with reviewable evidence.**
+
+Lumen is an offline prototype that processes recorded video from industrial workplaces and
+produces **reviewable candidate events** with short evidence clips. It detects people, keeps
+temporary per-camera track IDs, applies configurable zones and workstation profiles, and lets a
+manager confirm, dismiss, or mark an event as uncertain.
+
+Lumen does not identify people, score workers, infer intent, or connect to machine or safety
+systems. Track IDs are temporary and exist only inside one camera run.
+
+## Status
+
+Phase 1 is under construction. See [PLAN.md](PLAN.md) for milestones and acceptance criteria,
+and [DECISIONS.md](DECISIONS.md) for the decisions log.
+
+- [ ] M0 - Setup
+- [ ] M1 - Schemas, ingestion, CLI skeleton
+- [ ] M2 - Detection and tracking
+- [ ] M3 - Zones, events, evidence, demo
+- [ ] M4 - API and storage
+- [ ] M5 - Dashboard
+- [ ] M6 - Pose and movement cues
+- [ ] M7 - Phone, absence, inactivity rules
+- [ ] M8 - Evaluation
+- [ ] M9 - Polish, CI, documentation
+
+## Quickstart
+
+This section is completed in M9. The intended local setup is Python 3.11 or 3.12:
+
+```powershell
+uv venv --python 3.11
+uv pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
+Then, once M3 and M5 land:
+
+```powershell
+lumen demo
+lumen dashboard
+```
+
+## Privacy and safety
+
+- Alerts are candidates, never conclusions. Event names use words such as
+  `possible_phone_use` and `inactivity_candidate`.
+- No face recognition, no cross-camera re-identification, no audio, and no identity storage.
+- Head blur is on by default for rendered video and evidence clips.
+- Standing still is not treated as not working. Inactivity is disabled by default and requires a
+  workstation profile with explicit exceptions.
+- No integration with machine control or safety systems.
+
+See [docs/PRIVACY.md](docs/PRIVACY.md) and [docs/RULES.md](docs/RULES.md) when they land.
+
+## Licensing
+
+Ultralytics YOLO is **AGPL-3.0** licensed. Lumen currently has no `LICENSE` file; choosing a
+project license and reviewing the AGPL obligations is a TODO before any distribution. Do not
+redistribute model weights or combine this code with incompatible terms without a legal review.
+See [DECISIONS.md](DECISIONS.md).
+
+## Repository layout
+
+```text
+configs/       YAML configuration, zones, workstation profiles
+data/          local raw video and labels (gitignored)
+models/        local model weights (gitignored)
+outputs/       local runs, clips, videos, JSONL (gitignored)
+schemas/       exported JSON Schemas (committed)
+src/lumen/     application package
+tests/         deterministic, offline, CPU-only tests
+docs/          contracts, rules, privacy, annotation guidance
+```
+
+## Documentation
+
+- [PLAN.md](PLAN.md) - milestone plan and acceptance criteria
+- [DECISIONS.md](DECISIONS.md) - architecture decisions and assumptions
+- [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
