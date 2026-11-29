@@ -213,7 +213,7 @@ idempotent; events still open at EOF still get a clip. Evidence paths are run-re
 Input: a `RunManifest`, `Event` records, review decisions, and a database URL. Output: persisted
 rows plus `StoredRun`, `StoredClip`, `AuditEntry`, and `PurgeResult` views.
 
-`Repository` is the single write/read path for the pipeline, API, and future dashboard. Tables are
+`Repository` is the single write/read path for the pipeline, API, and dashboard. Tables are
 `runs`, `events`, `clips`, and `audit_log`. Full manifest/event JSON is stored next to indexed
 filter columns, so the database is a projection over the JSON artifacts rather than a second source
 of truth. SQLite is the default and enables WAL, foreign keys, and a busy timeout. PostgreSQL is
@@ -239,6 +239,18 @@ applies UTC-date, camera, zone, event-type, review-status, and run filters befor
 because only initial pipeline output may be pending. Clip responses are resolved under the
 registered run output directory and reject absolute or traversal paths.
 
+### `lumen.dashboard`
+
+Input: a `Repository` and the run/event data it reads. Output: a Streamlit review page.
+
+The dashboard binds to loopback and reads the shared database directly. It shows a run selector,
+event filters, candidate details, rule explanation and parameters, confidence basis, evidence
+clip, annotated video, keyframes, review buttons, audit history, and run health. Review actions
+use `Repository.review_event` with actor `local`; the dashboard has no other write path. Evidence
+paths use the same run-root confinement as the API. Throughput is processed frames divided by the
+manifest's wall-clock duration; p50/p95 latency comes from valid `processing_ms` values in
+`frames.jsonl`. Missing values are displayed as `n/a`.
+
 ### `lumen.demo`
 
 Input: demo YAML, output directory, and `--force`. Output: a synthetic source video, a full run
@@ -252,12 +264,13 @@ the worker, and an empty station; only `zone_entry` is emitted in M3.
 
 Input: command-line arguments. Output: files, exit codes, user-facing summaries, structured logs.
 
-Commands implemented through M4: `run` (perception, events, evidence, optional DB persistence),
-`serve` (FastAPI), `purge` (old evidence cleanup), `demo` (offline synthetic scenario),
-`zones draw` (OpenCV polygon authoring), `export-schemas`, `validate-config`, `version`. Commands
-reserved for later milestones fail with exit code 2 and a milestone message. The default
-`configs/default.yaml` and `configs/demo.yaml` paths are resolved from the repository root, so
-commands work outside the repository directory; `--config` overrides them.
+Commands implemented through M5: `run` (perception, events, evidence, optional DB persistence),
+`serve` (FastAPI), `dashboard` (Streamlit review UI), `purge` (old evidence cleanup), `demo`
+(offline synthetic scenario), `zones draw` (OpenCV polygon authoring), `export-schemas`,
+`validate-config`, `version`. Commands reserved for later milestones fail with exit code 2 and a
+milestone message. The default `configs/default.yaml` and `configs/demo.yaml` paths are resolved
+from the repository root, so commands work outside the repository directory; `--config` overrides
+them.
 
 ## 5. Event lifecycle contract (M3+)
 

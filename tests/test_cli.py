@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -211,6 +213,29 @@ def test_serve_allows_non_loopback_with_api_key(
     assert result.exit_code == 0, result.output
     assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 8124
+
+
+def test_dashboard_launches_streamlit_with_current_interpreter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run(command: list[str], check: bool = False) -> subprocess.CompletedProcess:
+        captured["command"] = command
+        captured["check"] = check
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = runner.invoke(app, ["dashboard", "--port", "8600"])
+    assert result.exit_code == 0, result.output
+    command = captured["command"]
+    assert command[0] == sys.executable
+    assert command[1:3] == ["-m", "streamlit"]
+    assert command[3] == "run"
+    assert command[4].endswith("dashboard\\app.py") or command[4].endswith("dashboard/app.py")
+    assert "--server.port" in command
+    assert command[command.index("--server.port") + 1] == "8600"
+    assert captured["check"] is False
 
 
 def test_demo_default_config_works_from_another_directory(

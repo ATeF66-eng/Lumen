@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import subprocess
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -238,9 +240,29 @@ def serve(
 def dashboard(
     port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8501,
 ) -> None:
-    """Open the Streamlit dashboard (planned for M5)."""
-    _ = port
-    _not_implemented("dashboard", "M5")
+    """Launch the Streamlit review dashboard with the current interpreter."""
+    app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
+    if not app_path.is_file():
+        _fail(f"Dashboard app not found: {app_path}")
+    command = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app_path),
+        "--server.address",
+        "127.0.0.1",
+        "--server.port",
+        str(port),
+        "--server.headless",
+        "true",
+    ]
+    typer.echo(f"Dashboard: http://127.0.0.1:{port}")
+    try:
+        completed = subprocess.run(command, check=False)
+    except OSError as exc:
+        _fail(f"Could not start Streamlit: {exc}")
+    raise typer.Exit(code=completed.returncode)
 
 
 zones_app = typer.Typer(

@@ -333,7 +333,7 @@ Acceptance:
 - Pipeline persists a run and its events; API reads them.
 - Commit/push.
 
-### M5 - Dashboard (Tier A) - [ ]
+### M5 - Dashboard (Tier A) - [x]
 
 Deliverables:
 

@@ -308,3 +308,17 @@ repository root when available (or from `--config`), so `lumen demo` and `lumen 
 another working directory and fail with a clear message when the repository cannot be found. CI
 runs lint and tests on Python 3.11 with CPU-only PyTorch; the ByteTrack test skips itself when
 Ultralytics is unavailable.
+
+## D-029 - The dashboard is a local review surface over the shared repository
+
+- Date: 2026-11-29
+- Status: accepted
+
+The Streamlit dashboard reads the shared repository directly, as decided in D-007, and launches
+with `lumen dashboard` through the current interpreter. It binds to loopback and has no separate
+authentication layer; it is a local review surface, not a remote service. The only write path is
+the same explicit review transition used by the API (`confirmed`, `dismissed`, or `uncertain`),
+with actor `local` and an append-only audit row. Run health shows processing throughput from the
+manifest's wall-clock duration and p50/p95 frame latency from `frames.jsonl`; missing or malformed
+artifacts produce `n/a` rather than estimates. Evidence and annotated-video paths use the same
+run-root confinement as the API. Null timestamps and confidences stay visibly null.

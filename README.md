@@ -20,7 +20,7 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 - [x] M2 - Detection and tracking
 - [x] M3 - Zones, events, evidence, demo
 - [x] M4 - API and storage
-- [ ] M5 - Dashboard
+- [x] M5 - Dashboard
 - [ ] M6 - Pose and movement cues
 - [ ] M7 - Phone, absence, inactivity rules
 - [ ] M8 - Evaluation
@@ -38,11 +38,12 @@ uv pip install -e ".[dev]"
 .venv\Scripts\ruff.exe check .
 ```
 
-### Current M4 usage
+### Current M5 usage
 
-M4 adds a queryable run/event/clip store and a local FastAPI service for review. Perception and
-event scope is unchanged from M3: the pipeline still emits only `zone_entry` candidates until M7.
-Completed runs are persisted when `output.write_db` is true (the default).
+M4 added a queryable run/event/clip store and a local FastAPI service. M5 adds a Streamlit review
+dashboard over the same repository. Perception and event scope is unchanged from M3: the pipeline
+still emits only `zone_entry` candidates until M7. Completed runs are persisted when
+`output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -158,6 +159,28 @@ host such as `0.0.0.0` and prints an error before starting. The audit actor is `
 configured and `local` otherwise. `POST /runs` always registers the run under
 `LUMEN_OUTPUT_DIR/<run_id>`; clients cannot choose another output root.
 
+### Review dashboard
+
+```powershell
+lumen dashboard --port 8501
+```
+
+Open `http://127.0.0.1:8501`. The dashboard reads the same SQLite or PostgreSQL database directly
+(D-007); no API key is needed because it binds to loopback only. It provides:
+
+- a run selector and filters for event type, review status, and zone;
+- a candidate event table and a detail view with the rule explanation, effective parameters,
+  confidence basis, evidence clip, annotated run video, and keyframes;
+- explicit Confirm, Dismiss, and Uncertain actions with an optional note; each action appends an
+  audit row and updates the same review state the API exposes;
+- audit history for the selected event;
+- system health with database status, latest-run throughput, p50/p95 frame-processing latency from
+  `frames.jsonl`, and review counts for the selected run.
+
+Evidence paths are confined to the registered run directory, and null timestamps or confidences
+are shown as `n/a`, never filled in. The dashboard does not display identity, intent, or worker
+scores.
+
 ### Purging old evidence
 
 ```powershell
@@ -169,8 +192,8 @@ Purge removes old events and their clip/keyframe files, then writes one audit su
 with a wall-clock start use `start_timestamp`; video-relative events use their creation time. Runs
 and review audit history are retained. A dry run reports counts without changing rows or files.
 
-The M5 dashboard will read the same repository. Until then, use the API or review `events.jsonl`
-and the clips/keyframes directly.
+The dashboard and API read the same repository. You can also review `events.jsonl` and the
+clips/keyframes directly.
 
 ## Privacy and safety
 
