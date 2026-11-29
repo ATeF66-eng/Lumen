@@ -198,7 +198,7 @@ converted from seconds to processed frames and the conversion is recorded in the
 
 ## 7. Milestones
 
-### M0 - Setup (Tier A) - [ ]
+### M0 - Setup (Tier A) - [x]
 
 Deliverables:
 
@@ -217,7 +217,7 @@ Acceptance:
 - First commit exists on `main`.
 - Push succeeds or the workflow stops with an auth message (no token requests in chat).
 
-### M1 - Schemas, ingestion, CLI skeleton (Tier A) - [ ]
+### M1 - Schemas, ingestion, CLI skeleton (Tier A) - [x]
 
 Deliverables:
 
@@ -238,6 +238,11 @@ Acceptance:
 - A generated test clip is read at the requested FPS; timestamps and resize mapping are tested.
 - Invalid YAML fails with a clear message; valid example configs pass.
 - `pytest` + `ruff` clean; commit/push.
+
+M1 implementation notes: `timestamp` is a nullable wall-clock field; `video_time_s` is always
+present. Runs without a trusted anchor write `timestamp_source: video_relative`. The manifest
+includes `git_dirty` so an uncommitted working tree is visible. M1 writes `frames.jsonl` with
+empty detections and a `config.yaml` snapshot; M2 extends the same run directory.
 
 ### M2 - Detection, tracking, annotated output (Tier A) - [ ]
 

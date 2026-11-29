@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "OccupancyWindow": {
+      "additionalProperties": false,
+      "description": "A weekly wall-clock window when a workstation is expected to be occupied.",
+      "properties": {
+        "days": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Days",
+          "type": "array"
+        },
+        "end_time": {
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "End Time",
+          "type": "string"
+        },
+        "start_time": {
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "Start Time",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "days",
+        "start_time",
+        "end_time"
+      ],
+      "title": "OccupancyWindow",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Task context for a station. Rules read this context; it never scores people.",
+  "properties": {
+    "camera_id": {
+      "minLength": 1,
+      "title": "Camera Id",
+      "type": "string"
+    },
+    "expected_occupancy": {
+      "items": {
+        "$ref": "#/$defs/OccupancyWindow"
+      },
+      "title": "Expected Occupancy",
+      "type": "array"
+    },
+    "id": {
+      "minLength": 1,
+      "title": "Id",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notes"
+    },
+    "rule_overrides": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Rule Overrides",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "stationary_task": {
+      "default": false,
+      "title": "Stationary Task",
+      "type": "boolean"
+    },
+    "zone_ids": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Zone Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "camera_id",
+    "zone_ids"
+  ],
+  "title": "WorkstationProfile",
+  "type": "object"
+}

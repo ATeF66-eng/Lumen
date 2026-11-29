@@ -1,0 +1,193 @@
+"""Typer command-line interface for Lumen.
+
+The CLI is the single entry point for running the pipeline, exporting schemas, validating
+configuration, serving the API, opening the dashboard, and producing the offline demo. Commands
+that belong to later milestones fail with a clear message instead of pretending to work.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from lumen import __version__
+from lumen.config import ConfigError, load_config
+from lumen.ingestion.video import VideoError
+from lumen.logging import configure_logging
+from lumen.pipeline.run import run_ingestion
+from lumen.schemas import export_schemas
+
+logger = logging.getLogger(__name__)
+
+app = typer.Typer(
+    name="lumen",
+    help="Human-aware industrial perception with reviewable evidence.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+
+def _fail(message: str, *, code: int = 1) -> None:
+    typer.secho(f"Error: {message}", err=True, fg=typer.colors.RED)
+    raise typer.Exit(code=code)
+
+
+def _not_implemented(command: str, milestone: str) -> None:
+    typer.secho(
+        f"'{command}' is planned for {milestone} and is not implemented yet.",
+        err=True,
+        fg=typer.colors.YELLOW,
+    )
+    raise typer.Exit(code=2)
+
+
+@app.command()
+def version() -> None:
+    """Print the Lumen package version."""
+    typer.echo(__version__)
+
+
+@app.command()
+def run(
+    video: Annotated[
+        Path,
+        typer.Option("--video", exists=True, dir_okay=False, readable=True, help="Recorded video."),
+    ],
+    camera_id: Annotated[str, typer.Option("--camera-id", help="Camera id from the config.")],
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="YAML run configuration.",
+        ),
+    ] = Path("configs/default.yaml"),
+    start_time: Annotated[
+        str | None,
+        typer.Option(
+            "--start-time",
+            help="ISO 8601 recording start with timezone, e.g. 2026-01-01T08:00:00Z.",
+        ),
+    ] = None,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", help="Exact output directory; defaults to outputs/<run_id>."),
+    ] = None,
+    max_frames: Annotated[
+        int | None,
+        typer.Option("--max-frames", min=1, help="Optional limit on processed frames."),
+    ] = None,
+    log_level: Annotated[
+        str | None,
+        typer.Option("--log-level", help="Override the configured log level."),
+    ] = None,
+) -> None:
+    """Process a recorded video into frame records and a run manifest."""
+    configure_logging(level=log_level or "INFO", fmt="json")
+    try:
+        loaded = load_config(config)
+        configure_logging(
+            level=log_level or loaded.config.logging.level,
+            fmt=loaded.config.logging.format,
+        )
+        result = run_ingestion(
+            video_path=video,
+            camera_id=camera_id,
+            loaded_config=loaded,
+            start_time=start_time,
+            output_dir=output_dir,
+            max_frames=max_frames,
+        )
+    except (ConfigError, VideoError, ValueError, OSError) as exc:
+        logger.error("run failed", extra={"context": {"error": str(exc)}})
+        _fail(str(exc))
+    typer.echo(f"Run {result.run_id} completed: {result.processed_frames} frames")
+    typer.echo(f"Output: {result.output_dir}")
+    typer.echo(f"Manifest: {result.manifest_path}")
+
+
+@app.command("export-schemas")
+def export_schemas_command(
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Directory for exported JSON Schemas."),
+    ] = Path("schemas"),
+) -> None:
+    """Write deterministic JSON Schemas for all public contracts."""
+    written = export_schemas(out)
+    typer.echo(f"Exported {len(written)} schemas to {out}")
+
+
+@app.command("validate-config")
+def validate_config_command(
+    path: Annotated[
+        Path,
+        typer.Argument(exists=True, dir_okay=False, readable=True, help="YAML config to validate."),
+    ],
+) -> None:
+    """Validate a YAML config and its referenced zones/workstations."""
+    try:
+        loaded = load_config(path)
+    except ConfigError as exc:
+        _fail(str(exc))
+    zone_count = len(loaded.zones.zones) if loaded.zones is not None else 0
+    typer.echo(f"Valid config: {loaded.path}")
+    typer.echo(f"Camera: {loaded.config.camera.id}")
+    typer.echo(f"Zones: {zone_count}")
+    typer.echo(f"Workstations: {len(loaded.workstations)}")
+    typer.echo(f"Config hash: {loaded.config_hash}")
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8000,
+    reload: Annotated[bool, typer.Option("--reload")] = False,
+) -> None:
+    """Serve the FastAPI application (planned for M4)."""
+    _ = (host, port, reload)
+    _not_implemented("serve", "M4")
+
+
+@app.command()
+def dashboard(
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8501,
+) -> None:
+    """Open the Streamlit dashboard (planned for M5)."""
+    _ = port
+    _not_implemented("dashboard", "M5")
+
+
+@app.command()
+def demo(
+    output_dir: Annotated[Path | None, typer.Option("--output-dir")] = None,
+    force: Annotated[bool, typer.Option("--force")] = False,
+) -> None:
+    """Run the fully synthetic offline demo (planned for M3)."""
+    _ = (output_dir, force)
+    _not_implemented("demo", "M3")
+
+
+@app.command()
+def purge(
+    older_than_days: Annotated[int, typer.Option("--older-than-days", min=0)] = 30,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+) -> None:
+    """Delete old clips and events (planned for M4)."""
+    _ = (older_than_days, dry_run)
+    _not_implemented("purge", "M4")
+
+
+@app.command("eval")
+def eval_command() -> None:
+    """Run evaluation reports (planned for M8)."""
+    _not_implemented("eval", "M8")
+
+
+if __name__ == "__main__":
+    app()

@@ -1,0 +1,270 @@
+{
+  "$defs": {
+    "ModelInfo": {
+      "additionalProperties": false,
+      "description": "Model identity and runtime metadata. Unknown values are explicit nulls.",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ModelInfo",
+      "type": "object"
+    },
+    "RunStatus": {
+      "description": "Status of a pipeline run manifest.",
+      "enum": [
+        "running",
+        "completed",
+        "failed"
+      ],
+      "title": "RunStatus",
+      "type": "string"
+    },
+    "TimestampSource": {
+      "description": "Where the wall-clock anchor for a record came from.",
+      "enum": [
+        "cli",
+        "container_metadata",
+        "video_relative",
+        "synthetic"
+      ],
+      "title": "TimestampSource",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Traceability record written next to every run's outputs.",
+  "properties": {
+    "camera_id": {
+      "minLength": 1,
+      "title": "Camera Id",
+      "type": "string"
+    },
+    "config_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Config Hash",
+      "type": "string"
+    },
+    "config_path": {
+      "minLength": 1,
+      "title": "Config Path",
+      "type": "string"
+    },
+    "counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Counts",
+      "type": "object"
+    },
+    "device": {
+      "minLength": 1,
+      "title": "Device",
+      "type": "string"
+    },
+    "duration_s": {
+      "minimum": 0.0,
+      "title": "Duration S",
+      "type": "number"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "git_commit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Git Commit"
+    },
+    "git_dirty": {
+      "default": false,
+      "title": "Git Dirty",
+      "type": "boolean"
+    },
+    "lumen_version": {
+      "minLength": 1,
+      "title": "Lumen Version",
+      "type": "string"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/ModelInfo"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "outputs": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Outputs",
+      "type": "object"
+    },
+    "platform": {
+      "minLength": 1,
+      "title": "Platform",
+      "type": "string"
+    },
+    "processed_frames": {
+      "minimum": 0,
+      "title": "Processed Frames",
+      "type": "integer"
+    },
+    "python_version": {
+      "minLength": 1,
+      "title": "Python Version",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "title": "Seed",
+      "type": "integer"
+    },
+    "source_fps": {
+      "exclusiveMinimum": 0.0,
+      "title": "Source Fps",
+      "type": "number"
+    },
+    "source_height": {
+      "exclusiveMinimum": 0,
+      "title": "Source Height",
+      "type": "integer"
+    },
+    "source_width": {
+      "exclusiveMinimum": 0,
+      "title": "Source Width",
+      "type": "integer"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/RunStatus",
+      "default": "running"
+    },
+    "target_fps": {
+      "exclusiveMinimum": 0.0,
+      "title": "Target Fps",
+      "type": "number"
+    },
+    "timestamp_anchor": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timestamp Anchor"
+    },
+    "timestamp_source": {
+      "$ref": "#/$defs/TimestampSource"
+    },
+    "video_path": {
+      "minLength": 1,
+      "title": "Video Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "lumen_version",
+    "config_path",
+    "config_hash",
+    "video_path",
+    "camera_id",
+    "timestamp_source",
+    "target_fps",
+    "source_fps",
+    "source_width",
+    "source_height",
+    "processed_frames",
+    "duration_s",
+    "started_at",
+    "finished_at",
+    "device",
+    "python_version",
+    "platform",
+    "seed"
+  ],
+  "title": "RunManifest",
+  "type": "object"
+}

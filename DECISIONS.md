@@ -131,3 +131,23 @@ committed.
 
 Phase 1 processes recorded video from one fixed camera per run. There is no live streaming, no
 multi-camera fusion, and no cross-camera tracking. Zones are static for the duration of the run.
+
+## D-014 - M1 frame records and run layout
+
+- Date: 2026-11-29
+- Status: accepted
+
+M1 writes one `FrameResult` per processed frame to `frames.jsonl`, a `config.yaml` snapshot, and
+`manifest.json` in the run directory. Detections and keypoints are empty until M2/M6. The
+`timestamp` field is nullable; when no trusted wall-clock anchor exists it is `null` and
+`video_time_s` carries the relative time. This keeps the "every record carries a timestamp field"
+contract while refusing to fabricate a wall-clock value.
+
+## D-015 - Run manifests expose uncommitted working trees
+
+- Date: 2026-11-29
+- Status: accepted
+
+The run manifest records both `git_commit` and `git_dirty`. A dirty flag means the outputs came
+from code that differs from the recorded commit. This prevents a manifest from implying that an
+uncommitted run matches the named commit exactly.

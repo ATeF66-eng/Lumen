@@ -1,0 +1,162 @@
+"""Run manifest construction and traceability helpers."""
+
+from __future__ import annotations
+
+import logging
+import platform
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from lumen import __version__
+from lumen.config import AppConfig, LoadedConfig
+from lumen.ingestion.camera import TimestampAnchor
+from lumen.ingestion.video import VideoMetadata
+from lumen.pipeline.writers import write_json
+from lumen.schemas import ModelInfo, RunManifest, RunStatus
+
+logger = logging.getLogger(__name__)
+
+
+def _find_repo_root() -> Path | None:
+    for candidate in (Path(__file__).resolve().parent, Path.cwd().resolve()):
+        current = candidate
+        while True:
+            if (current / ".git").exists():
+                return current
+            if current.parent == current:
+                break
+            current = current.parent
+    return None
+
+
+def get_git_state() -> tuple[str | None, bool]:
+    """Return the current git commit and whether the working tree is dirty."""
+    repo = _find_repo_root()
+    if repo is None:
+        return None, False
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if completed.returncode != 0:
+            return None, False
+        commit = completed.stdout.strip() or None
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, False
+    dirty = bool(status.stdout.strip()) if status.returncode == 0 else False
+    return commit, dirty
+
+
+def relative_display_path(path: Path) -> str:
+    """Prefer a cwd-relative POSIX path for manifests, falling back to an absolute path."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
+    """Describe the models a run is configured to use.
+
+    Version is left null until a backend reports it. This avoids inventing a model version for
+    an ingestion-only run.
+    """
+    models: list[ModelInfo] = []
+    detector = config.perception.detector
+    if detector.backend == "yolo":
+        models.append(
+            ModelInfo(
+                name=Path(detector.model).name,
+                version=None,
+                backend="ultralytics",
+                device=device,
+            )
+        )
+    else:
+        models.append(ModelInfo(name="fake-detector", version="1.0", backend="fake", device="cpu"))
+
+    pose = config.perception.pose
+    if pose.enabled:
+        if pose.backend == "yolo":
+            models.append(
+                ModelInfo(
+                    name=Path(pose.model).name,
+                    version=None,
+                    backend="ultralytics",
+                    device=device,
+                )
+            )
+        else:
+            models.append(ModelInfo(name="fake-pose", version="1.0", backend="fake", device="cpu"))
+    return models
+
+
+def build_manifest(
+    *,
+    run_id: str,
+    loaded_config: LoadedConfig,
+    video: VideoMetadata,
+    target_fps: float,
+    processed_frames: int,
+    started_at: datetime,
+    finished_at: datetime,
+    timestamp_anchor: TimestampAnchor,
+    outputs: dict[str, str],
+    counts: dict[str, int],
+    status: RunStatus,
+    error: str | None,
+    device: str,
+    duration_s: float | None = None,
+) -> RunManifest:
+    """Build a schema-valid run manifest."""
+    config = loaded_config.config
+    git_commit, git_dirty = get_git_state()
+    return RunManifest(
+        run_id=run_id,
+        lumen_version=__version__,
+        git_commit=git_commit,
+        git_dirty=git_dirty,
+        config_path=relative_display_path(loaded_config.path),
+        config_hash=loaded_config.config_hash,
+        video_path=relative_display_path(video.path),
+        camera_id=config.camera.id,
+        timestamp_anchor=timestamp_anchor.wall_clock,
+        timestamp_source=timestamp_anchor.source,
+        target_fps=target_fps,
+        source_fps=video.fps,
+        source_width=video.width,
+        source_height=video.height,
+        processed_frames=processed_frames,
+        duration_s=video.duration_s if duration_s is None else duration_s,
+        started_at=started_at,
+        finished_at=finished_at,
+        device=device,
+        models=configured_models(config, device),
+        outputs=outputs,
+        counts=counts,
+        status=status,
+        error=error,
+        python_version=platform.python_version(),
+        platform=platform.platform(),
+        seed=config.seed,
+    )
+
+
+def write_manifest(path: Path, manifest: RunManifest) -> None:
+    """Write a manifest as JSON next to run outputs."""
+    write_json(path, manifest)

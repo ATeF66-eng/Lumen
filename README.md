@@ -15,8 +15,8 @@ systems. Track IDs are temporary and exist only inside one camera run.
 Phase 1 is under construction. See [PLAN.md](PLAN.md) for milestones and acceptance criteria,
 and [DECISIONS.md](DECISIONS.md) for the decisions log.
 
-- [ ] M0 - Setup
-- [ ] M1 - Schemas, ingestion, CLI skeleton
+- [x] M0 - Setup
+- [x] M1 - Schemas, ingestion, CLI skeleton
 - [ ] M2 - Detection and tracking
 - [ ] M3 - Zones, events, evidence, demo
 - [ ] M4 - API and storage
@@ -28,13 +28,39 @@ and [DECISIONS.md](DECISIONS.md) for the decisions log.
 
 ## Quickstart
 
-This section is completed in M9. The intended local setup is Python 3.11 or 3.12:
+Local setup uses Python 3.11 or 3.12. The default Python 3.14 is not supported by the current ML
+stack.
 
 ```powershell
 uv venv --python 3.11
 uv pip install -e ".[dev]"
-pytest
-ruff check .
+.venv\Scripts\pytest.exe
+.venv\Scripts\ruff.exe check .
+```
+
+### Current M1 usage
+
+M1 reads video, samples it at the configured target FPS, writes schema-valid frame records, and
+records a run manifest. Detections are intentionally empty until M2.
+
+```powershell
+lumen validate-config configs/default.yaml
+lumen export-schemas
+
+# Optional wall-clock anchor; omit it to keep timestamp=null and use video-relative time.
+lumen run `
+  --video data/raw/pilot.mp4 `
+  --camera-id cam01 `
+  --config configs/default.yaml `
+  --start-time 2026-01-01T08:00:00Z
+```
+
+Outputs go to `outputs/<run_id>/`:
+
+```text
+config.yaml     config snapshot
+frames.jsonl    one FrameResult per processed frame
+manifest.json   git commit, config hash, models, FPS, start/end, device, timestamp source
 ```
 
 Then, once M3 and M5 land:

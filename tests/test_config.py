@@ -1,0 +1,204 @@
+"""Configuration loading, cross-file validation, hashing, and environment tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from lumen.config import ConfigError, get_settings, load_config
+
+
+def write_yaml(path: Path, payload: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def write_config(tmp_path: Path, payload: dict[str, Any]) -> Path:
+    return write_yaml(tmp_path / "config.yaml", payload)
+
+
+def zone_payload(
+    *,
+    camera_id: str = "cam01",
+    polygon: list[list[float]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "camera_id": camera_id,
+        "resolution": [320, 240],
+        "zones": [
+            {
+                "schema_version": "1.0",
+                "id": "assembly",
+                "name": "Assembly area",
+                "camera_id": camera_id,
+                "resolution": [320, 240],
+                "polygon": polygon or [[10, 10], [200, 10], [200, 200], [10, 200]],
+                "kind": "work_area",
+                "emit_entry": True,
+                "enabled": True,
+            }
+        ],
+    }
+
+
+def workstation_payload(*, zone_ids: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "id": "station-1",
+        "name": "Assembly station 1",
+        "camera_id": "cam01",
+        "zone_ids": zone_ids or ["assembly"],
+        "expected_occupancy": [
+            {
+                "days": ["mon", "tue", "wed", "thu", "fri"],
+                "start_time": "08:00",
+                "end_time": "17:00",
+                "timezone": "UTC",
+            }
+        ],
+        "stationary_task": True,
+        "rule_overrides": {},
+    }
+
+
+def test_loads_minimal_config(config_path: Path) -> None:
+    loaded = load_config(config_path)
+    assert loaded.config.camera.id == "cam01"
+    assert loaded.zones is None
+    assert loaded.workstations == ()
+    assert len(loaded.config_hash) == 64
+
+
+def test_config_hash_is_stable(config_path: Path) -> None:
+    first = load_config(config_path)
+    second = load_config(config_path)
+    assert first.config_hash == second.config_hash
+
+
+def test_unknown_key_is_rejected(config_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["unexpected"] = True
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="unexpected"):
+        load_config(config_path)
+
+
+def test_invalid_target_fps_is_rejected(config_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["ingestion"] = {"target_fps": 0, "max_inference_width": 160}
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError):
+        load_config(config_path)
+
+
+def test_zones_and_workstation_are_loaded(tmp_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {
+        "zones_file": "zones/cam01.yaml",
+        "workstation_files": ["workstations/station-1.yaml"],
+    }
+    write_yaml(tmp_path / "zones" / "cam01.yaml", zone_payload())
+    write_yaml(tmp_path / "workstations" / "station-1.yaml", workstation_payload())
+    config_path = write_config(tmp_path, payload)
+
+    loaded = load_config(config_path)
+    assert loaded.zones is not None
+    assert loaded.zones.zones[0].id == "assembly"
+    assert len(loaded.workstations) == 1
+    assert loaded.workstations[0].zone_ids == ["assembly"]
+
+
+def test_config_hash_changes_with_zone_geometry(
+    tmp_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    config_path = write_config(tmp_path, payload)
+    zones_path = tmp_path / "zones" / "cam01.yaml"
+    write_yaml(zones_path, zone_payload())
+    first = load_config(config_path).config_hash
+
+    write_yaml(
+        zones_path,
+        zone_payload(polygon=[[20, 20], [210, 20], [210, 210], [20, 210]]),
+    )
+    second = load_config(config_path).config_hash
+    assert first != second
+
+
+def test_missing_zones_file_is_rejected(config_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {"zones_file": "zones/missing.yaml", "workstation_files": []}
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="does not exist"):
+        load_config(config_path)
+
+
+def test_workstation_requires_zones(tmp_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {
+        "zones_file": None,
+        "workstation_files": ["workstations/station-1.yaml"],
+    }
+    write_yaml(tmp_path / "workstations" / "station-1.yaml", workstation_payload())
+    config_path = write_config(tmp_path, payload)
+    with pytest.raises(ConfigError, match="no zones file"):
+        load_config(config_path)
+
+
+def test_workstation_unknown_zone_is_rejected(
+    tmp_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {
+        "zones_file": "zones/cam01.yaml",
+        "workstation_files": ["workstations/station-1.yaml"],
+    }
+    write_yaml(tmp_path / "zones" / "cam01.yaml", zone_payload())
+    write_yaml(
+        tmp_path / "workstations" / "station-1.yaml",
+        workstation_payload(zone_ids=["unknown"]),
+    )
+    config_path = write_config(tmp_path, payload)
+    with pytest.raises(ConfigError, match="unknown zones"):
+        load_config(config_path)
+
+
+def test_zones_camera_mismatch_is_rejected(tmp_path: Path, config_payload: dict[str, Any]) -> None:
+    payload = dict(config_payload)
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    write_yaml(tmp_path / "zones" / "cam01.yaml", zone_payload(camera_id="cam02"))
+    config_path = write_config(tmp_path, payload)
+    with pytest.raises(ConfigError, match="camera_id"):
+        load_config(config_path)
+
+
+def test_paths_resolve_relative_to_config_file(
+    tmp_path: Path, config_payload: dict[str, Any]
+) -> None:
+    config_dir = tmp_path / "configs"
+    payload = dict(config_payload)
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    write_yaml(config_dir / "zones" / "cam01.yaml", zone_payload())
+    config_path = write_config(config_dir, payload)
+
+    loaded = load_config(config_path)
+    assert loaded.zones_path == (config_dir / "zones" / "cam01.yaml").resolve()
+
+
+def test_settings_read_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LUMEN_API_KEY", "local-test-key")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", "sqlite:///./test.db")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.api_key is not None
+        assert settings.api_key.get_secret_value() == "local-test-key"
+        assert settings.database_url == "sqlite:///./test.db"
+    finally:
+        get_settings.cache_clear()

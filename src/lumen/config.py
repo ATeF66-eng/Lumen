@@ -1,0 +1,399 @@
+"""Configuration loading, validation, and environment settings.
+
+YAML configuration is strict: unknown keys fail validation instead of being ignored. Referenced
+zones and workstation files are resolved relative to the configuration file, validated, and
+included in a deterministic configuration hash used by run manifests.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from lumen.schemas import (
+    SCHEMA_VERSION,
+    CameraMetadata,
+    WorkstationProfile,
+    ZonesFile,
+)
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration file or referenced context file is invalid."""
+
+
+class _ConfigModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class IngestionConfig(_ConfigModel):
+    """Video sampling and inference-resize settings."""
+
+    target_fps: float = Field(default=5.0, gt=0.0, le=120.0)
+    max_inference_width: int = Field(default=1280, ge=0)
+
+
+class DetectorConfig(_ConfigModel):
+    """Object detector settings. The backend is swappable behind a Protocol."""
+
+    backend: Literal["yolo", "fake"] = "yolo"
+    model: str = "yolo11n.pt"
+    classes: list[str] = Field(default_factory=lambda: ["person", "cell phone"], min_length=1)
+    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    iou: float = Field(default=0.5, ge=0.0, le=1.0)
+    imgsz: int = Field(default=640, ge=32)
+    device: str = "auto"
+    half: bool = False
+    max_det: int = Field(default=100, ge=1)
+
+    @field_validator("classes")
+    @classmethod
+    def _unique_classes(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("classes must be unique")
+        return value
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str) -> str:
+        if value == "auto":
+            return value
+        if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
+            raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
+        return value
+
+
+class TrackerConfig(_ConfigModel):
+    """Multi-object tracker settings."""
+
+    backend: Literal["bytetrack", "botsort", "fake"] = "bytetrack"
+    tracker_yaml: str = "bytetrack.yaml"
+    persist: bool = False
+
+
+class PoseConfig(_ConfigModel):
+    """Pose estimator settings. Pose can be disabled for detector-only runs."""
+
+    enabled: bool = True
+    backend: Literal["yolo", "fake"] = "yolo"
+    model: str = "yolo11n-pose.pt"
+    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    imgsz: int = Field(default=640, ge=32)
+    device: str = "auto"
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str) -> str:
+        if value == "auto":
+            return value
+        if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
+            raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
+        return value
+
+
+class PerceptionConfig(_ConfigModel):
+    """Perception backend configuration."""
+
+    detector: DetectorConfig = Field(default_factory=DetectorConfig)
+    tracker: TrackerConfig = Field(default_factory=TrackerConfig)
+    pose: PoseConfig = Field(default_factory=PoseConfig)
+
+
+class ZoneEntryConfig(_ConfigModel):
+    """Zone-entry rule parameters."""
+
+    enabled: bool = True
+    debounce_frames: int = Field(default=3, ge=1)
+    hysteresis_frames: int = Field(default=3, ge=0)
+    cooldown_s: float = Field(default=10.0, ge=0.0)
+
+
+class PhoneUseConfig(_ConfigModel):
+    """Possible-phone-use rule parameters. This is a candidate, not a conclusion."""
+
+    enabled: bool = True
+    persistence_s: float = Field(default=3.0, gt=0.0)
+    wrist_distance_person_heights: float = Field(default=0.35, gt=0.0)
+    min_wrist_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
+    cooldown_s: float = Field(default=30.0, ge=0.0)
+
+
+class AbsenceConfig(_ConfigModel):
+    """Unexpected-absence rule parameters."""
+
+    enabled: bool = True
+    threshold_s: float = Field(default=30.0, gt=0.0)
+    require_trusted_clock: bool = True
+
+
+class InactivityConfig(_ConfigModel):
+    """Inactivity candidate parameters. Disabled by default by design."""
+
+    enabled: bool = False
+    threshold_s: float = Field(default=60.0, gt=0.0)
+    movement_threshold: float = Field(default=0.01, ge=0.0)
+    cooldown_s: float = Field(default=60.0, ge=0.0)
+    require_pose: bool = True
+
+
+class EventsConfig(_ConfigModel):
+    """All Phase 1 rule parameters."""
+
+    zone_entry: ZoneEntryConfig = Field(default_factory=ZoneEntryConfig)
+    possible_phone_use: PhoneUseConfig = Field(default_factory=PhoneUseConfig)
+    unexpected_absence: AbsenceConfig = Field(default_factory=AbsenceConfig)
+    inactivity_candidate: InactivityConfig = Field(default_factory=InactivityConfig)
+
+
+class HeadBlurConfig(_ConfigModel):
+    """Head-blur privacy settings for rendered video and evidence clips."""
+
+    enabled: bool = True
+    bbox_top_fraction: float = Field(default=0.18, gt=0.0, le=1.0)
+    kernel: int = Field(default=31, ge=1)
+    apply_to_annotated_video: bool = True
+    apply_to_evidence: bool = True
+
+    @field_validator("kernel")
+    @classmethod
+    def _odd_kernel(cls, value: int) -> int:
+        if value % 2 == 0:
+            raise ValueError("blur kernel must be odd")
+        return value
+
+
+class EvidenceConfig(_ConfigModel):
+    """Evidence clip and keyframe settings."""
+
+    pre_roll_s: float = Field(default=5.0, ge=0.0)
+    post_roll_s: float = Field(default=8.0, ge=0.0)
+    keyframes: bool = True
+    head_blur: HeadBlurConfig = Field(default_factory=HeadBlurConfig)
+
+
+class OutputConfig(_ConfigModel):
+    """Run output settings."""
+
+    annotated_video: bool = True
+    write_jsonl: bool = True
+    write_db: bool = True
+    codec: str = "libx264"
+    crf: int = Field(default=23, ge=0, le=51)
+    preset: str = "veryfast"
+
+
+class LoggingConfig(_ConfigModel):
+    """Structured logging settings."""
+
+    level: str = "INFO"
+    format: Literal["json", "text"] = "json"
+
+    @field_validator("level")
+    @classmethod
+    def _valid_level(cls, value: str) -> str:
+        normalized = value.upper()
+        if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("log level must be DEBUG, INFO, WARNING, ERROR, or CRITICAL")
+        return normalized
+
+
+class ContextConfig(_ConfigModel):
+    """Optional zone and workstation files referenced by a run configuration."""
+
+    zones_file: Path | None = None
+    workstation_files: list[Path] = Field(default_factory=list)
+
+
+class AppConfig(_ConfigModel):
+    """Root YAML configuration for one camera run."""
+
+    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    seed: int = 42
+    camera: CameraMetadata
+    ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
+    perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
+    events: EventsConfig = Field(default_factory=EventsConfig)
+    evidence: EvidenceConfig = Field(default_factory=EvidenceConfig)
+    output: OutputConfig = Field(default_factory=OutputConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+
+
+class Settings(BaseSettings):
+    """Environment-driven settings. No secret is ever written to the repository."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="LUMEN_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    database_url: str = "sqlite:///./lumen.db"
+    api_key: SecretStr | None = None
+    output_dir: Path = Path("outputs")
+    host: str = "127.0.0.1"
+    port: int = 8000
+    dashboard_port: int = 8501
+    log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached environment settings."""
+    return Settings()
+
+
+@dataclass(frozen=True)
+class LoadedConfig:
+    """Validated configuration plus resolved context files and a content hash."""
+
+    config: AppConfig
+    path: Path
+    config_hash: str
+    zones: ZonesFile | None
+    zones_path: Path | None
+    workstations: tuple[WorkstationProfile, ...]
+    workstation_paths: tuple[Path, ...]
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            payload = yaml.safe_load(handle)
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML in {path}: {exc}") from exc
+    if payload is None:
+        raise ConfigError(f"config file is empty: {path}")
+    if not isinstance(payload, dict):
+        raise ConfigError(f"config root must be a mapping: {path}")
+    return payload
+
+
+def _load_model(model_type: type[BaseModel], payload: Any, source: Path) -> Any:
+    try:
+        return model_type.model_validate(payload)
+    except ValidationError as exc:
+        raise ConfigError(f"invalid {model_type.__name__} in {source}:\n{exc}") from exc
+
+
+def _resolve_path(base_dir: Path, value: Path | None) -> Path | None:
+    if value is None:
+        return None
+    path = Path(value)
+    if path.is_absolute():
+        return path.resolve()
+    relative_to_config = (base_dir / path).resolve()
+    if relative_to_config.exists():
+        return relative_to_config
+    return (Path.cwd() / path).resolve()
+
+
+def _config_hash(
+    config: AppConfig,
+    zones: ZonesFile | None,
+    workstations: list[WorkstationProfile],
+) -> str:
+    payload = {
+        "config": config.model_dump(mode="json"),
+        "zones": zones.model_dump(mode="json") if zones is not None else None,
+        "workstations": [profile.model_dump(mode="json") for profile in workstations],
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def load_config(path: Path, *, check_files: bool = True) -> LoadedConfig:
+    """Load and validate a YAML run configuration and its context files.
+
+    Args:
+        path: Path to the root YAML configuration.
+        check_files: When true, referenced zone/workstation files must exist.
+
+    Returns:
+        A :class:`LoadedConfig` with resolved paths and a deterministic content hash.
+
+    Raises:
+        ConfigError: If the YAML, a referenced file, or a cross-file invariant is invalid.
+    """
+    config_path = Path(path).resolve()
+    if not config_path.exists():
+        raise ConfigError(f"config file does not exist: {config_path}")
+
+    payload = _read_yaml(config_path)
+    config = _load_model(AppConfig, payload, config_path)
+    base_dir = config_path.parent
+
+    zones_path = _resolve_path(base_dir, config.context.zones_file)
+    zones: ZonesFile | None = None
+    if zones_path is not None:
+        if check_files and not zones_path.exists():
+            raise ConfigError(f"zones file does not exist: {zones_path}")
+        zones_payload = _read_yaml(zones_path)
+        zones = _load_model(ZonesFile, zones_payload, zones_path)
+        if zones.camera_id != config.camera.id:
+            raise ConfigError(
+                f"zones file camera_id {zones.camera_id!r} does not match "
+                f"camera {config.camera.id!r}"
+            )
+        if config.camera.resolution is not None and tuple(zones.resolution) != tuple(
+            config.camera.resolution
+        ):
+            raise ConfigError(
+                f"zones resolution {tuple(zones.resolution)} does not match camera "
+                f"resolution {tuple(config.camera.resolution)}"
+            )
+
+    workstation_paths: list[Path] = []
+    workstations: list[WorkstationProfile] = []
+    for workstation_ref in config.context.workstation_files:
+        workstation_path = _resolve_path(base_dir, workstation_ref)
+        if workstation_path is None:
+            continue
+        if check_files and not workstation_path.exists():
+            raise ConfigError(f"workstation file does not exist: {workstation_path}")
+        workstation_payload = _read_yaml(workstation_path)
+        profile = _load_model(WorkstationProfile, workstation_payload, workstation_path)
+        if profile.camera_id != config.camera.id:
+            raise ConfigError(
+                f"workstation {profile.id!r} camera_id {profile.camera_id!r} does not match "
+                f"camera {config.camera.id!r}"
+            )
+        if zones is None:
+            raise ConfigError(
+                f"workstation {profile.id!r} references zones but no zones file is configured"
+            )
+        known_zone_ids = {zone.id for zone in zones.zones}
+        missing = set(profile.zone_ids) - known_zone_ids
+        if missing:
+            raise ConfigError(
+                f"workstation {profile.id!r} references unknown zones: {sorted(missing)}"
+            )
+        workstation_paths.append(workstation_path)
+        workstations.append(profile)
+
+    ids = [profile.id for profile in workstations]
+    if len(ids) != len(set(ids)):
+        raise ConfigError("workstation ids must be unique across configured files")
+
+    return LoadedConfig(
+        config=config,
+        path=config_path,
+        config_hash=_config_hash(config, zones, workstations),
+        zones=zones,
+        zones_path=zones_path,
+        workstations=tuple(workstations),
+        workstation_paths=tuple(workstation_paths),
+    )

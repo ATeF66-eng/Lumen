@@ -1,0 +1,306 @@
+{
+  "$defs": {
+    "Detection": {
+      "additionalProperties": false,
+      "description": "A single object detection inside a :class:`FrameResult`.",
+      "properties": {
+        "bbox": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Bbox",
+          "type": "array"
+        },
+        "class_id": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Class Id"
+        },
+        "class_name": {
+          "minLength": 1,
+          "title": "Class Name",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelInfo"
+        },
+        "track_id": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Track Id"
+        }
+      },
+      "required": [
+        "class_name",
+        "bbox",
+        "confidence",
+        "model"
+      ],
+      "title": "Detection",
+      "type": "object"
+    },
+    "Keypoint": {
+      "additionalProperties": false,
+      "description": "One COCO-17 keypoint. Missing coordinates are explicit nulls.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "visibility": {
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Visibility",
+          "type": "number"
+        },
+        "x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "X"
+        },
+        "y": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Y"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Keypoint",
+      "type": "object"
+    },
+    "Keypoints": {
+      "additionalProperties": false,
+      "description": "COCO-17 keypoints for one tracked person.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelInfo"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/Keypoint"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "track_id": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Track Id"
+        }
+      },
+      "required": [
+        "points",
+        "model"
+      ],
+      "title": "Keypoints",
+      "type": "object"
+    },
+    "ModelInfo": {
+      "additionalProperties": false,
+      "description": "Model identity and runtime metadata. Unknown values are explicit nulls.",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ModelInfo",
+      "type": "object"
+    },
+    "TimestampSource": {
+      "description": "Where the wall-clock anchor for a record came from.",
+      "enum": [
+        "cli",
+        "container_metadata",
+        "video_relative",
+        "synthetic"
+      ],
+      "title": "TimestampSource",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One processed frame and everything observed in it.",
+  "properties": {
+    "camera_id": {
+      "minLength": 1,
+      "title": "Camera Id",
+      "type": "string"
+    },
+    "detections": {
+      "items": {
+        "$ref": "#/$defs/Detection"
+      },
+      "title": "Detections",
+      "type": "array"
+    },
+    "frame_index": {
+      "minimum": 0,
+      "title": "Frame Index",
+      "type": "integer"
+    },
+    "keypoints": {
+      "items": {
+        "$ref": "#/$defs/Keypoints"
+      },
+      "title": "Keypoints",
+      "type": "array"
+    },
+    "processing_ms": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Processing Ms"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "timestamp": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Timestamp"
+    },
+    "timestamp_source": {
+      "$ref": "#/$defs/TimestampSource"
+    },
+    "video_time_s": {
+      "minimum": 0.0,
+      "title": "Video Time S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "run_id",
+    "camera_id",
+    "frame_index",
+    "video_time_s",
+    "timestamp_source"
+  ],
+  "title": "FrameResult",
+  "type": "object"
+}
