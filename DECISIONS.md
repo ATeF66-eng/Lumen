@@ -490,3 +490,29 @@ The schema version becomes `1.1` for the additive camera fields and manifest mot
 Readers accept `1.0` and `1.1`. `configs/default.yaml` is unchanged; its effective behavior adds
 the one-warning motion check and manifest statistics because the new camera defaults are populated
 by the config model.
+
+## D-040 - Person quality filters are opt-in and never become conclusions
+
+- Date: 2026-11-30
+- Status: accepted
+
+A2 adds class-specific detector confidence (`person_confidence`, `phone_confidence`), person
+plausibility filters (`min_box_height_px`, `min_box_area_ratio`, aspect-ratio range, and native-pixel
+`ignore_regions`), and optional pose-assisted verification. Every new threshold defaults to disabled
+(`null` or `0.0`), and shipped presets plus `configs/default.yaml` are unchanged, so existing demo and
+run outputs are unaffected unless a config or preset enables a filter.
+
+Class thresholds use `detector.confidence` as the fallback, and comparisons are inclusive. The YOLO
+backend runs at the lowest configured class threshold so a lower override can recover boxes; the
+pipeline applies the exact per-class threshold after mapping to native pixels and before tracking.
+Person geometry filters also run before tracking, affect only `person`, use native pixels, treat
+aspect ratio as width/height, and drop a person when its bottom-center foot point is inside an ignore
+region (boundary included). Non-person classes are never changed.
+
+Pose verification is off by default. When enabled, a person strictly below `verify_below_conf` must
+have at least `min_visible_keypoints` with visibility at least `min_keypoint_visibility` in the
+matched pose; otherwise the person and its pose are dropped after pose association and before
+frame/detection output, annotation, features, and events. This can drop partly occluded real people,
+so the docs state the trade-off. A dropped detection is not evidence that a person is absent and no
+filter turns a detection into a conclusion. No appearance embeddings, identity storage, schema
+change, or new dependency is introduced.

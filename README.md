@@ -74,6 +74,8 @@ evaluation: COCO detection metrics, MOT tracking metrics, event interval metrics
 measurements, and review-based precision. M9 adds CI, the architecture/CLI/privacy/rule docs, and a
 final demo/evaluation pass. A0 adds named accuracy presets and an offline preset benchmark. A1 adds
 `lumen camera check`, run-level global-motion reporting, and optional off-by-default preprocessing.
+A2 adds opt-in class confidence overrides, person-plausibility filters, ignore regions, and
+pose-assisted verification for low-confidence person boxes.
 Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
@@ -201,6 +203,50 @@ observations about a temporary track, not worker scores, intent, or productivity
 
 Set `perception.pose.enabled: false` for a detector-only run. Movement windows can still be
 produced from boxes; keypoint-derived fields stay `null` and posture stays `unknown`.
+
+### Person detection quality
+
+Class confidence overrides and person-plausibility filters are opt-in. With the defaults below,
+the detection stream is unchanged. All thresholds are inclusive: a box exactly at a threshold is
+kept.
+
+```yaml
+perception:
+  detector:
+    confidence: 0.25            # fallback for every class
+    person_confidence: null     # e.g. 0.4; overrides confidence for person boxes
+    phone_confidence: null      # e.g. 0.2; overrides confidence for cell phone boxes
+    min_box_height_px: 0.0      # 0 disables; native pixels
+    min_box_area_ratio: 0.0     # 0 disables; bbox area / frame area
+    min_aspect_ratio: 0.0       # 0 disables; bbox width / bbox height
+    max_aspect_ratio: 0.0       # 0 disables
+    ignore_regions: []          # native-pixel polygons; foot point inside is dropped
+```
+
+The geometry filters apply only to `person` detections, after detector coordinates are mapped back
+to native pixels and before tracking. A person foot point is `((x1 + x2) / 2, y2)`; a point on an
+ignore-region boundary counts as inside, matching zone containment. `cell phone` and other classes
+pass through unchanged. YOLO runs at the lowest configured class threshold so a lower person or
+phone override can recover boxes, and the pipeline then applies the exact per-class threshold.
+
+Pose verification is also off by default. It is a precision aid for low-confidence person boxes, not
+proof that a box is false and not evidence that someone is absent:
+
+```yaml
+perception:
+  pose:
+    enabled: true
+    verify_low_confidence: false
+    verify_below_conf: 0.65        # strictly below this confidence is checked
+    min_visible_keypoints: 4       # visibility >= min_keypoint_visibility
+    min_keypoint_visibility: 0.4
+```
+
+When enabled, a person below `verify_below_conf` is kept only if the matched pose has enough visible
+keypoints. Otherwise the person and its pose are dropped before frame/detection output, annotation,
+features, and events, so a guess does not flow downstream. Partly occluded real people may be dropped;
+lower `min_visible_keypoints` or disable verification if that trade-off is unacceptable. The demo and
+existing outputs are unchanged unless a config or preset enables these filters.
 
 ### Detector edge-confidence filter
 

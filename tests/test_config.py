@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +149,161 @@ def test_invalid_edge_filter_values_are_rejected(
     write_config(config_path.parent, payload)
     with pytest.raises(ConfigError, match=field):
         load_config(config_path)
+
+
+def test_person_quality_defaults_are_off(config_path: Path) -> None:
+    loaded = load_config(config_path)
+    detector = loaded.config.perception.detector
+    assert detector.person_confidence is None
+    assert detector.phone_confidence is None
+    assert detector.min_box_height_px == pytest.approx(0.0)
+    assert detector.min_box_area_ratio == pytest.approx(0.0)
+    assert detector.min_aspect_ratio == pytest.approx(0.0)
+    assert detector.max_aspect_ratio == pytest.approx(0.0)
+    assert detector.ignore_regions == []
+    pose = loaded.config.perception.pose
+    assert pose.verify_low_confidence is False
+    assert pose.verify_below_conf == pytest.approx(0.65)
+    assert pose.min_visible_keypoints == 4
+    assert pose.min_keypoint_visibility == pytest.approx(0.4)
+
+
+def test_person_quality_values_validate(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    detector = payload["perception"]["detector"]
+    detector.update(
+        {
+            "confidence": 0.3,
+            "person_confidence": 0.4,
+            "phone_confidence": 0.15,
+            "min_box_height_px": 32,
+            "min_box_area_ratio": 0.001,
+            "min_aspect_ratio": 0.2,
+            "max_aspect_ratio": 1.0,
+            "ignore_regions": [[[0, 0], [100, 0], [100, 100], [0, 100]]],
+        }
+    )
+    pose = payload["perception"]["pose"]
+    pose.update(
+        {
+            "enabled": True,
+            "verify_low_confidence": True,
+            "verify_below_conf": 0.7,
+            "min_visible_keypoints": 6,
+            "min_keypoint_visibility": 0.5,
+        }
+    )
+    write_config(config_path.parent, payload)
+    loaded = load_config(config_path)
+    detector = loaded.config.perception.detector
+    assert detector.person_confidence == pytest.approx(0.4)
+    assert detector.phone_confidence == pytest.approx(0.15)
+    assert detector.min_box_height_px == pytest.approx(32.0)
+    assert detector.min_box_area_ratio == pytest.approx(0.001)
+    assert detector.min_aspect_ratio == pytest.approx(0.2)
+    assert detector.max_aspect_ratio == pytest.approx(1.0)
+    assert len(detector.ignore_regions) == 1
+    pose = loaded.config.perception.pose
+    assert pose.verify_low_confidence is True
+    assert pose.verify_below_conf == pytest.approx(0.7)
+    assert pose.min_visible_keypoints == 6
+    assert pose.min_keypoint_visibility == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("person_confidence", 1.5),
+        ("phone_confidence", -0.1),
+        ("min_box_height_px", -1.0),
+        ("min_box_area_ratio", 1.5),
+        ("min_aspect_ratio", -0.1),
+        ("max_aspect_ratio", -0.1),
+    ],
+)
+def test_invalid_person_quality_values_are_rejected(
+    config_path: Path, config_payload: dict[str, Any], field: str, value: Any
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["detector"][field] = value
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match=field):
+        load_config(config_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("verify_low_confidence", True),
+        ("verify_below_conf", 1.5),
+        ("min_visible_keypoints", 18),
+        ("min_keypoint_visibility", -0.1),
+    ],
+)
+def test_invalid_pose_verification_values_are_rejected(
+    config_path: Path, config_payload: dict[str, Any], field: str, value: Any
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    pose = payload["perception"]["pose"]
+    pose.update({"enabled": True, field: value})
+    if field == "verify_low_confidence":
+        pose["enabled"] = False
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match=field):
+        load_config(config_path)
+
+
+def test_invalid_ignore_region_polygons_are_rejected(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["detector"]["ignore_regions"] = [[[0, 0], [10, 10]]]
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="ignore_regions"):
+        load_config(config_path)
+
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["detector"]["ignore_regions"] = [
+        [[0, 0], [10, 0], [10, 10], [0, 10]],
+        [[0, 0], [10, 10], [10, 0], [0, 10]],
+    ]
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="ignore_regions"):
+        load_config(config_path)
+
+
+def test_aspect_ratio_range_must_be_coherent(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["detector"].update(
+        {"min_aspect_ratio": 1.2, "max_aspect_ratio": 1.0}
+    )
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="min_aspect_ratio"):
+        load_config(config_path)
+
+
+def test_person_quality_preset_overrides(config_path: Path) -> None:
+    base = load_config(config_path)
+    preset = PresetConfig.model_validate(
+        {
+            "perception": {
+                "detector": {
+                    "person_confidence": 0.4,
+                    "min_box_height_px": 32,
+                },
+                "pose": {"enabled": True, "verify_low_confidence": True},
+            }
+        }
+    )
+    merged = apply_preset(base.config, preset)
+    assert merged.perception.detector.person_confidence == pytest.approx(0.4)
+    assert merged.perception.detector.min_box_height_px == pytest.approx(32.0)
+    assert merged.perception.pose.verify_low_confidence is True
+    assert merged.perception.detector.confidence == base.config.perception.detector.confidence
 
 
 def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:

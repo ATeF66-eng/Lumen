@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from lumen.config import ConfigError, load_config
-from lumen.perception.fake import FakeDetector, FakeTracker
+from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import (
     Detection,
@@ -602,6 +602,161 @@ def test_stabilized_run_keeps_reference_space_zone_events(
     assert events[0].zone_id == "assembly"
     assert events[0].event_type is EventType.ZONE_ENTRY
     assert "camera moved; zone geometry may be invalid" not in events[0].evidence.notes
+
+
+def test_person_quality_filters_run_before_tracking(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["ingestion"] = {"target_fps": 5.0, "max_inference_width": 0}
+    payload["perception"] = {
+        "detector": {
+            "backend": "fake",
+            "model": "fake-detector",
+            "classes": ["person", "cell phone"],
+            "confidence": 0.25,
+            "person_confidence": 0.5,
+            "phone_confidence": 0.2,
+            "min_box_height_px": 50,
+            "ignore_regions": [[[0, 0], [50, 0], [50, 240], [0, 240]]],
+        },
+        "tracker": {"backend": "fake"},
+        "pose": {"enabled": False},
+        "features": {"enabled": False},
+    }
+    config_path = tmp_path / "quality-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    model = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
+
+    def detection(
+        class_id: int,
+        class_name: str,
+        bbox: tuple[float, float, float, float],
+        confidence: float,
+    ) -> Detection:
+        return Detection(
+            class_id=class_id,
+            class_name=class_name,
+            bbox=bbox,
+            confidence=confidence,
+            track_id=None,
+            model=model,
+        )
+
+    detector = FakeDetector(
+        script={
+            0: [
+                detection(0, "person", (10.0, 100.0, 30.0, 200.0), 0.9),
+                detection(0, "person", (100.0, 100.0, 130.0, 200.0), 0.49),
+                detection(67, "cell phone", (200.0, 100.0, 210.0, 105.0), 0.19),
+                detection(0, "person", (160.0, 100.0, 180.0, 140.0), 0.9),
+                detection(0, "person", (200.0, 100.0, 230.0, 200.0), 0.5),
+                detection(67, "cell phone", (240.0, 100.0, 250.0, 105.0), 0.2),
+            ]
+        }
+    )
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "quality-run",
+        max_frames=1,
+        probe_container=False,
+        detector=detector,
+        tracker=FakeTracker(),
+    )
+
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    detections = frames[0].detections
+    assert [item.class_name for item in detections] == ["person", "cell phone"]
+    assert [item.confidence for item in detections] == pytest.approx([0.5, 0.2])
+    assert detections[0].bbox == pytest.approx((200.0, 100.0, 230.0, 200.0))
+    assert detections[0].track_id == 1
+    assert detections[1].track_id is None
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.counts["detections"] == 2
+    assert manifest.counts["tracked_persons"] == 1
+    assert manifest.counts["phones"] == 1
+
+
+def test_pose_verification_drops_low_confidence_persons_before_events(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["ingestion"] = {"target_fps": 5.0, "max_inference_width": 0}
+    payload["perception"] = {
+        "detector": {
+            "backend": "fake",
+            "model": "fake-detector",
+            "classes": ["person", "cell phone"],
+        },
+        "tracker": {"backend": "fake"},
+        "pose": {
+            "enabled": True,
+            "backend": "fake",
+            "model": "fake-pose",
+            "verify_low_confidence": True,
+            "verify_below_conf": 0.65,
+            "min_visible_keypoints": 4,
+            "min_keypoint_visibility": 0.4,
+        },
+        "features": {"enabled": False},
+    }
+    config_path = tmp_path / "verify-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    model = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
+
+    def detection(
+        bbox: tuple[float, float, float, float], confidence: float
+    ) -> Detection:
+        return Detection(
+            class_id=0,
+            class_name="person",
+            bbox=bbox,
+            confidence=confidence,
+            track_id=None,
+            model=model,
+        )
+
+    detector = FakeDetector(
+        script={
+            0: [
+                detection((20.0, 50.0, 60.0, 150.0), 0.5),
+                detection((200.0, 50.0, 240.0, 150.0), 0.9),
+            ]
+        }
+    )
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "verify-run",
+        max_frames=1,
+        probe_container=False,
+        detector=detector,
+        tracker=FakeTracker(),
+        pose_estimator=FakePose(visibility=0.1),
+    )
+
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    assert len(frames[0].detections) == 1
+    assert frames[0].detections[0].confidence == pytest.approx(0.9)
+    assert frames[0].detections[0].track_id == 2
+    assert [pose.track_id for pose in frames[0].keypoints] == [2]
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.counts["detections"] == 1
+    assert manifest.counts["tracked_persons"] == 1
+    assert manifest.counts["poses"] == 1
 
 
 def test_failed_run_writes_failed_manifest(

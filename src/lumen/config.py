@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -27,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from shapely.geometry import Polygon
 
 from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
@@ -56,6 +58,12 @@ class IngestionConfig(_ConfigModel):
 class DetectorConfig(_ConfigModel):
     """Object detector settings. The backend is swappable behind a Protocol.
 
+    ``person_confidence`` and ``phone_confidence`` override ``confidence`` for one class. All
+    person-plausibility filters are opt-in and run on native-pixel boxes before tracking. Aspect
+    ratio is ``bbox_width / bbox_height``. Ignore regions drop person detections whose bottom-center
+    foot point lies inside the polygon, including its boundary. Non-person detections are never
+    changed by these filters.
+
     ``edge_min_confidence`` is opt-in. When set, person boxes that touch or lie within
     ``edge_margin_px`` native pixels of a frame border are dropped below that confidence.
     """
@@ -64,11 +72,18 @@ class DetectorConfig(_ConfigModel):
     model: str = "yolo11n.pt"
     classes: list[str] = Field(default_factory=lambda: ["person", "cell phone"], min_length=1)
     confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    person_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    phone_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     iou: float = Field(default=0.5, ge=0.0, le=1.0)
     imgsz: int = Field(default=640, ge=32)
     device: str = "auto"
     half: bool = False
     max_det: int = Field(default=100, ge=1)
+    min_box_height_px: float = Field(default=0.0, ge=0.0)
+    min_box_area_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    min_aspect_ratio: float = Field(default=0.0, ge=0.0)
+    max_aspect_ratio: float = Field(default=0.0, ge=0.0)
+    ignore_regions: list[list[tuple[float, float]]] = Field(default_factory=list)
     edge_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     edge_margin_px: int = Field(default=8, ge=0)
 
@@ -78,6 +93,31 @@ class DetectorConfig(_ConfigModel):
         if len(value) != len(set(value)):
             raise ValueError("classes must be unique")
         return value
+
+    @field_validator("ignore_regions")
+    @classmethod
+    def _valid_ignore_regions(
+        cls, value: list[list[tuple[float, float]]]
+    ) -> list[list[tuple[float, float]]]:
+        for index, points in enumerate(value):
+            if len(points) < 3:
+                raise ValueError(f"ignore_regions[{index}] must have at least 3 points")
+            if any(not math.isfinite(coord) for point in points for coord in point):
+                raise ValueError(f"ignore_regions[{index}] coordinates must be finite")
+            polygon = Polygon(points)
+            if not polygon.is_valid or polygon.area <= 0.0:
+                raise ValueError(f"ignore_regions[{index}] must be a valid non-degenerate polygon")
+        return value
+
+    @model_validator(mode="after")
+    def _aspect_ratio_bounds(self) -> DetectorConfig:
+        if (
+            self.min_aspect_ratio > 0.0
+            and self.max_aspect_ratio > 0.0
+            and self.min_aspect_ratio > self.max_aspect_ratio
+        ):
+            raise ValueError("min_aspect_ratio must not exceed max_aspect_ratio")
+        return self
 
     @field_validator("device")
     @classmethod
@@ -98,7 +138,13 @@ class TrackerConfig(_ConfigModel):
 
 
 class PoseConfig(_ConfigModel):
-    """Pose estimator settings. Pose can be disabled for detector-only runs."""
+    """Pose estimator settings. Pose can be disabled for detector-only runs.
+
+    ``verify_low_confidence`` is opt-in. When enabled, person boxes below ``verify_below_conf``
+    must have at least ``min_visible_keypoints`` keypoints with visibility at least
+    ``min_keypoint_visibility`` in their matched pose. Unverified persons are dropped after pose
+    association, before feature and event processing. Partly occluded real people may be dropped.
+    """
 
     enabled: bool = True
     backend: Literal["yolo", "fake"] = "yolo"
@@ -107,6 +153,10 @@ class PoseConfig(_ConfigModel):
     imgsz: int = Field(default=640, ge=32)
     device: str = "auto"
     match_iou: float = Field(default=0.3, ge=0.0, le=1.0)
+    verify_low_confidence: bool = False
+    verify_below_conf: float = Field(default=0.65, ge=0.0, le=1.0)
+    min_visible_keypoints: int = Field(default=4, ge=0, le=17)
+    min_keypoint_visibility: float = Field(default=0.4, ge=0.0, le=1.0)
 
     @field_validator("device")
     @classmethod
@@ -116,6 +166,12 @@ class PoseConfig(_ConfigModel):
         if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
             raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
         return value
+
+    @model_validator(mode="after")
+    def _verification_requires_pose(self) -> PoseConfig:
+        if self.verify_low_confidence and not self.enabled:
+            raise ValueError("verify_low_confidence requires pose.enabled")
+        return self
 
 
 class FeatureConfig(_ConfigModel):
@@ -318,10 +374,17 @@ class DetectorPreset(_ConfigModel):
     model: str | None = None
     imgsz: int | None = Field(default=None, ge=32)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    person_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    phone_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     iou: float | None = Field(default=None, ge=0.0, le=1.0)
     half: bool | None = None
     max_det: int | None = Field(default=None, ge=1)
     device: str | None = None
+    min_box_height_px: float | None = Field(default=None, ge=0.0)
+    min_box_area_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_aspect_ratio: float | None = Field(default=None, ge=0.0)
+    max_aspect_ratio: float | None = Field(default=None, ge=0.0)
+    ignore_regions: list[list[tuple[float, float]]] | None = None
     edge_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     edge_margin_px: int | None = Field(default=None, ge=0)
     classes: list[str] | None = Field(default=None, min_length=1)
@@ -351,6 +414,10 @@ class PosePreset(_ConfigModel):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device: str | None = None
     match_iou: float | None = Field(default=None, ge=0.0, le=1.0)
+    verify_low_confidence: bool | None = None
+    verify_below_conf: float | None = Field(default=None, ge=0.0, le=1.0)
+    min_visible_keypoints: int | None = Field(default=None, ge=0, le=17)
+    min_keypoint_visibility: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class FeaturePreset(_ConfigModel):

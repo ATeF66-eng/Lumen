@@ -30,6 +30,11 @@ from lumen.ingestion.video import FrameSample, VideoReader, resize_for_inference
 from lumen.perception.base import Detector, PoseEstimator, Tracker
 from lumen.perception.edge import filter_edge_persons
 from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
+from lumen.perception.filters import (
+    PersonFilter,
+    filter_class_confidences,
+    verify_low_confidence_persons,
+)
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
 from lumen.pipeline.writers import JsonlWriter
@@ -254,6 +259,7 @@ def run_ingestion(
         preprocessor = (
             Preprocessor(config.preprocess) if config.preprocess.enabled else None
         )
+        person_filter = PersonFilter.from_config(config.perception.detector)
         motion_warned = False
 
         processed_frames = 0
@@ -430,6 +436,12 @@ def run_ingestion(
                     for detection in raw_detections
                     if (mapped := _map_detection_to_native(detection, sample)) is not None
                 ]
+                native_detections = filter_class_confidences(
+                    native_detections, config.perception.detector
+                )
+                native_detections = person_filter.apply(
+                    native_detections, frame_size=sample.native_size
+                )
                 native_detections = filter_edge_persons(
                     native_detections,
                     frame_size=sample.native_size,
@@ -451,6 +463,9 @@ def run_ingestion(
                     pose_ms = (perf_counter() - pose_started) * 1000.0
                 else:
                     keypoints = []
+                tracked, keypoints = verify_low_confidence_persons(
+                    tracked, keypoints, config.perception.pose
+                )
                 processing_ms = (perf_counter() - started_frame) * 1000.0
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
                 if preprocess_ms is not None:

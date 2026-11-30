@@ -16,6 +16,7 @@ import numpy as np
 
 from lumen.config import DetectorConfig
 from lumen.perception.base import PerceptionError
+from lumen.perception.filters import minimum_detection_confidence
 from lumen.schemas import Detection, ModelInfo
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,9 @@ class YoloDetector:
         if config.half and self._device == "cpu":
             raise PerceptionError("half precision requires a CUDA device; set half: false on CPU")
         self._half = config.half
-        self._confidence = config.confidence
+        # Run at the lowest class threshold so a lower person/phone override can recover boxes;
+        # the pipeline then applies the exact per-class threshold before tracking.
+        self._confidence = minimum_detection_confidence(config)
         self._iou = config.iou
         self._imgsz = config.imgsz
         self._max_det = config.max_det

@@ -477,7 +477,7 @@ still required under D-005.
 
 ## 7.1 Accuracy upgrade (A0-A5)
 
-Status: A0 and A1 implemented on 2026-11-30. A2-A5 remain proposed; implementation waits for approval.
+Status: A0-A2 implemented on 2026-11-30. A3-A5 remain proposed; implementation waits for approval.
 This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
 better camera handling, person precision, phone recall, and track continuity while keeping every
 event reviewable.
@@ -572,6 +572,8 @@ the first accepted frame. The schema version is `1.1`; readers accept `1.0` and 
 
 ### A2 - Person detection quality
 
+Status: complete on 2026-11-30.
+
 Deliverables:
 
 - Class-specific confidence overrides: `detector.person_confidence` and
@@ -592,6 +594,14 @@ Acceptance criteria:
   and existing outputs are unchanged unless a preset or config enables it.
 - Docs state the occlusion trade-off and that no filter turns a detection into a conclusion.
 - `pytest` and `ruff` pass; commit and push.
+
+Implementation notes: class overrides and all person geometry filters live in
+`lumen.perception.filters`, are validated in `DetectorConfig`, and run after native mapping and
+before tracking. Ignore regions use the bottom-center foot point and include the polygon boundary.
+Pose verification is configured under `perception.pose`, is off by default, and drops unverified
+low-confidence persons and their keypoints after pose association and before output, features, and
+events. Presets can set the new fields; the shipped presets and `configs/default.yaml` are
+unchanged.
 
 ### A3 - Phone detection (main goal)
 

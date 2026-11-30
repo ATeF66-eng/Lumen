@@ -50,11 +50,26 @@ event.
   `scale_x`/`scale_y` as inference/native ratios. Detectors return boxes in the pixel space of the
   frame they receive; the pipeline divides by those ratios, clamps to the native frame, and drops
   degenerate boxes before tracking. Stored coordinates are always native.
+- Class confidence: `perception.detector.person_confidence` and `phone_confidence` override
+  `detector.confidence` for those classes. Comparisons are inclusive. The YOLO backend runs at the
+  lowest configured class threshold and the pipeline applies the exact per-class threshold after
+  native mapping and before tracking.
+- Person plausibility filters: `min_box_height_px`, `min_box_area_ratio`, `min_aspect_ratio`, and
+  `max_aspect_ratio` are opt-in and default to `0.0` (disabled). Aspect ratio is bbox width divided
+  by bbox height. `ignore_regions` are native-pixel polygons; a person is dropped when its foot
+  point lies inside one, including the boundary. The filters run after native mapping and before
+  tracking, affect only `person`, and never change other classes.
 - Detector edge filter: `perception.detector.edge_min_confidence` is opt-in (default `null`). When
   set, person boxes that touch or lie within `edge_margin_px` native pixels of a border are dropped
   below the threshold. The filter runs after native mapping and before tracking, and non-person
   detections are unaffected.
-- Foot point for zone containment: `((x1 + x2) / 2, y2)`.
+- Pose verification: `perception.pose.verify_low_confidence` is opt-in (default `false`). When
+  enabled, a person strictly below `verify_below_conf` is kept only if its matched pose has at least
+  `min_visible_keypoints` with visibility at least `min_keypoint_visibility`. Unverified persons and
+  their keypoints are dropped after pose association and before frame/detection output, annotation,
+  features, and events. This may drop partly occluded real people; it is a precision aid, not proof
+  that a detection is false or that a person is absent.
+- Foot point for zone containment and ignore regions: `((x1 + x2) / 2, y2)`.
 - Preprocessing: source dimensions never change. With `preprocess.stabilize` enabled, each frame is
   warped into the first accepted frame's native reference space before it is resized for inference.
   Detections, keypoints, zones, annotated video, and evidence therefore share that reference space.
@@ -174,7 +189,8 @@ people without a usable pose. Keypoints that are not visible stay null with visi
 ### `lumen.perception.detector` and `lumen.perception.tracker`
 
 `YoloDetector` lazily imports Ultralytics, resolves `device: auto` to a real device, rejects
-`half: true` on CPU, and resolves configured class names against the checkpoint's class map.
+`half: true` on CPU, and resolves configured class names against the checkpoint's class map. It runs
+at the lowest configured class threshold; exact per-class thresholds are applied by the pipeline.
 `ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are tracked. Unsupported
 tracker backends fail with a clear `PerceptionError` instead of silently falling back.
 
@@ -185,6 +201,16 @@ Pose-model boxes are matched to tracked person boxes by greedy IoU (`match_iou`)
 and pose matches at most once, and unmatched poses are ignored because they have no temporary
 track identity. Keypoint confidence becomes visibility. Non-finite or zero-confidence coordinates
 become explicit nulls with visibility `0.0`.
+
+### `lumen.perception.filters`
+
+Input: native detections, pose keypoints, and validated detector/pose config. Output: filtered
+detections and keypoints. `filter_class_confidences` applies class-specific thresholds,
+`PersonFilter` applies the opt-in person geometry and ignore-region checks before tracking, and
+`verify_low_confidence_persons` applies the opt-in pose check after pose association. With every
+option at its default, the functions return the input stream unchanged. They never remove
+non-person detections through the person geometry path and never convert a dropped detection into
+an event conclusion.
 
 ### `lumen.perception.fake`
 
