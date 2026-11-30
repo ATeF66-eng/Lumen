@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,13 @@ from tests.helpers import make_event, seed_run
 
 runner = CliRunner()
 
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(output: str) -> str:
+    """Strip ANSI styling so help assertions do not depend on terminal color support."""
+    return _ANSI_ESCAPE.sub("", output)
+
 
 def test_version() -> None:
     result = runner.invoke(app, ["version"])
@@ -30,23 +38,25 @@ def test_version() -> None:
 def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "run" in result.output
-    assert "export-schemas" in result.output
-    assert "demo" in result.output
-    assert "zones" in result.output
-    assert "serve" in result.output
-    assert "purge" in result.output
+    output = plain(result.output)
+    assert "run" in output
+    assert "export-schemas" in output
+    assert "demo" in output
+    assert "zones" in output
+    assert "serve" in output
+    assert "purge" in output
 
 
 def test_zones_help_lists_draw() -> None:
     result = runner.invoke(app, ["zones", "--help"])
     assert result.exit_code == 0
-    assert "draw" in result.output
+    assert "draw" in plain(result.output)
 
     result = runner.invoke(app, ["zones", "draw", "--help"])
     assert result.exit_code == 0
-    assert "--video" in result.output
-    assert "--camera-id" in result.output
+    output = plain(result.output)
+    assert "--video" in output
+    assert "--camera-id" in output
 
 
 def test_demo_command(
@@ -271,8 +281,9 @@ def test_demo_missing_default_config_has_a_clear_error(
 def test_eval_help_lists_subcommands() -> None:
     result = runner.invoke(app, ["eval", "--help"])
     assert result.exit_code == 0
-    assert "report" in result.output
-    assert "reviews" in result.output
+    output = plain(result.output)
+    assert "report" in output
+    assert "reviews" in output
 
 
 def test_eval_report_command(
