@@ -442,3 +442,27 @@ tracks, evidence, and evaluation all see the same filtered stream. Non-person cl
 `cell phone` are never filtered. This is a precision aid for truncated people at frame edges, not
 a substitute for real-clip tuning; `0.65` is a starting point for warehouse footage, and the
 default-off behavior keeps existing runs and the demo unchanged.
+
+## D-038 - Accuracy presets are overlays; benchmark reports missing labels as n/a
+
+- Date: 2026-11-30
+- Status: accepted
+
+A0 introduces `configs/presets/{fast,balanced,accurate}.yaml` and `lumen run --preset NAME`.
+A preset is a partial tuning overlay on a complete base config selected by `--config` (default
+`configs/default.yaml`), not a standalone run configuration. Only explicitly set fields override
+the base; the merged result is validated, re-hashed, serialized, and copied into the run as
+`config.yaml`. Presets can change ingestion sampling and detector/tracker/pose tuning settings,
+but cannot change camera identity, context files, rules, evidence policy, output policy, or
+logging. `fast` matches the current defaults, so applying it changes no behavior;
+`configs/default.yaml` is not modified by A0.
+
+`lumen bench` runs each named preset in a temporary directory with annotated video and database
+writes disabled and writes only `reports/bench.md`. Person and phone precision/recall come from
+COCO labels; MOT labels provide MOTA/IDF1/HOTA, ID switches, and track fragmentation
+`(unique predicted person ids / unique MOT person ids) - 1`. Phone metrics use native-pixel width
+buckets `<24`, `24-48`, and `>48`; ground-truth width defines GT/TP/recall buckets and predicted
+width defines FP/precision buckets, with matching one-to-one per frame across bucket boundaries.
+Missing or empty labels produce `n/a`/`not evaluated` cells naming the missing input; the bench
+never derives ground truth from detector output. Benchmark reports are gitignored artifacts, and
+no videos, weights, labels, or databases are uploaded.

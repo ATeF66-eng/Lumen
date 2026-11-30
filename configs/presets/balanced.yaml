@@ -1,0 +1,9 @@
+# Named preset: balanced.
+# Larger detector and inference size with a higher sampling rate than the default.
+# Apply with `lumen run --preset balanced`; values override the base configuration.
+ingestion:
+  target_fps: 10.0
+perception:
+  detector:
+    model: yolo11s.pt
+    imgsz: 960

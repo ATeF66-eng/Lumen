@@ -1,0 +1,9 @@
+# Named preset: fast.
+# Matches the current default detector size, inference size, and sampling rate.
+# Apply with `lumen run --preset fast`; values override the base configuration.
+ingestion:
+  target_fps: 5.0
+perception:
+  detector:
+    model: yolo11n.pt
+    imgsz: 640

@@ -72,8 +72,8 @@ movement features. M7 adds the remaining Phase 1 candidates: `possible_phone_use
 `unexpected_absence`, and the disabled-by-default `inactivity_candidate`. M8 adds offline
 evaluation: COCO detection metrics, MOT tracking metrics, event interval metrics, runtime
 measurements, and review-based precision. M9 adds CI, the architecture/CLI/privacy/rule docs, and a
-final demo/evaluation pass. Completed runs are persisted when `output.write_db` is true (the
-default).
+final demo/evaluation pass. A0 adds named accuracy presets and an offline preset benchmark.
+Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -219,6 +219,56 @@ never filtered. The filter runs after detector coordinates are mapped back to na
 and before tracking, so it changes which boxes are tracked but not the stored coordinate space.
 For warehouse clips with partial people at the frame edge, `edge_min_confidence: 0.65` is a
 starting point, not a tuned value; check the detections and evidence before relying on it.
+
+### Presets and benchmarking
+
+Named presets tune detector size, inference size, and sampling rate without changing the camera,
+rules, privacy settings, or output policy:
+
+| Preset | Detector | `imgsz` | `target_fps` |
+| --- | --- | --- | --- |
+| `fast` | `yolo11n.pt` | 640 | 5 |
+| `balanced` | `yolo11s.pt` | 960 | 10 |
+| `accurate` | `yolo11m.pt` | 1280 | 10 |
+
+Apply a preset to the default config or to an explicit `--config`:
+
+```powershell
+lumen run `
+  --video data/raw/pilot.mp4 `
+  --camera-id cam01 `
+  --config configs/default.yaml `
+  --preset balanced
+```
+
+`--config` selects the complete base configuration and `--preset` overlays only the preset's
+tuning values. The effective configuration is validated again, included in the config hash, and
+written to the run's `config.yaml`; values omitted from a preset keep the base value. Presets do
+not change `configs/default.yaml` by themselves, and the fake backend ignores model filenames, so
+`--preset` also works with `configs/fake.yaml` for offline checks.
+
+Compare presets on one clip with the offline benchmark:
+
+```powershell
+lumen bench `
+  --video data/raw/pilot.mp4 `
+  --config configs/default.yaml `
+  --presets fast,balanced,accurate `
+  --coco-gt data/annotations/coco.json `
+  --mot-gt data/annotations/gt.txt `
+  --phone-gt data/annotations/phone.json `
+  --phone-classes "cell phone,phone" `
+  --out reports/bench.md
+```
+
+Each preset runs in a temporary directory with annotated video and database output disabled. The
+report contains wall-clock FPS, p50/p95 per-frame latency, device, person precision/recall, phone
+precision/recall by native-pixel width (`<24`, `24-48`, `>48`), unique tracked persons versus the
+median per-frame person count, MOTA/IDF1/HOTA when MOT labels exist, and track fragmentation
+`(unique predicted person ids / unique MOT person ids) - 1`. Missing labels are reported as
+`not evaluated`; no score is synthesized. Phone labels should cover roughly 50-100 frames across
+the expected sizes; see [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for the
+COCO format. Benchmark output is gitignored and no video, weights, or labels are uploaded.
 
 ### Event rules
 
@@ -390,8 +440,11 @@ The dashboard and API read the same repository. You can also review `events.json
 | --- | --- |
 | `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
 | `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
+| `lumen run ... --preset balanced` | Apply a named tuning preset to the base config |
+| `lumen bench --video ... --presets fast,balanced,accurate` | Compare presets and write `reports/bench.md` |
 | `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |
 | `lumen validate-config configs/default.yaml` | Validate YAML and print the config hash |
+| `lumen validate-config configs/default.yaml --preset balanced` | Validate a base config with a preset |
 | `lumen export-schemas` | Write `schemas/*.json` |
 | `lumen serve --host 127.0.0.1 --port 8000` | Start the review API |
 | `lumen dashboard --port 8501` | Start the Streamlit review dashboard |

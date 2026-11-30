@@ -475,6 +475,211 @@ and the dashboard is loopback-only with no remote authentication. The final demo
 report are generated from the committed synthetic config and labels; real pilot validation is
 still required under D-005.
 
+## 7.1 Accuracy upgrade (A0-A5)
+
+Status: A0 implemented on 2026-11-30. A1-A5 remain proposed; implementation waits for approval.
+This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
+better camera handling, person precision, phone recall, and track continuity while keeping every
+event reviewable.
+
+Baseline rules for this upgrade:
+
+- Measure first. No accuracy gain is claimed without labels and a reproducible `lumen bench`
+  result. Missing ground truth is reported as `not evaluated`, never inferred from anecdotal clips.
+- New behavior is off by default or selected by a preset. `configs/default.yaml` changes only after
+  explicit approval.
+- No appearance embeddings, face recognition, cross-camera matching, identity storage, audio, or
+  worker scoring. Track stitching is motion/position/time only and stays inside one camera.
+- Hand/person crops used for inference are held in memory only. Only the existing head-blurred
+  annotated video and evidence clips may be written.
+- Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
+  dependency.
+- If a schema changes, bump `schema_version` (planned additive bump to `1.1`) and regenerate
+  `schemas/*.json`. Update README, `docs/RULES.md`, and `docs/CONTRACTS.md` with each changed
+  contract.
+
+### A0 - Baseline, presets, and benchmark harness
+
+Status: complete on 2026-11-30.
+
+Deliverables:
+
+- `configs/presets/fast.yaml` (current defaults), `balanced.yaml` (`yolo11s`, `imgsz: 960`,
+  `target_fps: 10`), and `accurate.yaml` (`yolo11m`, `imgsz: 1280`, `target_fps: 10`).
+- `lumen run --preset NAME` with `--config` selecting the complete base configuration. Presets are
+  partial overlays on that base; the merged config is validated, hashed, and copied into the run
+  output as `config.yaml`. `configs/default.yaml` is unchanged by a preset.
+- `lumen bench --video X [--presets fast,balanced,accurate] [--coco-gt F] [--mot-gt F]
+  [--phone-gt F]` writes `reports/bench.md` with:
+  - person precision/recall and phone precision/recall, including phone-width buckets
+    `<24 px`, `24-48 px`, and `>48 px`;
+  - `tracked_persons` (unique temporary person ids) versus median per-frame `person_count`;
+  - `track_fragmentation` defined as `(unique predicted person ids / unique MOT ground-truth
+    person ids) - 1` (0.0 means no extra ids; positive values indicate fragmentation), plus
+    MOT ID switches when MOT labels exist;
+  - FPS, p50/p95 processing latency, and device for each preset. CPU and GPU rows are reported
+    separately when both are run.
+- A phone ground-truth format: COCO JSON with a `cell phone` category, `images[].frame_index` or
+  image id mapped to run frame indices, and native-pixel `bbox: [x, y, width, height]`. The
+  existing COCO loader is reused; `--phone-gt` may be a phone-only COCO file.
+- Extend `docs/ANNOTATION_GUIDELINES.md` with phone labeling rules and size buckets.
+
+Acceptance criteria:
+
+- All three presets validate and run through `lumen run --preset` on a synthetic clip.
+- `lumen bench` is deterministic on synthetic fixtures, writes a Markdown table with explicit
+  `n/a`/`not evaluated` cells, and never commits videos, weights, databases, or benchmark output.
+- Phone GT loading and width-bucket accounting have fixture tests; a missing phone GT file cannot
+  silently produce a score.
+- `pytest` and `ruff` pass; commit and push.
+
+### A1 - Camera quality, motion, and optional preprocessing
+
+Deliverables:
+
+- `lumen camera check --video X` reports resolution, FPS, duration, Laplacian-variance blur,
+  brightness/contrast, estimated global motion, and a `static`/`moving` verdict with conservative
+  recommendations (for example adjust FPS, fix mount, enable stabilization, or improve lighting).
+- Per-frame global motion estimation (feature tracking or phase correlation) with a configurable
+  threshold. Add `camera.expected_static: true`; when motion exceeds the threshold, log one warning,
+  add `camera_motion` statistics to `manifest.json`, and attach a note to zone-based events:
+  "camera moved; zone geometry may be invalid". Events are not suppressed.
+- Optional `preprocess` block, every step off by default: `stabilize`, `enhance` (CLAHE on
+  luminance), `denoise`, `sharpen` (unsharp mask), and `deinterlace`. Stabilization uses OpenCV
+  feature-based affine alignment and writes frames in the first-frame/reference coordinate space so
+  zones drawn on that frame stay valid. Document that preprocessed frames and detections share the
+  reference space, not a silently rescaled space.
+
+Acceptance criteria:
+
+- `camera check` distinguishes deterministic static and shifted synthetic clips and reports all
+  requested measurements.
+- The warning is emitted once per run, manifest statistics are schema-valid, and zone events carry
+  the motion note rather than disappearing.
+- Preprocessing is off by default, deterministic, and stabilization is tested with synthetic
+  shifted frames and a reference-space zone.
+- Schema changes are versioned and exported; docs/CONTRACTS.md states the coordinate space.
+- `pytest` and `ruff` pass; commit and push.
+
+### A2 - Person detection quality
+
+Deliverables:
+
+- Class-specific confidence overrides: `detector.person_confidence` and
+  `detector.phone_confidence`, with the existing `detector.confidence` as the fallback.
+- Plausibility filters before tracking, with conservative defaults and bounds validation:
+  `min_box_height_px`, `min_box_area_ratio`, aspect-ratio range, optional `ignore_regions`
+  polygons in native pixels, and the existing edge filter. Non-person classes are unaffected.
+- Optional pose-assisted verification, off by default: for person boxes below
+  `verify_below_conf` (default `0.65`), require at least `min_visible_keypoints` (default `4`,
+  visibility `>= 0.4`) in the matched pose, otherwise drop the person for event/feature output.
+  Document that partly occluded real people may be dropped.
+
+Acceptance criteria:
+
+- Config validation rejects impossible thresholds/regions; filters are applied before tracking and
+  have unit tests for each geometry boundary and ignored region.
+- Pose verification has low-confidence kept/dropped fixture tests and is off by default; the demo
+  and existing outputs are unchanged unless a preset or config enables it.
+- Docs state the occlusion trade-off and that no filter turns a detection into a conclusion.
+- `pytest` and `ruff` pass; commit and push.
+
+### A3 - Phone detection (main goal)
+
+Deliverables:
+
+- `phone_detection.mode`: `full_frame` (current), `tiled`, `hand_roi`, or `auto` (hand ROI when
+  pose is available, otherwise tiled). Keep `full_frame` as the conservative default. Full-frame
+  keeps the existing detector path; tiled and hand-ROI phone-only passes run after person tracking
+  and, for hand ROI, after pose association so wrist locations are available.
+- Tiled mode: overlapping tiles with `tile_size`/`overlap`, phone class only, coordinates mapped
+  back to the full frame, cross-tile NMS, and `every_n_frames` cadence.
+- Hand-ROI mode: for each tracked person with visible wrist keypoints, crop an in-memory square
+  around each wrist with side `roi_factor * person bbox height` (`roi_factor` default `0.35`),
+  upscale to `imgsz`, detect the phone class, and map boxes back. Crops are never persisted.
+- Temporal confirmation: a phone is confirmed only when seen in at least N of the last M processed
+  frames (default `3 of 5`), allowing a lower per-frame threshold (`0.15-0.20`) in hand-ROI mode.
+  Confirmation is keyed by person track and wrist side when pose is available; a raw phone box is
+  not relabeled as confirmed in storage. Size plausibility requires phone box height relative to
+  person bbox height to fall in a configurable range.
+- `PhoneUseRule` consumes confirmed phones only, keeps `persistence_s` and the event name
+  `possible_phone_use`, and records mode, hits N/M, phone size, and wrist distance in its
+  explanation/params. The detector class list stays configurable so custom weights with a
+  `phone` class can be used; `docs/RULES.md` states that COCO `cell phone` does not cover tablets.
+
+Acceptance criteria:
+
+- FakeDetector scenarios cover full-frame, tiled, hand-ROI, and auto-fallback modes; synthetic
+  geometry tests cover tile/ROI mapping and NMS merging.
+- Confirmation tests cover below/at N of M, missed frames, and reset on track loss; the rule never
+  fires on unconfirmed phones.
+- No hand/person crop file is written in tests or runs; evidence remains the existing head-blurred
+  clips. The phone event explanation contains mode, hits, size, and wrist distance.
+- Bench reports phone precision/recall by width bucket when labels exist; otherwise it explicitly
+  says the phone labels are missing.
+- `pytest` and `ruff` pass; commit and push.
+
+### A4 - Tracking quality
+
+Deliverables:
+
+- Implement `botsort` behind the existing `Tracker` interface with Ultralytics BOTSORT,
+  `with_reid: false`, and `gmc_method: sparseOptFlow`. Add
+  `configs/trackers/bytetrack_lumen.yaml` and `configs/trackers/botsort_lumen.yaml`; presets select
+  the tracker.
+- Optional motion-only tracklet stitching, off by default: merge a lost track with a new track when
+  the gap is at most `max_gap_s` (default `2.0`), the constant-velocity predicted position is
+  within `max_dist_person_heights`, and box size is similar. No appearance features. Persist
+  `stitched_from` on merged detections and report track fragmentation before/after in bench.
+- Add `People in frame: N` to the annotated HUD using per-frame person count derived from person
+  detections; expose the same count to bench.
+
+Acceptance criteria:
+
+- BOTSORT builds with ReID disabled and flow-based global motion compensation; a test asserts the
+  configuration and that no appearance/embedding path is used. The old `botsort` rejection test is
+  replaced.
+- Stitching tests cover accepted gaps and rejected distance, size, and time conditions; merging
+  never crosses cameras.
+- Bench reports fragmentation before/after and the overlay shows the count; schema changes are
+  bumped/exported.
+- `pytest` and `ruff` pass; commit and push.
+
+### A5 - Performance and hardware
+
+Deliverables:
+
+- Keep `device: auto` selecting CUDA when available; make `half` auto-enable only on CUDA (for
+  example a tri-state `half: auto|true|false`, default `auto`) while CPU always stays full
+  precision.
+- Document manual CUDA PyTorch installation on Windows. Do not auto-install or download CUDA
+  packages.
+- `lumen bench` reports device and CPU versus GPU FPS; CI remains CPU-only.
+
+Acceptance criteria:
+
+- Device resolution and half-precision selection are unit tested, including CPU fallback and
+  explicit overrides.
+- Windows CUDA setup docs are present; no install script runs automatically.
+- Bench output includes device/FPS, and CI still passes on CPU without CUDA.
+- `pytest` and `ruff` pass; commit and push.
+
+Stretch (not started; ask first): `lumen dataset export-review --run-id R --out data/finetune`
+would export reviewed phone detections (confirmed positives, dismissed hard negatives) as a
+YOLO-format dataset with heads blurred, local only and gitignored, plus fine-tuning docs. It is not
+part of A0-A5 and requires separate approval.
+
+Risk note: the biggest risk is claiming improvement without labels. Phone recall from hand ROI
+depends on visible wrists and may fail at high camera angles or when hands overlap; tiled mode costs
+CPU and can duplicate detections; lower phone thresholds raise false positives until temporal
+confirmation is tuned; BOTSORT/GMC adds latency and can be confused by moving people; stabilization
+can invalidate zone geometry if its reference space is not explicit; pose verification can drop
+partly occluded people; and motion-only stitching can merge different people if thresholds are too
+loose. All new behavior stays off or preset-scoped until bench evidence supports changing
+`configs/default.yaml`. To measure phone gains, the user needs roughly 50-100 frames of COCO phone
+boxes; to measure fragmentation, the user needs MOT person tracks on the same clip. Without those,
+the report will say `not evaluated` and no accuracy number will be claimed.
+
 ## 8. Priority mapping
 
 - Tier A (must demo): M0-M5.

@@ -45,6 +45,7 @@ def test_help_lists_commands() -> None:
     assert "zones" in output
     assert "serve" in output
     assert "purge" in output
+    assert "bench" in output
 
 
 def test_zones_help_lists_draw() -> None:
@@ -143,6 +144,86 @@ def test_run_ingestion_command(synthetic_video: Path, config_path: Path, tmp_pat
     assert (output_dir / "detections.jsonl").exists()
     assert "completed: 3 frames" in result.output
     assert "Detections:" in result.output
+
+
+@pytest.mark.parametrize(
+    ("preset", "model", "imgsz", "target_fps"),
+    [
+        ("fast", "yolo11n.pt", "640", "5.0"),
+        ("balanced", "yolo11s.pt", "960", "10.0"),
+        ("accurate", "yolo11m.pt", "1280", "10.0"),
+    ],
+)
+def test_run_with_preset_writes_effective_config(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    preset: str,
+    model: str,
+    imgsz: str,
+    target_fps: str,
+) -> None:
+    output_dir = tmp_path / f"preset-run-{preset}"
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--video",
+            str(synthetic_video),
+            "--camera-id",
+            "cam01",
+            "--config",
+            str(config_path),
+            "--preset",
+            preset,
+            "--output-dir",
+            str(output_dir),
+            "--max-frames",
+            "2",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    effective = (output_dir / "config.yaml").read_text(encoding="utf-8")
+    assert f"model: {model}" in effective
+    assert f"imgsz: {imgsz}" in effective
+    assert f"target_fps: {target_fps}" in effective
+    assert "backend: fake" in effective
+    assert "Effective Lumen configuration" in effective
+
+
+def test_run_with_unknown_preset_fails(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--video",
+            str(synthetic_video),
+            "--camera-id",
+            "cam01",
+            "--config",
+            str(config_path),
+            "--preset",
+            "missing",
+            "--output-dir",
+            str(tmp_path / "missing-preset"),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "Preset 'missing' was not found" in plain(result.output)
+
+
+def test_validate_config_with_preset(config_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["validate-config", str(config_path), "--preset", "balanced"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Valid config" in result.output
+    assert "Config hash" in result.output
 
 
 def test_naive_start_time_fails(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:

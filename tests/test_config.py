@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 import yaml
 
-from lumen.config import ConfigError, get_settings, load_config
+from lumen.config import (
+    ConfigError,
+    PresetConfig,
+    apply_preset,
+    get_settings,
+    load_config,
+    load_preset,
+    with_config,
+)
 
 
 def write_yaml(path: Path, payload: dict[str, Any]) -> Path:
@@ -244,6 +252,81 @@ def test_repository_configs_are_valid(name: str) -> None:
     assert loaded.config.camera.id == "cam01"
     assert loaded.config.ingestion.target_fps > 0
     assert loaded.config.output.codec == "libx264"
+
+
+@pytest.mark.parametrize(
+    ("name", "model", "imgsz", "target_fps"),
+    [
+        ("fast", "yolo11n.pt", 640, 5.0),
+        ("balanced", "yolo11s.pt", 960, 10.0),
+        ("accurate", "yolo11m.pt", 1280, 10.0),
+    ],
+)
+def test_presets_apply_and_validate(
+    name: str,
+    model: str,
+    imgsz: int,
+    target_fps: float,
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    preset = load_preset(root / "configs" / "presets" / f"{name}.yaml")
+    loaded = load_config(root / "configs" / "default.yaml", preset=preset)
+
+    assert loaded.config.ingestion.target_fps == target_fps
+    assert loaded.config.perception.detector.model == model
+    assert loaded.config.perception.detector.imgsz == imgsz
+    assert loaded.config.camera.id == "cam01"
+    assert loaded.config_text is not None
+    assert "Effective Lumen configuration" in loaded.config_text
+
+
+def test_preset_applies_only_explicit_fields(config_path: Path) -> None:
+    base = load_config(config_path)
+    preset = PresetConfig.model_validate(
+        {"perception": {"detector": {"imgsz": 800}}}
+    )
+    merged = apply_preset(base.config, preset)
+
+    assert merged.perception.detector.imgsz == 800
+    assert merged.perception.detector.model == base.config.perception.detector.model
+    assert merged.ingestion.target_fps == base.config.ingestion.target_fps
+    assert merged.output.write_db == base.config.output.write_db
+
+
+def test_empty_preset_is_rejected(config_path: Path) -> None:
+    base = load_config(config_path)
+    with pytest.raises(ConfigError, match="does not set any values"):
+        apply_preset(base.config, PresetConfig())
+
+
+def test_preset_unknown_field_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "unknown.yaml"
+    path.write_text("perception:\n  detector:\n    unexpected: 1\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="unexpected"):
+        load_preset(path)
+
+
+def test_preset_invalid_value_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "invalid.yaml"
+    path.write_text("ingestion:\n  target_fps: 0\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="target_fps"):
+        load_preset(path)
+
+
+def test_with_config_recomputes_hash_and_text(config_path: Path) -> None:
+    loaded = load_config(config_path)
+    config = loaded.config.model_copy(
+        update={
+            "ingestion": loaded.config.ingestion.model_copy(update={"target_fps": 7.5}),
+        }
+    )
+    updated = with_config(loaded, config, comment="test override")
+
+    assert updated.config.ingestion.target_fps == 7.5
+    assert updated.config_hash != loaded.config_hash
+    assert updated.config_text is not None
+    assert updated.config_text.startswith("# test override\n")
+    assert "target_fps: 7.5" in updated.config_text
 
 
 def test_settings_read_environment(monkeypatch: pytest.MonkeyPatch) -> None:

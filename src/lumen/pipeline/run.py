@@ -191,7 +191,14 @@ def run_ingestion(
             )
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(loaded_config.path, out_dir / "config.yaml")
+        if loaded_config.config_text is not None:
+            (out_dir / "config.yaml").write_text(
+                loaded_config.config_text,
+                encoding="utf-8",
+                newline="\n",
+            )
+        else:
+            shutil.copyfile(loaded_config.path, out_dir / "config.yaml")
         outputs: dict[str, str] = {
             "config": "config.yaml",
             "manifest": "manifest.json",

@@ -78,6 +78,13 @@ Unknown YAML keys are rejected. Referenced files are resolved relative to the co
 the current working directory. Cross-file checks: camera ids match, zone/workstation resolutions
 match the camera, workstation zone ids exist, and workstation ids are unique.
 
+Named presets in `configs/presets/*.yaml` are partial tuning overlays, not standalone run
+configurations. `load_config(path, preset=...)` applies only explicitly set preset fields to the
+validated base config, validates the merged result again, recomputes the content hash, and supplies
+the effective YAML as `LoadedConfig.config_text` for the run snapshot. Presets can change ingestion
+sampling and detector/tracker/pose tuning settings; they cannot change the camera, context files,
+rules, evidence policy, output policy, or logging.
+
 Environment settings (`lumen.config.Settings`): `DATABASE_URL` (fallback for
 `LUMEN_DATABASE_URL`), `LUMEN_API_KEY`, `LUMEN_OUTPUT_DIR`, `LUMEN_HOST`, `LUMEN_PORT`,
 `LUMEN_DASHBOARD_PORT`, `LUMEN_LOG_LEVEL`, `LUMEN_LOG_FORMAT`. No secret is committed.
@@ -184,8 +191,9 @@ and timestamp context for filtering and evaluation. `features.jsonl` contains on
 no events are produced. A failure after the video opens still writes a `failed` manifest.
 `frames.jsonl`, `detections.jsonl`, and `features.jsonl` are not written when
 `output.write_jsonl` is false; annotated video is skipped when `output.annotated_video` is false.
-Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those artifacts are
-produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
+`config.yaml` is a copy of the base file, or the validated effective YAML when a preset was
+applied. Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those artifacts
+are produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
 and the pre/post-roll frame counts.
 
 ### `lumen.eval`

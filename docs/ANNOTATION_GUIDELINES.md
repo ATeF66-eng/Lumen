@@ -113,6 +113,52 @@ detector class names in the run (`person`, `cell phone`, and any other configure
   the ground-truth scope; predictions there are counted and excluded.
 - Do not label a person from another camera or a reflection as a separate worker.
 
+### Phone ground truth for `lumen bench`
+
+`lumen bench --phone-gt FILE` accepts a COCO-compatible file that may contain only a phone
+category. The benchmark uses it to report phone precision and recall overall and by object width.
+A minimal file looks like this:
+
+```json
+{
+  "images": [
+    { "id": 1, "frame_index": 40 },
+    { "id": 2, "frame_index": 41 }
+  ],
+  "categories": [
+    { "id": 1, "name": "cell phone" }
+  ],
+  "annotations": [
+    { "id": 1, "image_id": 1, "category_id": 1, "bbox": [612, 240, 22, 38] },
+    { "id": 2, "image_id": 2, "category_id": 1, "bbox": [640, 236, 48, 70] }
+  ]
+}
+```
+
+- Use the same `images[].id` and `frame_index` mapping as detection ground truth. Each annotated
+  image must map to exactly one run frame.
+- `bbox` is `[x, y, width, height]` in native pixels. Do not rescale boxes from the inference image.
+- Use the category name the detector emits: `cell phone` for the COCO class, or `phone` for a
+  fine-tuned checkpoint that defines that class. Do not mix names for the same object. `lumen bench`
+  treats `cell phone` and `phone` as phone classes by default; pass `--phone-classes` when a custom
+  checkpoint uses another name.
+- Label every visible cell phone, including one resting on a surface. Do not label a tablet,
+  monitor, reflection, or an object too small to identify. COCO `cell phone` does not cover
+  tablets.
+- Include frames with no phone when the phone is absent. Those frames are valid negatives and keep
+  precision meaningful.
+- Aim for roughly 50-100 labeled frames on one clip, spread across lighting, occlusion, distance,
+  and hand position. A handful of boxes is a smoke test, not a stable estimate.
+- Width buckets are measured from `bbox` width in native pixels: `<24`, `24-48`, and `>48`.
+  Include examples in every bucket the camera can produce; a clip where every phone is 50 px wide
+  cannot show small-phone recall.
+
+`lumen bench` matches phone boxes one-to-one per frame across bucket boundaries. A true positive is
+counted in the recall bucket of the labeled width and the precision bucket of the predicted width.
+An unmatched prediction is a false positive in its predicted bucket; an unmatched label is a false
+negative in its labeled bucket. Predictions on frames that are not in `images` are outside the
+ground-truth scope and are not matched.
+
 ## 6. Tracking ground truth (MOT)
 
 Use MOT `gt.txt` rows:
@@ -166,9 +212,26 @@ lumen eval report `
 lumen eval reviews --run-id demo
 ```
 
+To compare tuning presets on one clip, including the phone width buckets:
+
+```powershell
+lumen bench `
+  --video data/raw/pilot.mp4 `
+  --presets fast,balanced,accurate `
+  --coco-gt data/annotations/coco.json `
+  --mot-gt data/annotations/gt.txt `
+  --phone-gt data/annotations/phone.json `
+  --phone-classes "cell phone,phone" `
+  --out reports/bench.md
+```
+
 The report marks any section without ground truth as "not evaluated". A synthetic or demo result
 is not evidence of field accuracy. Record the run id, config hash, git commit, model versions, and
 ground-truth paths so the result can be reproduced.
+
+The benchmark runs each preset in a temporary directory and writes only the Markdown report. It
+marks person, phone, and tracking metrics as not evaluated when the corresponding labels are
+missing. It does not substitute a synthetic score or infer a label from detector output.
 
 ## 10. Reporting
 

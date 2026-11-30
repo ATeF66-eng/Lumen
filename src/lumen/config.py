@@ -266,6 +266,81 @@ class AppConfig(_ConfigModel):
     context: ContextConfig = Field(default_factory=ContextConfig)
 
 
+class IngestionPreset(_ConfigModel):
+    """Optional ingestion overrides in a named preset."""
+
+    target_fps: float | None = Field(default=None, gt=0.0, le=120.0)
+    max_inference_width: int | None = Field(default=None, ge=0)
+
+
+class DetectorPreset(_ConfigModel):
+    """Optional detector overrides in a named preset."""
+
+    model: str | None = None
+    imgsz: int | None = Field(default=None, ge=32)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    iou: float | None = Field(default=None, ge=0.0, le=1.0)
+    half: bool | None = None
+    max_det: int | None = Field(default=None, ge=1)
+    device: str | None = None
+    edge_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    edge_margin_px: int | None = Field(default=None, ge=0)
+    classes: list[str] | None = Field(default=None, min_length=1)
+
+    @field_validator("classes")
+    @classmethod
+    def _unique_classes(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("classes must be unique")
+        return value
+
+
+class TrackerPreset(_ConfigModel):
+    """Optional tracker overrides in a named preset."""
+
+    backend: Literal["bytetrack", "botsort", "fake"] | None = None
+    tracker_yaml: str | None = None
+    persist: bool | None = None
+
+
+class PosePreset(_ConfigModel):
+    """Optional pose overrides in a named preset."""
+
+    enabled: bool | None = None
+    model: str | None = None
+    imgsz: int | None = Field(default=None, ge=32)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    device: str | None = None
+    match_iou: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class FeaturePreset(_ConfigModel):
+    """Optional movement-feature overrides in a named preset."""
+
+    enabled: bool | None = None
+
+
+class PerceptionPreset(_ConfigModel):
+    """Optional perception overrides in a named preset."""
+
+    detector: DetectorPreset = Field(default_factory=DetectorPreset)
+    tracker: TrackerPreset = Field(default_factory=TrackerPreset)
+    pose: PosePreset = Field(default_factory=PosePreset)
+    features: FeaturePreset = Field(default_factory=FeaturePreset)
+
+
+class PresetConfig(_ConfigModel):
+    """A named tuning overlay applied to a complete base run configuration.
+
+    Presets intentionally cover tuning knobs only. Camera identity, zone files, rules, privacy
+    settings, and output policy stay owned by the base configuration so a preset cannot silently
+    change what a run is allowed to produce.
+    """
+
+    ingestion: IngestionPreset = Field(default_factory=IngestionPreset)
+    perception: PerceptionPreset = Field(default_factory=PerceptionPreset)
+
+
 class Settings(BaseSettings):
     """Environment-driven settings. No secret is ever written to the repository."""
 
@@ -307,6 +382,7 @@ class LoadedConfig:
     zones_path: Path | None
     workstations: tuple[WorkstationProfile, ...]
     workstation_paths: tuple[Path, ...]
+    config_text: str | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -343,6 +419,92 @@ def _resolve_path(base_dir: Path, value: Path | None) -> Path | None:
     return (Path.cwd() / path).resolve()
 
 
+def _deep_merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overrides.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = _deep_merge(existing, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _prune_empty(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    pruned = {key: _prune_empty(item) for key, item in value.items()}
+    return {key: item for key, item in pruned.items() if item != {}}
+
+
+def load_preset(path: Path) -> PresetConfig:
+    """Load and validate a named tuning preset.
+
+    Args:
+        path: YAML preset path, usually under ``configs/presets``.
+
+    Returns:
+        A validated :class:`PresetConfig` overlay.
+
+    Raises:
+        ConfigError: If the file cannot be read or contains unknown or invalid fields.
+    """
+    preset_path = Path(path).resolve()
+    if not preset_path.is_file():
+        raise ConfigError(f"preset file does not exist: {preset_path}")
+    payload = _read_yaml(preset_path)
+    return _load_model(PresetConfig, payload, preset_path)
+
+
+def apply_preset(config: AppConfig, preset: PresetConfig) -> AppConfig:
+    """Overlay a validated preset on a complete configuration.
+
+    Only explicitly set preset fields are applied, so omitted fields keep the base value. The
+    merged document is validated again, which catches combinations that are individually valid but
+    inconsistent after the overlay.
+    """
+    updates = _prune_empty(preset.model_dump(mode="json", exclude_none=True))
+    if not updates:
+        raise ConfigError("preset does not set any values")
+    merged = _deep_merge(config.model_dump(mode="json"), updates)
+    try:
+        return AppConfig.model_validate(merged)
+    except ValidationError as exc:
+        raise ConfigError(f"preset produced an invalid configuration:\n{exc}") from exc
+
+
+def render_config_text(config: AppConfig, *, comment: str | None = None) -> str:
+    """Serialize a validated configuration as deterministic YAML for run provenance."""
+    text = yaml.safe_dump(
+        config.model_dump(mode="json"),
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
+    if comment:
+        return f"# {comment}\n{text}"
+    return text
+
+
+def with_config(
+    loaded: LoadedConfig,
+    config: AppConfig,
+    *,
+    comment: str | None = None,
+) -> LoadedConfig:
+    """Return a loaded configuration with replaced settings and a recomputed content hash."""
+    return LoadedConfig(
+        config=config,
+        path=loaded.path,
+        config_hash=_config_hash(config, loaded.zones, loaded.workstations),
+        zones=loaded.zones,
+        zones_path=loaded.zones_path,
+        workstations=loaded.workstations,
+        workstation_paths=loaded.workstation_paths,
+        config_text=render_config_text(config, comment=comment),
+    )
+
+
 def _config_hash(
     config: AppConfig,
     zones: ZonesFile | None,
@@ -357,12 +519,18 @@ def _config_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def load_config(path: Path, *, check_files: bool = True) -> LoadedConfig:
+def load_config(
+    path: Path,
+    *,
+    check_files: bool = True,
+    preset: PresetConfig | None = None,
+) -> LoadedConfig:
     """Load and validate a YAML run configuration and its context files.
 
     Args:
         path: Path to the root YAML configuration.
         check_files: When true, referenced zone/workstation files must exist.
+        preset: Optional tuning overlay applied after the base configuration validates.
 
     Returns:
         A :class:`LoadedConfig` with resolved paths and a deterministic content hash.
@@ -434,6 +602,9 @@ def load_config(path: Path, *, check_files: bool = True) -> LoadedConfig:
     if len(ids) != len(set(ids)):
         raise ConfigError("workstation ids must be unique across configured files")
 
+    if preset is not None:
+        config = apply_preset(config, preset)
+
     return LoadedConfig(
         config=config,
         path=config_path,
@@ -442,4 +613,15 @@ def load_config(path: Path, *, check_files: bool = True) -> LoadedConfig:
         zones_path=zones_path,
         workstations=tuple(workstations),
         workstation_paths=tuple(workstation_paths),
+        config_text=(
+            render_config_text(
+                config,
+                comment=(
+                    f"Effective Lumen configuration: {config_path.name} with a named preset "
+                    "overlay."
+                ),
+            )
+            if preset is not None
+            else None
+        ),
     )

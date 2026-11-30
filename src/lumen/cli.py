@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Annotated
 import typer
 
 from lumen import __version__
-from lumen.config import ConfigError, get_settings, load_config
+from lumen.config import ConfigError, PresetConfig, get_settings, load_config, load_preset
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
 from lumen.demo import DemoError, run_demo
@@ -28,6 +29,7 @@ from lumen.eval import (
     render_review_table,
     write_report,
 )
+from lumen.eval.bench import run_bench, write_bench_report
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
@@ -80,6 +82,25 @@ def _resolve_config_path(explicit: Path | None, default_relative: str) -> Path:
     )
 
 
+_PRESET_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def _load_preset_by_name(name: str) -> PresetConfig:
+    """Resolve and load a named preset from configs/presets."""
+    normalized = name.strip()
+    if not _PRESET_NAME.fullmatch(normalized):
+        _fail(
+            f"Invalid preset name {name!r}; use lowercase letters, digits, '-', or '_'."
+        )
+    root = _repo_root()
+    if root is None:
+        _fail("Preset directory was not found. Run from the repository root.")
+    path = root / "configs" / "presets" / f"{normalized}.yaml"
+    if not path.is_file():
+        _fail(f"Preset {normalized!r} was not found at {path}")
+    return load_preset(path)
+
+
 def _is_loopback_host(host: str) -> bool:
     """Return true for localhost and loopback IP literals."""
     normalized = host.strip().lower()
@@ -112,6 +133,13 @@ def run(
             help="YAML run configuration; defaults to configs/default.yaml.",
         ),
     ] = None,
+    preset: Annotated[
+        str | None,
+        typer.Option(
+            "--preset",
+            help="Named tuning preset from configs/presets (fast, balanced, or accurate).",
+        ),
+    ] = None,
     start_time: Annotated[
         str | None,
         typer.Option(
@@ -136,7 +164,8 @@ def run(
     configure_logging(level=log_level or "INFO", fmt="json")
     config_path = _resolve_config_path(config, "configs/default.yaml")
     try:
-        loaded = load_config(config_path)
+        preset_config = _load_preset_by_name(preset) if preset is not None else None
+        loaded = load_config(config_path, preset=preset_config)
         configure_logging(
             level=log_level or loaded.config.logging.level,
             fmt=loaded.config.logging.format,
@@ -192,10 +221,15 @@ def validate_config_command(
         Path,
         typer.Argument(exists=True, dir_okay=False, readable=True, help="YAML config to validate."),
     ],
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", help="Named tuning preset to apply before validation."),
+    ] = None,
 ) -> None:
     """Validate a YAML config and its referenced zones/workstations."""
     try:
-        loaded = load_config(path)
+        preset_config = _load_preset_by_name(preset) if preset is not None else None
+        loaded = load_config(path, preset=preset_config)
     except ConfigError as exc:
         _fail(str(exc))
     zone_count = len(loaded.zones.zones) if loaded.zones is not None else 0
@@ -342,6 +376,142 @@ def demo(
     if run.clips_dir is not None:
         typer.echo(f"Evidence clips: {run.clips_dir}")
     typer.echo("Open the clips in a browser or video player; head blur is applied by default.")
+
+
+@app.command()
+def bench(
+    video: Annotated[
+        Path,
+        typer.Option("--video", exists=True, dir_okay=False, readable=True, help="Recorded video."),
+    ],
+    presets: Annotated[
+        str,
+        typer.Option(
+            "--presets",
+            help="Comma-separated preset names from configs/presets.",
+        ),
+    ] = "fast,balanced,accurate",
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            dir_okay=False,
+            help="Base YAML configuration; defaults to configs/default.yaml.",
+        ),
+    ] = None,
+    coco_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--coco-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="COCO person detection ground truth (also used for phone metrics if no --phone-gt).",
+        ),
+    ] = None,
+    mot_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--mot-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="MOT gt.txt person tracking ground truth.",
+        ),
+    ] = None,
+    phone_gt: Annotated[
+        Path | None,
+        typer.Option(
+            "--phone-gt",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="COCO phone ground truth; may contain only a cell-phone category.",
+        ),
+    ] = None,
+    phone_classes: Annotated[
+        str,
+        typer.Option(
+            "--phone-classes",
+            help="Comma-separated detector class names treated as phones.",
+        ),
+    ] = "cell phone,phone",
+    out: Annotated[
+        Path,
+        typer.Option("--out", help="Markdown benchmark report path."),
+    ] = Path("reports/bench.md"),
+    max_frames: Annotated[
+        int | None,
+        typer.Option("--max-frames", min=1, help="Optional limit on processed frames."),
+    ] = None,
+    score_threshold: Annotated[
+        float,
+        typer.Option("--score-threshold", min=0.0, max=1.0),
+    ] = 0.25,
+    match_iou: Annotated[
+        float,
+        typer.Option("--match-iou", min=0.01, max=1.0),
+    ] = 0.5,
+    mot_class: Annotated[
+        int,
+        typer.Option("--mot-class", min=0),
+    ] = 1,
+    mot_min_visibility: Annotated[
+        float,
+        typer.Option("--mot-min-visibility", min=0.0, max=1.0),
+    ] = 0.0,
+    log_level: Annotated[
+        str | None,
+        typer.Option("--log-level", help="Override the configured log level."),
+    ] = None,
+) -> None:
+    """Benchmark named presets on one clip and write reports/bench.md."""
+    configure_logging(level=log_level or "INFO", fmt="json")
+    names = [name.strip() for name in presets.split(",") if name.strip()]
+    if not names:
+        _fail("At least one preset name is required.")
+    if len(names) != len(set(names)):
+        _fail("Preset names must be unique.")
+    phone_class_names = frozenset(
+        name.strip() for name in phone_classes.split(",") if name.strip()
+    )
+    if not phone_class_names:
+        _fail("At least one phone class name is required.")
+    config_path = _resolve_config_path(config, "configs/default.yaml")
+    try:
+        preset_configs = {name: _load_preset_by_name(name) for name in names}
+        loaded = load_config(config_path)
+        result = run_bench(
+            video_path=video,
+            base=loaded,
+            presets=preset_configs,
+            coco_gt=coco_gt,
+            mot_gt=mot_gt,
+            phone_gt=phone_gt,
+            score_threshold=score_threshold,
+            match_iou=match_iou,
+            mot_class=mot_class,
+            mot_min_visibility=mot_min_visibility,
+            phone_classes=phone_class_names,
+            max_frames=max_frames,
+        )
+        report_path = write_bench_report(result, out)
+    except (
+        ConfigError,
+        VideoError,
+        PerceptionError,
+        EvalError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as exc:
+        _fail(str(exc))
+    for item in result.results:
+        typer.echo(
+            f"{item.preset}: {item.runtime.processed_frames} frames, "
+            f"{item.runtime.processing_fps or 0.0:.2f} FPS, device {item.manifest.device}"
+        )
+    typer.echo(f"Report: {report_path}")
 
 
 @app.command()

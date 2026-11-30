@@ -27,6 +27,14 @@ from lumen.eval.events import (
     evaluate_events,
     temporal_iou,
 )
+from lumen.eval.phone import (
+    PHONE_BUCKETS,
+    PHONE_CLASS_NAMES,
+    PhoneBucketMetrics,
+    PhoneEvaluation,
+    evaluate_phones,
+    phone_bucket,
+)
 from lumen.eval.report import EvaluationResult, render_report, render_review_table
 from lumen.eval.reviews import (
     ReviewEvaluation,
@@ -50,12 +58,17 @@ __all__ = [
     "EventTypeMetrics",
     "LatencyStats",
     "MotBox",
+    "PHONE_BUCKETS",
+    "PHONE_CLASS_NAMES",
+    "PhoneBucketMetrics",
+    "PhoneEvaluation",
     "ReviewEvaluation",
     "RuleReviewMetrics",
     "RuntimeEvaluation",
     "TrackingEvaluation",
     "evaluate_detections",
     "evaluate_events",
+    "evaluate_phones",
     "evaluate_reviews",
     "evaluate_run",
     "evaluate_runtime",
@@ -63,6 +76,7 @@ __all__ = [
     "load_coco_ground_truth",
     "load_event_annotations",
     "load_mot_ground_truth",
+    "phone_bucket",
     "read_detections",
     "read_events",
     "read_manifest",
