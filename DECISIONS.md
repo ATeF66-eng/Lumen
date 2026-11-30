@@ -554,3 +554,30 @@ artifact is introduced. COCO `cell phone` does not cover tablets; custom weights
 `phone` class. A cadence greater than 1 reduces phone-only inference cost but also removes phone
 observations on skipped frames, so keep `every_n_frames: 1` when `possible_phone_use` persistence
 must accumulate on every frame.
+
+## D-042 - Tracking quality uses BoT-SORT without ReID and motion-only stitching
+
+- Date: 2026-11-30
+- Status: accepted
+
+A4 adds `botsort` behind the existing `Tracker` interface using Ultralytics BOTSORT. The adapter
+loads the configured tracker YAML and then forces `with_reid: false`, `model: null`, and
+`gmc_method: sparseOptFlow`, so a YAML cannot enable appearance matching or load a ReID model. No
+appearance embedding, face feature, or cross-camera state is introduced. `configs/trackers/` adds
+explicit ByteTrack and BoT-SORT YAMLs. Presets select them: `fast` uses ByteTrack, `balanced` uses
+BoT-SORT, and `accurate` uses BoT-SORT with stitching.
+
+Stitching is optional and off by default. It joins a new track id to a recently lost id only when
+the video-time gap is at most `max_gap_s` (default 2.0), the constant-velocity predicted centre is
+within `max_dist_person_heights` (default 1.5), and width/height similarity is at least
+`min_size_similarity` (default 0.5). It uses only time and box geometry and holds state per tracker
+instance, so it cannot merge across cameras. Merged detections keep the established id and record
+the replaced id in `stitched_from`. `TrackStitcher` requires `video_time_s`; it raises rather than
+assuming a frame rate.
+
+The annotated HUD now shows `People in frame: N` from per-frame person detections. `lumen bench`
+reports unique person tracks and fragmentation both before and after stitching; the before count
+is recovered from `stitched_from`, not from a second tracker pass. The schema becomes `1.3` for the
+additive optional `stitched_from` field; readers accept `1.0`-`1.3`. `configs/default.yaml` is
+unchanged. Real fragmentation gains remain unmeasured until MOT person tracks on a real clip are
+supplied; the bench reports `not evaluated` without them.

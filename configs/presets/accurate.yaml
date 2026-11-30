@@ -1,5 +1,7 @@
 # Named preset: accurate.
-# Largest detector and inference size with a higher sampling rate than the default.
+# Largest detector and inference size with a higher sampling rate than the default. BoT-SORT adds
+# sparse-optical-flow global motion compensation with ReID disabled, and motion-only stitching
+# joins short tracking gaps. Stitching uses time and box geometry only.
 # Apply with `lumen run --preset accurate`; values override the base configuration.
 ingestion:
   target_fps: 10.0
@@ -7,3 +9,11 @@ perception:
   detector:
     model: yolo11m.pt
     imgsz: 1280
+  tracker:
+    backend: botsort
+    tracker_yaml: configs/trackers/botsort_lumen.yaml
+    stitching:
+      enabled: true
+      max_gap_s: 2.0
+      max_dist_person_heights: 1.5
+      min_size_similarity: 0.5

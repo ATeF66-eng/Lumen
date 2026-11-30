@@ -474,7 +474,11 @@ def run_ingestion(
                     margin_px=config.perception.detector.edge_margin_px,
                 )
                 tracker_started = perf_counter()
-                tracked = tracker.update(native_detections, frame=sample.original)
+                tracked = tracker.update(
+                    native_detections,
+                    frame=sample.original,
+                    video_time_s=sample.video_time_s,
+                )
                 tracker_ms = (perf_counter() - tracker_started) * 1000.0
                 pose_ms: float | None = None
                 if pose_estimator is not None:
@@ -538,6 +542,7 @@ def run_ingestion(
                                 bbox=detection.bbox,
                                 confidence=detection.confidence,
                                 track_id=detection.track_id,
+                                stitched_from=detection.stitched_from,
                                 model=detection.model,
                                 phone_confirmation=detection.phone_confirmation,
                             )

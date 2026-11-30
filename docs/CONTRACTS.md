@@ -5,13 +5,15 @@ update the schemas, this document, and the tests together.
 
 ## 1. Schema version and provenance
 
-Phase 1 emits `schema_version: "1.2"` records. Readers accept `"1.0"`, `"1.1"`, and `"1.2"`;
-the bumps are additive. Public contracts live in `src/lumen/schemas.py` and are exported to
-`schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera motion fields on
+Phase 1 emits `schema_version: "1.3"` records. Readers accept `"1.0"`, `"1.1"`, `"1.2"`, and
+`"1.3"`; the bumps are additive. Public contracts live in `src/lumen/schemas.py` and are exported
+to `schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera motion fields on
 `CameraMetadata` and the optional `camera_motion` statistics object on `RunManifest`. The `1.2`
 addition is the optional `phone_confirmation` object on `Detection` and `DetectionRecord`; the raw
-class name, bbox, and confidence are unchanged. Existing fields keep their meaning, and readers of
-older versions treat `phone_confirmation` as absent.
+class name, bbox, and confidence are unchanged. The `1.3` addition is the optional `stitched_from`
+id on `Detection` and `DetectionRecord`; it records a motion-only tracklet merge and is never an
+appearance embedding. Existing fields keep their meaning, and readers of older versions treat
+new optional fields as absent.
 
 Every record that describes a moment in a video carries:
 
@@ -178,14 +180,14 @@ model identities, FPS, start/end, device, seed, Python/platform, output paths, a
 `camera_motion`.
 
 Model versions are `null` until a backend reports them. A YOLO checkpoint reports
-`sha256:<12 hex>` of the local weight file as its content identity; ByteTrack has no weight version
-and reports `null`. A pose model appears only when `perception.pose.enabled` is true, so the
-manifest never claims output that was not produced.
+`sha256:<12 hex>` of the local weight file as its content identity; ByteTrack and BoT-SORT have no
+weight version and report `null`. A pose model appears only when `perception.pose.enabled` is true,
+so the manifest never claims output that was not produced.
 
 Manifest counts are run summaries: `frames` and `detections` are totals, `tracked_persons` counts
-distinct temporary person track ids (not per-frame detections), `phones` counts detections whose
-class is in the configured phone-class list, `poses` counts frame-level keypoint records, and
-`feature_windows` counts emitted movement feature rows.
+distinct temporary person track ids after optional stitching (not per-frame detections), `phones`
+counts detections whose class is in the configured phone-class list, `poses` counts frame-level
+keypoint records, and `feature_windows` counts emitted movement feature rows.
 
 ### `lumen.perception.base`
 
@@ -197,6 +199,8 @@ space of the frame it receives and exposes `model_info`. A tracker preserves non
 unchanged, assigns per-camera ids only to person detections, and can be reset at run boundaries. A
 pose estimator receives tracked detections, returns keypoints for tracked persons only, and omits
 people without a usable pose. Keypoints that are not visible stay null with visibility `0.0`.
+`Tracker.update` also receives the frame's `video_time_s`; backends that do not need time may
+ignore it, while motion-only stitching uses it to enforce a maximum gap.
 
 `PhoneDetector` is an optional Protocol for the tiled and hand-ROI passes. It receives a crop (or a
 full-frame tile) and a phone-only class list, plus the crop's native `region`; it returns boxes in
@@ -211,8 +215,22 @@ at the lowest configured class threshold; exact per-class thresholds are applied
 `detect_phones` runs a phone-only pass on a tile or wrist crop with an explicit confidence, class
 list, and inference size. COCO `cell phone` does not cover tablets; custom weights may expose a
 `phone` class instead. `ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are
-tracked. Unsupported tracker backends fail with a clear `PerceptionError` instead of silently
-falling back.
+tracked. `BotSortTracker` adapts Ultralytics' BoT-SORT with `with_reid` forced to `false` and
+`gmc_method` forced to `sparseOptFlow`, so no appearance embedding is computed, stored, or compared
+even if a YAML requests one. Tracker YAMLs live under `configs/trackers/`; bare names still resolve
+to Ultralytics' packaged configuration. Unsupported tracker backends fail with a clear
+`PerceptionError` instead of silently falling back.
+
+### `lumen.perception.stitching`
+
+`TrackStitcher` wraps a tracker when `perception.tracker.stitching.enabled` is true. It merges a
+newly assigned person id into a recently lost id only when the elapsed video time is at most
+`max_gap_s`, the constant-velocity predicted centre is within `max_dist_person_heights` person
+heights, and the width/height similarity is at least `min_size_similarity`. It uses no appearance
+features and holds state per tracker instance, so merges never cross cameras. Merged detections keep
+the established id and carry the replaced id in `stitched_from`. Stitching is off by default and
+requires `video_time_s`; it raises `PerceptionError` rather than guessing time. `reset` clears both
+stitching state and the wrapped tracker.
 
 ### `lumen.perception.pose`
 
@@ -275,9 +293,10 @@ Input: native frame, `FrameResult`, head-blur config. Output: rendered native fr
 
 Head blur uses visible face keypoints when pose is available and otherwise falls back to the top
 fraction of each person box. It runs before boxes and labels are drawn. Labels show temporary
-track id, class, and detector confidence; the HUD shows camera, video time, and the wall-clock
-timestamp or an explicit "unavailable" line. Annotated video is encoded at the effective
-processing FPS, so playback duration matches the sampled run.
+track id, class, and detector confidence; the HUD shows camera, video time, the wall-clock
+timestamp or an explicit "unavailable" line, and `People in frame: N` from that frame's person
+detections. Annotated video is encoded at the effective processing FPS, so playback duration
+matches the sampled run.
 
 ### `lumen.pipeline.run`
 
@@ -290,7 +309,7 @@ and `manifest.json`.
 `frames.jsonl` contains one `FrameResult` per processed frame with detections and keypoints
 embedded. `detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame
 and timestamp context for filtering and evaluation; it carries the same optional phone
-confirmation metadata while the raw phone class, bbox, and confidence stay unchanged.
+confirmation and `stitched_from` metadata while the raw class, bbox, and confidence stay unchanged.
 `features.jsonl` contains one
 `MovementFeatures` row per completed track window when `perception.features.enabled` is true.
 `events.jsonl` is written whenever JSONL output is enabled, even when no zones are configured or
@@ -325,8 +344,10 @@ assignment maximizes matched detection counts. Event matching is one-to-one per 
 temporal IoU, with an optional zone/workstation scope, and delay is candidate start minus labeled
 start. Predictions outside the ground-truth frames or category list are counted and excluded
 rather than matched. Review precision is `confirmed / (confirmed + dismissed)`; `pending` and
-`uncertain` are reported but excluded from the denominator. Missing ground truth yields an explicit
-"not evaluated" section, never a fabricated score.
+`uncertain` are reported but excluded from the denominator. The preset benchmark reports track
+fragmentation both before and after motion-only stitching by recovering replaced ids from
+`stitched_from`; it never invents accuracy when labels are missing. Missing ground truth yields an
+explicit "not evaluated" section, never a fabricated score.
 
 ### `lumen.context.zones`
 
@@ -536,13 +557,14 @@ them.
 Detector.detect(frame, *, frame_index, camera_id) -> list[Detection]
 PhoneDetector.detect_phones(frame, *, confidence, class_names, region, frame_index, camera_id)
     -> list[Detection]  # optional; boxes in crop pixels
-Tracker.update(detections, *, frame=None) -> list[Detection]  # track_id populated
+Tracker.update(detections, *, frame=None, video_time_s=None) -> list[Detection]
+    # track_id populated; video_time_s required only by motion-only stitching
 PoseEstimator.estimate(frame, *, detections, frame_index, camera_id) -> list[Keypoints]
 ```
 
-Backends must be swappable (YOLO/ByteTrack first; RT-DETR/RTMPose/BoT-SORT later). Tests use
-`FakeDetector`/`FakeTracker`/`FakePose` and never require weights, network, or a GPU. ByteTrack
-requires the small `lap` dependency; it is declared in `pyproject.toml`.
+Backends must be swappable (YOLO/ByteTrack/BoT-SORT now; RT-DETR/RTMPose later). Tests use
+`FakeDetector`/`FakeTracker`/`FakePose` and never require weights, network, or a GPU. ByteTrack and
+BoT-SORT require the small `lap` dependency; it is declared in `pyproject.toml`.
 
 ## 7. Movement feature contract (M6+)
 

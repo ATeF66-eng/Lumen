@@ -195,9 +195,10 @@ class FakeTracker:
         detections: list[Detection],
         *,
         frame: np.ndarray | None = None,
+        video_time_s: float | None = None,
     ) -> list[Detection]:
         """Assign stable track ids to person detections and leave other classes unchanged."""
-        del frame
+        del frame, video_time_s
         persons = [detection for detection in detections if detection.class_name == "person"]
         others = [detection for detection in detections if detection.class_name != "person"]
 

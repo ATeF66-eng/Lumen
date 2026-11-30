@@ -1,5 +1,5 @@
 # Named preset: fast.
-# Matches the current default detector size, inference size, and sampling rate.
+# Matches the current default detector size, inference size, sampling rate, and ByteTrack tracker.
 # Apply with `lumen run --preset fast`; values override the base configuration.
 ingestion:
   target_fps: 5.0
@@ -7,3 +7,6 @@ perception:
   detector:
     model: yolo11n.pt
     imgsz: 640
+  tracker:
+    backend: bytetrack
+    tracker_yaml: configs/trackers/bytetrack_lumen.yaml

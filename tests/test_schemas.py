@@ -363,10 +363,12 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     frame_schema = json.loads(first_bytes["frame_result.json"])
     assert frame_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     schema_version = frame_schema["properties"]["schema_version"]
-    assert schema_version["default"] == "1.2"
-    assert schema_version["enum"] == ["1.0", "1.1", "1.2"]
+    assert schema_version["default"] == "1.3"
+    assert schema_version["enum"] == ["1.0", "1.1", "1.2", "1.3"]
     assert "detection_record.json" in first_bytes
     assert "phone_confirmation.json" in first_bytes
+    detection_schema = json.loads(first_bytes["detection.json"])
+    assert detection_schema["properties"]["stitched_from"]["default"] is None
     phone_schema = json.loads(first_bytes["phone_confirmation.json"])
     assert phone_schema["properties"]["mode"]["enum"] == [
         "full_frame",

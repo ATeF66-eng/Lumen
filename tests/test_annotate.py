@@ -11,7 +11,7 @@ import pytest
 
 from lumen.config import HeadBlurConfig
 from lumen.perception import fake_keypoints
-from lumen.pipeline.annotate import AnnotationWriter, annotate_frame, blur_heads
+from lumen.pipeline.annotate import AnnotationWriter, _hud_lines, annotate_frame, blur_heads
 from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource
 
 MODEL = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
@@ -86,6 +86,27 @@ def test_annotate_frame_draws_person_box_and_hud() -> None:
     assert green.sum() > 0
     assert rendered[6, 6].tolist() == [20, 20, 20]
     assert not np.array_equal(rendered, frame)
+
+
+def test_hud_reports_people_in_frame_from_person_detections() -> None:
+    result = frame_result(
+        [
+            person((10.0, 20.0, 50.0, 100.0)),
+            person((60.0, 20.0, 100.0, 100.0)),
+            Detection(
+                class_id=67,
+                class_name="cell phone",
+                bbox=(20.0, 30.0, 30.0, 40.0),
+                confidence=0.8,
+                track_id=None,
+                model=MODEL,
+            ),
+        ]
+    )
+
+    lines = _hud_lines(result)
+    assert "People in frame: 2" in lines
+    assert _hud_lines(frame_result([]))[-1] == "People in frame: 0"
 
 
 def test_annotation_writer_creates_a_readable_h264_video(tmp_path: Path) -> None:

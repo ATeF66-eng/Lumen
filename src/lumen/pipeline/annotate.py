@@ -55,20 +55,31 @@ def _draw_label(
     )
 
 
-def _draw_hud(frame: FrameResult, rendered: np.ndarray) -> None:
-    width = rendered.shape[1]
-    scale = max(0.45, min(1.0, width / 1280.0))
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    thickness = max(1, int(round(scale * 2)))
+def _person_count(frame: FrameResult) -> int:
+    """Count person detections in the frame, matching the benchmark's per-frame count."""
+    return sum(1 for detection in frame.detections if detection.class_name == "person")
+
+
+def _hud_lines(frame: FrameResult) -> list[str]:
+    """Return deterministic HUD text, including the per-frame person count."""
     timestamp = (
         frame.timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "Z"
         if frame.timestamp is not None
         else "wall-clock unavailable"
     )
-    lines = [
+    return [
         f"{frame.camera_id}  t={frame.video_time_s:.3f}s",
         timestamp,
+        f"People in frame: {_person_count(frame)}",
     ]
+
+
+def _draw_hud(frame: FrameResult, rendered: np.ndarray) -> None:
+    width = rendered.shape[1]
+    scale = max(0.45, min(1.0, width / 1280.0))
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    thickness = max(1, int(round(scale * 2)))
+    lines = _hud_lines(frame)
     sizes = [cv2.getTextSize(line, font, scale, thickness)[0] for line in lines]
     box_width = max(size[0] for size in sizes) + 12
     box_height = sum(size[1] for size in sizes) + 18

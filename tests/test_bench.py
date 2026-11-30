@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from lumen.cli import app
 from lumen.eval.annotations import CocoBox, CocoGroundTruth
-from lumen.eval.bench import _track_fragmentation
+from lumen.eval.bench import _person_counts, _track_fragmentation
 from lumen.eval.phone import evaluate_phones, phone_bucket
 from lumen.schemas import DetectionRecord, ModelInfo, TimestampSource
 
@@ -25,6 +25,7 @@ def _record(
     confidence: float = 0.9,
     class_name: str = "cell phone",
     track_id: int | None = None,
+    stitched_from: int | None = None,
 ) -> DetectionRecord:
     return DetectionRecord(
         run_id="bench-test",
@@ -38,6 +39,7 @@ def _record(
         bbox=bbox,
         confidence=confidence,
         track_id=track_id,
+        stitched_from=stitched_from,
         model=_FAKE_MODEL,
     )
 
@@ -69,6 +71,27 @@ def test_track_fragmentation_formula() -> None:
     assert _track_fragmentation(0, 2) == -1.0
     assert _track_fragmentation(3, None) is None
     assert _track_fragmentation(3, 0) is None
+
+
+def test_person_counts_recover_tracklets_before_stitching() -> None:
+    records = [
+        _record(0, (0, 0, 10, 10), class_name="person", track_id=1),
+        _record(1, (0, 0, 10, 10), class_name="person", track_id=1),
+        _record(2, (0, 0, 10, 10), class_name="person", track_id=1, stitched_from=2),
+        _record(3, (0, 0, 10, 10), class_name="person", track_id=1),
+    ]
+
+    assert _person_counts(records) == (1, 2)
+    assert _track_fragmentation(1, 1) == 0.0
+    assert _track_fragmentation(2, 1) == 1.0
+
+
+def test_person_counts_ignore_non_person_stitching_metadata() -> None:
+    records = [
+        _record(0, (0, 0, 10, 10), track_id=7, stitched_from=8),
+    ]
+
+    assert _person_counts(records) == (0, 0)
 
 
 def test_phone_width_buckets_and_scope() -> None:
@@ -232,6 +255,7 @@ def test_bench_reports_person_and_mot_metrics(
     assert "## Detection accuracy" in text
     assert "## Phone accuracy by width" in text
     assert "## Tracking" in text
+    assert "Track fragmentation before stitching" in text
     assert "100.0%" in text
     assert "1.000" in text
     assert "| fast | 4 | 4 | 0 | 0 | 100.0% | 100.0% |" in text

@@ -12,8 +12,9 @@ import cv2
 import pytest
 import yaml
 
-from lumen.config import ConfigError, load_config
+from lumen.config import ConfigError, TrackStitchingConfig, load_config
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
+from lumen.perception.stitching import TrackStitcher
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import (
     Detection,
@@ -784,3 +785,111 @@ def test_failed_run_writes_failed_manifest(
     assert payload["status"] == "failed"
     assert "simulated writer failure" in payload["error"]
     assert "peak_rss_mb" in payload
+
+
+def test_pipeline_persists_stitched_from_on_merged_detections(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"] = {
+        "detector": {
+            "backend": "fake",
+            "model": "fake-detector",
+            "classes": ["person", "cell phone"],
+        },
+        "tracker": {
+            "backend": "fake",
+            "stitching": {
+                "enabled": True,
+                "max_gap_s": 2.0,
+                "max_dist_person_heights": 1.5,
+                "min_size_similarity": 0.5,
+            },
+        },
+        "pose": {"enabled": False},
+        "features": {"enabled": False},
+    }
+    config_path = tmp_path / "stitch-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+    model = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
+
+    def detection(
+        bbox: tuple[float, float, float, float],
+    ) -> Detection:
+        return Detection(
+            class_id=0,
+            class_name="person",
+            bbox=bbox,
+            confidence=0.9,
+            track_id=None,
+            model=model,
+        )
+
+    class SwitchingTracker:
+        """Assign id 1 for two frames, then id 2, to exercise a stitched gap."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+            self._model_info = ModelInfo(
+                name="switching-tracker", version="1.0", backend="fake", device="cpu"
+            )
+
+        @property
+        def model_info(self) -> ModelInfo:
+            return self._model_info
+
+        def update(
+            self,
+            detections: list[Detection],
+            *,
+            frame: object = None,
+            video_time_s: float | None = None,
+        ) -> list[Detection]:
+            del frame, video_time_s
+            self.calls += 1
+            track_id = 1 if self.calls <= 2 else 2
+            return [
+                detection.model_copy(update={"track_id": track_id})
+                if detection.class_name == "person"
+                else detection
+                for detection in detections
+            ]
+
+        def reset(self) -> None:
+            self.calls = 0
+
+    detector = FakeDetector(
+        script={
+            0: [detection((5.0, 5.0, 15.0, 55.0))],
+            2: [detection((7.0, 5.0, 17.0, 55.0))],
+            4: [detection((9.0, 5.0, 19.0, 55.0))],
+        }
+    )
+    tracker = TrackStitcher(
+        SwitchingTracker(),
+        TrackStitchingConfig(enabled=True, max_gap_s=2.0, max_dist_person_heights=1.5),
+    )
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "stitch-run",
+        max_frames=3,
+        probe_container=False,
+        detector=detector,
+        tracker=tracker,
+    )
+
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    assert frames[2].detections[0].track_id == 1
+    assert frames[2].detections[0].stitched_from == 2
+
+    records = read_detections(result.detections_path)  # type: ignore[arg-type]
+    assert records[-1].track_id == 1
+    assert records[-1].stitched_from == 2
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.counts["tracked_persons"] == 1

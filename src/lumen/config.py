@@ -172,12 +172,27 @@ class PhoneDetectionConfig(_ConfigModel):
         return self
 
 
+class TrackStitchingConfig(_ConfigModel):
+    """Motion-only tracklet stitching settings.
+
+    Stitching never uses appearance embeddings. It joins a lost track to a new track only when
+    the gap, constant-velocity predicted position, and box size all fit. The feature is off by
+    default and is scoped to one tracker instance, so it cannot merge tracks across cameras.
+    """
+
+    enabled: bool = False
+    max_gap_s: float = Field(default=2.0, gt=0.0)
+    max_dist_person_heights: float = Field(default=1.5, gt=0.0)
+    min_size_similarity: float = Field(default=0.5, gt=0.0, le=1.0)
+
+
 class TrackerConfig(_ConfigModel):
     """Multi-object tracker settings."""
 
     backend: Literal["bytetrack", "botsort", "fake"] = "bytetrack"
     tracker_yaml: str = "bytetrack.yaml"
     persist: bool = False
+    stitching: TrackStitchingConfig = Field(default_factory=TrackStitchingConfig)
 
 
 class PoseConfig(_ConfigModel):
@@ -455,12 +470,22 @@ class DetectorPreset(_ConfigModel):
         return value
 
 
+class TrackStitchingPreset(_ConfigModel):
+    """Optional motion-only stitching overrides in a named preset."""
+
+    enabled: bool | None = None
+    max_gap_s: float | None = Field(default=None, gt=0.0)
+    max_dist_person_heights: float | None = Field(default=None, gt=0.0)
+    min_size_similarity: float | None = Field(default=None, gt=0.0, le=1.0)
+
+
 class TrackerPreset(_ConfigModel):
     """Optional tracker overrides in a named preset."""
 
     backend: Literal["bytetrack", "botsort", "fake"] | None = None
     tracker_yaml: str | None = None
     persist: bool | None = None
+    stitching: TrackStitchingPreset = Field(default_factory=TrackStitchingPreset)
 
 
 class PosePreset(_ConfigModel):

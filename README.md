@@ -32,7 +32,7 @@ Phase 1 is feature-complete. See [PLAN.md](PLAN.md) for milestones and acceptanc
 flowchart LR
     V["Recorded video"] --> I["Ingestion<br/>timestamp + FPS sampling"]
     I --> D["Detector<br/>YOLO or fake"]
-    D --> T["Tracker<br/>ByteTrack or fake"]
+    D --> T["Tracker<br/>ByteTrack, BoT-SORT, or fake"]
     T --> P["Pose<br/>optional"]
     P --> F["Movement features"]
     T --> C["Zones and workstation profiles"]
@@ -158,7 +158,8 @@ frames.jsonl      one FrameResult per processed frame, with detections, keypoint
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
 features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
-annotated.mp4     H.264 boxes, track IDs, confidence, and time (head blur on by default)
+annotated.mp4     H.264 boxes, track IDs, confidence, time, and per-frame person count
+                  (head blur on by default)
 clips/            one H.264 evidence clip per event (pre-roll + event + post-roll)
 keyframes/        first, peak-confidence, and last active frame per event
 manifest.json     git commit/dirty, config hash, models, FPS, start/end, device, timestamp source,
@@ -248,6 +249,33 @@ keypoints. Otherwise the person and its pose are dropped before frame/detection 
 features, and events, so a guess does not flow downstream. Partly occluded real people may be dropped;
 lower `min_visible_keypoints` or disable verification if that trade-off is unacceptable. The demo and
 existing outputs are unchanged unless a config or preset enables these filters.
+
+### Tracking quality
+
+The tracker is configurable per run and per preset. `bytetrack` remains the default. `botsort`
+adds sparse optical-flow global motion compensation for moving cameras. ReID is forced off in
+the adapter: no appearance embedding is computed, stored, or compared, and `with_reid` or `model`
+values in a YAML cannot enable it.
+
+```yaml
+perception:
+  tracker:
+    backend: bytetrack          # bytetrack | botsort | fake
+    tracker_yaml: configs/trackers/bytetrack_lumen.yaml
+    stitching:
+      enabled: false            # motion-only; off by default
+      max_gap_s: 2.0
+      max_dist_person_heights: 1.5
+      min_size_similarity: 0.5
+```
+
+Stitching merges a newly assigned id into a recently lost id only when the video-time gap,
+constant-velocity predicted position, and box size all fit. It uses no appearance features and
+one stitcher instance is bound to one tracker/camera, so merges never cross cameras. Merged
+detections keep the established id and record the replaced id in `stitched_from`. The annotated
+HUD shows `People in frame: N` from that frame's person detections, and the benchmark reports
+fragmentation before and after stitching. `configs/presets/fast.yaml` selects ByteTrack,
+`balanced` selects BoT-SORT, and `accurate` selects BoT-SORT with stitching enabled.
 
 ### Phone detection passes
 
@@ -363,18 +391,18 @@ preprocess:
 Stabilization keeps the source dimensions and writes every frame in the first frame's native
 coordinate space. Zones drawn on that first frame remain valid. Detections and stored bboxes use
 that same reference space; the pipeline does not silently rescale zones or detections. New schema
-records are `schema_version: "1.2"`; readers still accept `1.0`, `1.1`, and `1.2`.
+records are `schema_version: "1.3"`; readers still accept `1.0`, `1.1`, `1.2`, and `1.3`.
 
 ### Presets and benchmarking
 
-Named presets tune detector size, inference size, and sampling rate without changing the camera,
-rules, privacy settings, or output policy:
+Named presets tune detector size, inference size, sampling rate, and tracker choice without
+changing the camera, rules, privacy settings, or output policy:
 
-| Preset | Detector | `imgsz` | `target_fps` |
-| --- | --- | --- | --- |
-| `fast` | `yolo11n.pt` | 640 | 5 |
-| `balanced` | `yolo11s.pt` | 960 | 10 |
-| `accurate` | `yolo11m.pt` | 1280 | 10 |
+| Preset | Detector | `imgsz` | `target_fps` | Tracker |
+| --- | --- | --- | --- | --- |
+| `fast` | `yolo11n.pt` | 640 | 5 | ByteTrack |
+| `balanced` | `yolo11s.pt` | 960 | 10 | BoT-SORT |
+| `accurate` | `yolo11m.pt` | 1280 | 10 | BoT-SORT + stitching |
 
 Apply a preset to the default config or to an explicit `--config`:
 
@@ -410,10 +438,11 @@ Each preset runs in a temporary directory with annotated video and database outp
 report contains wall-clock FPS, p50/p95 per-frame latency, device, person precision/recall, phone
 precision/recall by native-pixel width (`<24`, `24-48`, `>48`), unique tracked persons versus the
 median per-frame person count, MOTA/IDF1/HOTA when MOT labels exist, and track fragmentation
-`(unique predicted person ids / unique MOT person ids) - 1`. Missing labels are reported as
-`not evaluated`; no score is synthesized. Phone labels should cover roughly 50-100 frames across
-the expected sizes; see [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for the
-COCO format. Benchmark output is gitignored and no video, weights, or labels are uploaded.
+`(unique predicted person ids / unique MOT person ids) - 1` both before and after motion-only
+stitching. Missing labels are reported as `not evaluated`; no score is synthesized. Phone labels
+should cover roughly 50-100 frames across the expected sizes; see
+[docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for the COCO format. Benchmark
+output is gitignored and no video, weights, or labels are uploaded.
 
 ### Event rules
 

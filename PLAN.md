@@ -477,7 +477,7 @@ still required under D-005.
 
 ## 7.1 Accuracy upgrade (A0-A5)
 
-Status: A0-A3 implemented on 2026-11-30. A4-A5 remain proposed; implementation waits for approval.
+Status: A0-A4 implemented on 2026-11-30. A5 remains proposed; implementation waits for approval.
 This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
 better camera handling, person precision, phone recall, and track continuity while keeping every
 event reviewable.
@@ -494,7 +494,7 @@ Baseline rules for this upgrade:
   annotated video and evidence clips may be written.
 - Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
   dependency.
-- If a schema changes, bump `schema_version` additively (currently `1.2`) and regenerate
+- If a schema changes, bump `schema_version` additively (currently `1.3`) and regenerate
   `schemas/*.json`. Update README, `docs/RULES.md`, and `docs/CONTRACTS.md` with each changed
   contract.
 
@@ -655,6 +655,8 @@ skips phone-only inference frames; keep it at 1 when the rule must accumulate on
 
 ### A4 - Tracking quality
 
+Status: complete on 2026-11-30.
+
 Deliverables:
 
 - Implement `botsort` behind the existing `Tracker` interface with Ultralytics BOTSORT,
@@ -678,6 +680,17 @@ Acceptance criteria:
 - Bench reports fragmentation before/after and the overlay shows the count; schema changes are
   bumped/exported.
 - `pytest` and `ruff` pass; commit and push.
+
+Implementation notes: `BotSortTracker` forces `with_reid: false`, `model: null`, and
+`gmc_method: sparseOptFlow` after loading the YAML, so appearance matching cannot be enabled by
+configuration. `configs/trackers/bytetrack_lumen.yaml` and `botsort_lumen.yaml` provide explicit
+presets; `fast` selects ByteTrack, `balanced` selects BoT-SORT, and `accurate` adds motion-only
+stitching. Stitching is off by default and uses `video_time_s`, a constant-velocity predicted
+centre, normalized distance, and width/height similarity. It never shares state across tracker
+instances. Merged detections carry `stitched_from`; the schema is `1.3` and readers accept
+`1.0`-`1.3`. The annotated HUD shows `People in frame: N`, and `lumen bench` reports fragmentation
+before and after stitching. Real fragmentation gains remain unmeasured until MOT person tracks are
+supplied.
 
 ### A5 - Performance and hardware
 

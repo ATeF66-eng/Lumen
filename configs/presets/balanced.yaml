@@ -1,5 +1,6 @@
 # Named preset: balanced.
-# Larger detector and inference size with a higher sampling rate than the default.
+# Larger detector and inference size with a higher sampling rate than the default. BoT-SORT adds
+# sparse-optical-flow global motion compensation with ReID disabled.
 # Apply with `lumen run --preset balanced`; values override the base configuration.
 ingestion:
   target_fps: 10.0
@@ -7,3 +8,6 @@ perception:
   detector:
     model: yolo11s.pt
     imgsz: 960
+  tracker:
+    backend: botsort
+    tracker_yaml: configs/trackers/botsort_lumen.yaml

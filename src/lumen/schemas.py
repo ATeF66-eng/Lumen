@@ -1,6 +1,6 @@
 """Pydantic contracts shared by ingestion, perception, events, storage, and the API.
 
-Phase 1 emits schema version ``1.2``. Records are intentionally explicit: unknown values are
+Phase 1 emits schema version ``1.3``. Records are intentionally explicit: unknown values are
 ``null`` rather than guessed, and every record that describes a moment in a video carries its
 camera, video time, and timestamp provenance.
 """
@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.2"
-SchemaVersion = Literal["1.0", "1.1", "1.2"]
+SCHEMA_VERSION = "1.3"
+SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3"]
 DEFAULT_MOTION_THRESHOLD_PX = 3.0
 
 COCO_KEYPOINT_NAMES: tuple[str, ...] = (
@@ -225,6 +225,11 @@ class Detection(LumenModel):
 
     ``phone_confirmation`` is optional and only present on raw cell-phone detections that reached
     the temporal confirmation threshold. The raw class name, bbox, and confidence stay unchanged.
+
+    ``stitched_from`` is optional and only present on person detections whose newly assigned
+    tracker id was merged into a recently lost track by motion-only stitching. It records the
+    replaced (newer) id so offline evaluation can count tracklets before stitching. It is never
+    an appearance embedding and never links tracks across cameras.
     """
 
     class_id: int | None = Field(default=None, ge=0)
@@ -232,6 +237,7 @@ class Detection(LumenModel):
     bbox: tuple[float, float, float, float]
     confidence: float = Field(ge=0.0, le=1.0)
     track_id: int | None = Field(default=None, ge=0)
+    stitched_from: int | None = Field(default=None, ge=0)
     model: ModelInfo
     phone_confirmation: PhoneConfirmation | None = None
 

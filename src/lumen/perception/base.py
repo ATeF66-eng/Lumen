@@ -76,8 +76,13 @@ class Tracker(Protocol):
         detections: list[Detection],
         *,
         frame: np.ndarray | None = None,
+        video_time_s: float | None = None,
     ) -> list[Detection]:
-        """Assign track ids and return detections, preserving non-tracked classes."""
+        """Assign track ids and return detections, preserving non-tracked classes.
+
+        ``video_time_s`` is the source video time of the frame. Trackers that do not need time may
+        ignore it; motion-only stitching uses it to enforce a wall-clock gap.
+        """
         ...
 
     def reset(self) -> None:

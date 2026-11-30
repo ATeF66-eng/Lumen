@@ -340,7 +340,7 @@ def test_phone_detection_config_is_loaded_and_validated(
 def test_config_accepts_current_schema_version(
     config_path: Path, config_payload: dict[str, Any]
 ) -> None:
-    for version in ("1.1", "1.2"):
+    for version in ("1.1", "1.2", "1.3"):
         payload = copy.deepcopy(config_payload)
         payload["schema_version"] = version
         write_config(config_path.parent, payload)
@@ -385,6 +385,44 @@ def test_invalid_phone_detection_preset_is_rejected(config_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="confirmation_hits"):
         apply_preset(base.config, preset)
+
+
+def test_tracker_and_stitching_preset_overrides(config_path: Path) -> None:
+    base = load_config(config_path)
+    preset = PresetConfig.model_validate(
+        {
+            "perception": {
+                "tracker": {
+                    "backend": "botsort",
+                    "tracker_yaml": "configs/trackers/botsort_lumen.yaml",
+                    "stitching": {
+                        "enabled": True,
+                        "max_gap_s": 1.0,
+                        "max_dist_person_heights": 2.0,
+                        "min_size_similarity": 0.6,
+                    },
+                }
+            }
+        }
+    )
+
+    merged = apply_preset(base.config, preset)
+
+    tracker = merged.perception.tracker
+    assert tracker.backend == "botsort"
+    assert tracker.tracker_yaml == "configs/trackers/botsort_lumen.yaml"
+    assert tracker.stitching.enabled is True
+    assert tracker.stitching.max_gap_s == pytest.approx(1.0)
+    assert tracker.stitching.max_dist_person_heights == pytest.approx(2.0)
+    assert tracker.stitching.min_size_similarity == pytest.approx(0.6)
+
+
+def test_stitching_is_off_by_default(config_path: Path) -> None:
+    tracker = load_config(config_path).config.perception.tracker
+    assert tracker.stitching.enabled is False
+    assert tracker.stitching.max_gap_s == pytest.approx(2.0)
+    assert tracker.stitching.max_dist_person_heights == pytest.approx(1.5)
+    assert tracker.stitching.min_size_similarity == pytest.approx(0.5)
 
 
 def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:
@@ -556,11 +594,11 @@ def test_repository_configs_are_valid(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "model", "imgsz", "target_fps"),
+    ("name", "model", "imgsz", "target_fps", "tracker", "stitching"),
     [
-        ("fast", "yolo11n.pt", 640, 5.0),
-        ("balanced", "yolo11s.pt", 960, 10.0),
-        ("accurate", "yolo11m.pt", 1280, 10.0),
+        ("fast", "yolo11n.pt", 640, 5.0, "bytetrack", False),
+        ("balanced", "yolo11s.pt", 960, 10.0, "botsort", False),
+        ("accurate", "yolo11m.pt", 1280, 10.0, "botsort", True),
     ],
 )
 def test_presets_apply_and_validate(
@@ -568,6 +606,8 @@ def test_presets_apply_and_validate(
     model: str,
     imgsz: int,
     target_fps: float,
+    tracker: str,
+    stitching: bool,
 ) -> None:
     root = Path(__file__).resolve().parents[1]
     preset = load_preset(root / "configs" / "presets" / f"{name}.yaml")
@@ -576,6 +616,10 @@ def test_presets_apply_and_validate(
     assert loaded.config.ingestion.target_fps == target_fps
     assert loaded.config.perception.detector.model == model
     assert loaded.config.perception.detector.imgsz == imgsz
+    assert loaded.config.perception.tracker.backend == tracker
+    assert loaded.config.perception.tracker.stitching.enabled is stitching
+    tracker_yaml = root / loaded.config.perception.tracker.tracker_yaml
+    assert tracker_yaml.is_file()
     assert loaded.config.camera.id == "cam01"
     assert loaded.config_text is not None
     assert "Effective Lumen configuration" in loaded.config_text

@@ -57,8 +57,10 @@ class BenchPresetResult:
     phone: PhoneEvaluation | None
     tracking: TrackingEvaluation | None
     tracked_persons: int
+    tracked_persons_before_stitching: int
     median_person_count: float | None
     track_fragmentation: float | None
+    track_fragmentation_before_stitching: float | None
 
 
 @dataclass(frozen=True)
@@ -117,25 +119,47 @@ def _read_frame_indices(path: Path | None) -> set[int]:
     return indices
 
 
-def _person_summary(
-    records: list[DetectionRecord],
-    frames_path: Path | None,
-) -> tuple[int, float | None]:
-    """Return unique predicted person ids and the median person count per processed frame."""
-    person_ids: set[int] = set()
-    counts: Counter[int] = Counter()
+def _person_counts(records: list[DetectionRecord]) -> tuple[int, int]:
+    """Return unique predicted person ids after and before motion-only stitching.
+
+    Stitched detections keep the established id and record the replaced new id in
+    ``stitched_from``. The union of both sets therefore recovers the raw tracklet count without
+    storing appearance features or a second tracker pass.
+    """
+    after: set[int] = set()
+    before: set[int] = set()
     for record in records:
         if record.class_name != "person":
             continue
         if record.track_id is not None:
-            person_ids.add(record.track_id)
+            after.add(record.track_id)
+            before.add(record.track_id)
+        if record.stitched_from is not None:
+            before.add(record.stitched_from)
+    return len(after), len(before)
+
+
+def _person_summary(
+    records: list[DetectionRecord],
+    frames_path: Path | None,
+) -> tuple[int, int, float | None]:
+    """Return person ids after/before stitching and the median person count per processed frame."""
+    counts: Counter[int] = Counter()
+    for record in records:
+        if record.class_name != "person":
+            continue
         counts[record.frame_index] += 1
 
+    tracked_persons, tracked_persons_before = _person_counts(records)
     frame_indices = _read_frame_indices(frames_path)
     if not frame_indices:
         frame_indices = set(counts)
     per_frame = [float(counts.get(frame, 0)) for frame in sorted(frame_indices)]
-    return len(person_ids), (float(median(per_frame)) if per_frame else None)
+    return (
+        tracked_persons,
+        tracked_persons_before,
+        float(median(per_frame)) if per_frame else None,
+    )
 
 
 def _track_fragmentation(
@@ -273,7 +297,9 @@ def run_bench(
                 if mot_ground_truth is not None
                 else None
             )
-            tracked_persons, median_person_count = _person_summary(records, frames_path)
+            tracked_persons, tracked_persons_before, median_person_count = _person_summary(
+                records, frames_path
+            )
             mot_tracks = (
                 len({box.track_id for box in mot_ground_truth})
                 if mot_ground_truth is not None
@@ -288,8 +314,12 @@ def run_bench(
                     phone=phone,
                     tracking=tracking,
                     tracked_persons=tracked_persons,
+                    tracked_persons_before_stitching=tracked_persons_before,
                     median_person_count=median_person_count,
                     track_fragmentation=_track_fragmentation(tracked_persons, mot_tracks),
+                    track_fragmentation_before_stitching=_track_fragmentation(
+                        tracked_persons_before, mot_tracks
+                    ),
                 )
             )
 
@@ -369,8 +399,10 @@ def _summary_rows(result: BenchResult) -> list[list[object]]:
                 _fmt(item.runtime.frame_latency.p50_ms, 2),
                 _fmt(item.runtime.frame_latency.p95_ms, 2),
                 item.tracked_persons,
+                item.tracked_persons_before_stitching,
                 _fmt(item.median_person_count, 2),
                 _fmt(item.track_fragmentation, 2),
+                _fmt(item.track_fragmentation_before_stitching, 2),
             ]
         )
     return rows
@@ -414,7 +446,9 @@ def _tracking_rows(result: BenchResult) -> list[list[object]]:
                 tracking.id_switches if tracking is not None else "n/a",
                 tracking.ground_truth_detections if tracking is not None else "n/a",
                 item.tracked_persons,
+                item.tracked_persons_before_stitching,
                 _fmt(item.track_fragmentation, 2),
+                _fmt(item.track_fragmentation_before_stitching, 2),
             ]
         )
     return rows
@@ -485,7 +519,8 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
         "",
         "FPS is wall-clock throughput for the configured pipeline with annotated video and database "
         "output disabled. Per-frame latency covers perception work only. Tracked persons are unique "
-        "temporary person ids; the median is over processed frames.",
+        "temporary person ids after optional stitching; the before column recovers raw tracker ids "
+        "from `stitched_from`. The median is over processed frames.",
         "",
         _table(
             [
@@ -496,8 +531,10 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
                 "p50 latency ms",
                 "p95 latency ms",
                 "Tracked persons",
+                "Tracked persons before stitching",
                 "Median persons/frame",
                 "Track fragmentation",
+                "Track fragmentation before stitching",
             ],
             _summary_rows(result),
         ),
@@ -566,7 +603,8 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
             "MOTA, IDF1, and HOTA follow the offline evaluator. Track fragmentation is "
             "`(unique predicted person ids / unique MOT ground-truth person ids) - 1`; `0.00` means "
             "no extra predicted ids after matching the label count, not that every association is "
-            "correct. Fragmentation requires MOT labels.",
+            "correct. Fragmentation is reported before and after motion-only stitching; both use "
+            "the same MOT labels. Fragmentation requires MOT labels.",
             "",
             _table(
                 [
@@ -577,7 +615,9 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
                     "ID switches",
                     "GT detections",
                     "Predicted person tracks",
+                    "Predicted person tracks before stitching",
                     "Track fragmentation",
+                    "Track fragmentation before stitching",
                 ],
                 _tracking_rows(result),
             ),

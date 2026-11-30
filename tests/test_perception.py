@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from lumen.config import DetectorConfig, TrackerConfig
-from lumen.perception.base import PerceptionError
 from lumen.perception.detector import model_content_version, resolve_device
 from lumen.perception.edge import filter_edge_persons, touches_frame_edge
 from lumen.perception.factory import build_detector, build_tracker
@@ -180,9 +179,54 @@ def test_factory_builds_fake_backends() -> None:
     assert tracker.model_info.name == "fake-tracker"
 
 
-def test_factory_rejects_unimplemented_botsort() -> None:
-    with pytest.raises(PerceptionError, match="not implemented"):
-        build_tracker(TrackerConfig(backend="botsort"))
+def test_botsort_disables_reid_and_uses_sparse_optical_flow() -> None:
+    pytest.importorskip("ultralytics")
+    tracker = build_tracker(
+        TrackerConfig(
+            backend="botsort",
+            tracker_yaml="configs/trackers/botsort_lumen.yaml",
+        )
+    )
+    assert tracker.model_info is not None
+    assert tracker.model_info.name == "botsort"
+    inner = tracker._tracker  # type: ignore[attr-defined]
+    assert inner.args.with_reid is False
+    assert inner.args.gmc_method == "sparseOptFlow"
+    assert inner.encoder is None
+    assert inner.gmc.method == "sparseOptFlow"
+
+
+def test_botsort_overrides_unsafe_yaml_settings(tmp_path: Path) -> None:
+    pytest.importorskip("ultralytics")
+    path = tmp_path / "botsort-unsafe.yaml"
+    path.write_text(
+        "\n".join(
+            [
+                "tracker_type: botsort",
+                "track_high_thresh: 0.25",
+                "track_low_thresh: 0.1",
+                "new_track_thresh: 0.25",
+                "track_buffer: 30",
+                "match_thresh: 0.8",
+                "fuse_score: true",
+                "gmc_method: none",
+                "proximity_thresh: 0.5",
+                "appearance_thresh: 0.8",
+                "with_reid: true",
+                "model: auto",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    tracker = build_tracker(
+        TrackerConfig(backend="botsort", tracker_yaml=str(path))
+    )
+    inner = tracker._tracker  # type: ignore[attr-defined]
+    assert inner.args.with_reid is False
+    assert inner.args.model is None
+    assert inner.args.gmc_method == "sparseOptFlow"
+    assert inner.encoder is None
+    assert inner.gmc.method == "sparseOptFlow"
 
 
 def test_resolve_device_auto_returns_a_real_device() -> None:
@@ -221,3 +265,34 @@ def test_bytetrack_assigns_a_stable_id_and_preserves_phones() -> None:
         track_ids.append(persons[0].track_id)
     assert track_ids[0] is not None
     assert len(set(track_ids)) == 1
+
+
+def test_botsort_tracks_without_reid_and_preserves_phones() -> None:
+    pytest.importorskip("ultralytics")
+    tracker = build_tracker(
+        TrackerConfig(
+            backend="botsort",
+            tracker_yaml="configs/trackers/botsort_lumen.yaml",
+        )
+    )
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    track_ids: list[int | None] = []
+    for index in range(5):
+        result = tracker.update(
+            [
+                person((10.0 + index * 2, 20.0, 50.0 + index * 2, 100.0)),
+                phone((100.0, 30.0, 120.0, 60.0)),
+            ],
+            frame=frame,
+            video_time_s=index * 0.2,
+        )
+        persons = [detection for detection in result if detection.class_name == "person"]
+        phones = [detection for detection in result if detection.class_name == "cell phone"]
+        assert len(persons) == 1
+        assert len(phones) == 1
+        assert phones[0].track_id is None
+        track_ids.append(persons[0].track_id)
+    assert track_ids[0] is not None
+    assert len(set(track_ids)) == 1
+    inner = tracker._tracker  # type: ignore[attr-defined]
+    assert inner.encoder is None
