@@ -17,6 +17,7 @@ def build_rules(
     workstations: Sequence[WorkstationProfile],
     fps: float,
     pose_enabled: bool,
+    phone_classes: Sequence[str] = ("cell phone",),
 ) -> list[Rule]:
     """Return rules that are enabled and have the context they need.
 
@@ -32,8 +33,14 @@ def build_rules(
     ):
         rules.append(ZoneEntryRule(config.zone_entry, zones))
 
-    if config.possible_phone_use.enabled and pose_enabled:
-        rules.append(PhoneUseRule(config.possible_phone_use, fps=fps))
+    if config.possible_phone_use.enabled and pose_enabled and phone_classes:
+        rules.append(
+            PhoneUseRule(
+                config.possible_phone_use,
+                fps=fps,
+                phone_classes=phone_classes,
+            )
+        )
 
     enabled_zone_ids = {zone.id for zone in zones.zones} if zones is not None else set()
 

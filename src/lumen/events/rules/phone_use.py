@@ -1,20 +1,21 @@
 """Possible-phone-use rule.
 
-The rule associates a visible cell-phone detection with a tracked person's visible wrist, using
-elbows as additional distance anchors. It reports a candidate only; it never decides that a person
-is using a phone, distracted, or unproductive.
+The rule associates a temporally confirmed cell-phone detection with a tracked person's visible
+wrist, using elbows as additional distance anchors. It reports a candidate only; it never decides
+that a person is using a phone, distracted, or unproductive.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 from lumen.config import PhoneUseConfig
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
 from lumen.events.rules.base import debounce_frames_for_seconds
 from lumen.schemas import Detection, EventType, FrameResult, Keypoint, Keypoints
 
-_PHONE_CLASS = "cell phone"
+_DEFAULT_PHONE_CLASSES: tuple[str, ...] = ("cell phone",)
 _WRIST_NAMES = ("left_wrist", "right_wrist")
 _ELBOW_NAMES = ("left_elbow", "right_elbow")
 
@@ -38,16 +39,23 @@ def _point_to_bbox_distance(point: Keypoint, bbox: tuple[float, float, float, fl
 
 
 class PhoneUseRule:
-    """Observe phone detections near visible wrist keypoints of tracked persons."""
+    """Observe confirmed phones near visible wrist keypoints of tracked persons."""
 
     rule_id = "possible_phone_use"
-    rule_version = "1.0"
+    rule_version = "2.0"
 
-    def __init__(self, config: PhoneUseConfig, *, fps: float) -> None:
+    def __init__(
+        self,
+        config: PhoneUseConfig,
+        *,
+        fps: float,
+        phone_classes: Sequence[str] = _DEFAULT_PHONE_CLASSES,
+    ) -> None:
         """Store effective parameters and convert persistence seconds to a frame streak."""
         if fps <= 0.0:
             raise ValueError("fps must be positive")
         self._config = config
+        self._phone_classes = tuple(phone_classes)
         self._policy = LifecyclePolicy(
             debounce_frames=debounce_frames_for_seconds(config.persistence_s, fps),
             hysteresis_frames=1,
@@ -55,14 +63,15 @@ class PhoneUseRule:
         )
 
     def observe(self, frame_result: FrameResult) -> list[Observation]:
-        """Return one observation per tracked person with a nearby visible phone."""
+        """Return one observation per tracked person with a nearby confirmed phone."""
         if not self._config.enabled:
             return []
 
         phones = [
             detection
             for detection in frame_result.detections
-            if detection.class_name == _PHONE_CLASS
+            if detection.class_name in self._phone_classes
+            and detection.phone_confirmation is not None
         ]
         if not phones:
             return []
@@ -79,7 +88,13 @@ class PhoneUseRule:
             keypoints = keypoints_by_track.get(person.track_id)
             if keypoints is None:
                 continue
-            observation = self._observe_person(person, keypoints, phones)
+            person_phones = [
+                phone
+                for phone in phones
+                if phone.phone_confirmation is not None
+                and phone.phone_confirmation.person_track_id == person.track_id
+            ]
+            observation = self._observe_person(person, keypoints, person_phones)
             if observation is not None:
                 observations.append(observation)
         return observations
@@ -90,6 +105,8 @@ class PhoneUseRule:
         keypoints: Keypoints,
         phones: list[Detection],
     ) -> Observation | None:
+        if not phones:
+            return None
         height = person.bbox[3] - person.bbox[1]
         if height <= 0.0:
             return None
@@ -128,6 +145,11 @@ class PhoneUseRule:
         if normalized_distance > self._config.wrist_distance_person_heights:
             return None
 
+        confirmation = phone.phone_confirmation
+        if confirmation is None:  # pragma: no cover - filtered in observe
+            return None
+        phone_height = phone.bbox[3] - phone.bbox[1]
+        phone_height_ratio = phone_height / height
         confidence = min(person.confidence, phone.confidence)
         return Observation(
             key=EventKey(rule_id=self.rule_id, track_id=person.track_id),
@@ -146,9 +168,17 @@ class PhoneUseRule:
                 "phone_confidence": phone.confidence,
                 "phone_bbox": [round(value, 3) for value in phone.bbox],
                 "anchor_keypoint": anchor.name,
+                "detection_mode": confirmation.mode,
+                "confirmation_hits": confirmation.hits,
+                "confirmation_window": confirmation.window,
+                "confirmation_wrist": confirmation.wrist,
+                "phone_height_px": round(phone_height, 3),
+                "phone_height_person_ratio": round(phone_height_ratio, 6),
             },
             context_label=(
-                f"Person track {person.track_id} had a cell-phone detection "
+                f"Person track {person.track_id} had a confirmed cell-phone detection "
+                f"(phone height {phone_height_ratio:.2f} person-heights, "
+                f"{confirmation.hits}/{confirmation.window} in {confirmation.mode} mode) "
                 f"{normalized_distance:.2f} person-heights from the {anchor.name}."
             ),
             bbox=person.bbox,

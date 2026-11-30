@@ -1,8 +1,15 @@
 """Perception contracts and backend factories."""
 
-from lumen.perception.base import Detector, PerceptionError, PoseEstimator, Tracker
+from lumen.perception.base import (
+    Detector,
+    PerceptionError,
+    PhoneDetector,
+    PoseEstimator,
+    Tracker,
+)
 from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker, fake_keypoints
+from lumen.perception.phone import PhoneConfirmationTracker, PhoneDetectionStage
 from lumen.perception.pose import PoseObservation, YoloPoseEstimator, associate_poses
 from lumen.perception.tracker import ByteTrackTracker
 
@@ -13,6 +20,9 @@ __all__ = [
     "FakePose",
     "FakeTracker",
     "PerceptionError",
+    "PhoneConfirmationTracker",
+    "PhoneDetectionStage",
+    "PhoneDetector",
     "PoseEstimator",
     "PoseObservation",
     "Tracker",

@@ -353,7 +353,7 @@ def test_movement_features_keep_unknown_values_explicit() -> None:
 
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 13
+    assert len(first) == 14
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")
@@ -363,6 +363,21 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     frame_schema = json.loads(first_bytes["frame_result.json"])
     assert frame_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     schema_version = frame_schema["properties"]["schema_version"]
-    assert schema_version["default"] == "1.1"
-    assert schema_version["enum"] == ["1.0", "1.1"]
+    assert schema_version["default"] == "1.2"
+    assert schema_version["enum"] == ["1.0", "1.1", "1.2"]
     assert "detection_record.json" in first_bytes
+    assert "phone_confirmation.json" in first_bytes
+    phone_schema = json.loads(first_bytes["phone_confirmation.json"])
+    assert phone_schema["properties"]["mode"]["enum"] == [
+        "full_frame",
+        "tiled",
+        "hand_roi",
+    ]
+    assert phone_schema["properties"]["wrist"]["enum"] == ["left", "right"]
+    assert phone_schema["required"] == [
+        "mode",
+        "person_track_id",
+        "wrist",
+        "hits",
+        "window",
+    ]

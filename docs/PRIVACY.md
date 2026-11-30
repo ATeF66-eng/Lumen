@@ -50,6 +50,11 @@ recorded video -> local process -> frames, detections, tracks, features, events
 No `.env`, API keys, tokens, or credentials are committed. The database URL and API key come from
 environment variables. Model weights are never committed.
 
+Phone-only tiled and hand-ROI inference crops, including wrist crops, are created in memory and are
+never written to disk. Runs store only detections, confirmation metadata, events, and the existing
+head-blurred evidence. No appearance embedding, face crop, or identity template is produced by
+these passes.
+
 ## 4. Evidence and head blur
 
 Rendered annotated video and evidence clips apply head blur by default:

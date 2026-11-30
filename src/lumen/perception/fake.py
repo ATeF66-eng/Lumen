@@ -42,16 +42,33 @@ def _clamp(value: float, low: float, high: float) -> float:
 class FakeDetector:
     """Deterministic detector with an optional explicit per-frame script."""
 
-    def __init__(self, script: Mapping[int, Sequence[Detection]] | None = None) -> None:
+    def __init__(
+        self,
+        script: Mapping[int, Sequence[Detection]] | None = None,
+        *,
+        phone_targets: Mapping[int, Sequence[Detection]] | None = None,
+    ) -> None:
         """Create a fake detector.
 
         Args:
-            script: Optional mapping from source frame index to detections. Missing frames yield
-                no detections. When omitted, one person box moves slowly across the frame.
+            script: Optional mapping from source frame index to full-frame detections. Missing
+                frames yield no detections. When omitted, one person box moves slowly across the
+                frame.
+            phone_targets: Optional mapping from source frame index to phone detections in native
+                full-frame coordinates. These are returned only by :meth:`detect_phones`, clipped
+                and translated into the requested tile or wrist crop.
         """
         self._script = (
             {int(index): list(detections) for index, detections in script.items()}
             if script is not None
+            else None
+        )
+        self._phone_targets = (
+            {
+                int(index): [detection.model_copy(deep=True) for detection in detections]
+                for index, detections in phone_targets.items()
+            }
+            if phone_targets is not None
             else None
         )
         self._model_info = FAKE_DETECTOR_MODEL
@@ -97,6 +114,49 @@ class FakeDetector:
                 model=self._model_info,
             )
         ]
+
+    def detect_phones(
+        self,
+        frame: np.ndarray,
+        *,
+        confidence: float,
+        class_names: Sequence[str],
+        region: tuple[int, int, int, int] | None,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Detection]:
+        """Clip native-frame phone targets to ``region`` and translate them into crop pixels."""
+        del camera_id
+        if self._phone_targets is None:
+            return []
+        height, width = frame.shape[:2]
+        left, top, right, bottom = region if region is not None else (0, 0, width, height)
+        candidates = self._phone_targets.get(frame_index, [])
+        detections: list[Detection] = []
+        for target in candidates:
+            if target.class_name not in class_names or target.confidence < confidence:
+                continue
+            x1 = max(target.bbox[0], float(left))
+            y1 = max(target.bbox[1], float(top))
+            x2 = min(target.bbox[2], float(right))
+            y2 = min(target.bbox[3], float(bottom))
+            x1 = _clamp(x1 - left, 0.0, width)
+            x2 = _clamp(x2 - left, 0.0, width)
+            y1 = _clamp(y1 - top, 0.0, height)
+            y2 = _clamp(y2 - top, 0.0, height)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            detections.append(
+                target.model_copy(
+                    deep=True,
+                    update={
+                        "bbox": (x1, y1, x2, y2),
+                        "track_id": None,
+                        "phone_confirmation": None,
+                    },
+                )
+            )
+        return detections
 
 
 @dataclass

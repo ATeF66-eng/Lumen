@@ -26,6 +26,7 @@ from lumen.schemas import (
     FrameResult,
     Keypoints,
     OccupancyWindow,
+    PhoneConfirmation,
     ReviewStatus,
     TimestampSource,
     WorkstationProfile,
@@ -78,7 +79,24 @@ def make_phone(
     *,
     bbox: tuple[float, float, float, float] = (42.0, 32.0, 52.0, 42.0),
     confidence: float = 0.8,
+    confirmed: bool = True,
+    mode: str = "full_frame",
+    person_track_id: int = 1,
+    wrist: str = "right",
+    hits: int = 3,
+    window: int = 5,
 ) -> Detection:
+    confirmation = (
+        PhoneConfirmation(
+            mode=mode,  # type: ignore[arg-type]
+            person_track_id=person_track_id,
+            wrist=wrist,  # type: ignore[arg-type]
+            hits=hits,
+            window=window,
+        )
+        if confirmed
+        else None
+    )
     return Detection(
         class_id=67,
         class_name="cell phone",
@@ -86,6 +104,7 @@ def make_phone(
         confidence=confidence,
         track_id=None,
         model=FAKE_DETECTOR_MODEL,
+        phone_confirmation=confirmation,
     )
 
 
@@ -169,6 +188,37 @@ def test_phone_rule_associates_phone_near_visible_wrist() -> None:
     assert observation.confidence_basis == "mean_min_person_phone_detection_confidence"
     assert observation.params["normalized_distance"] < 0.35
     assert observation.params["anchor_keypoint"] in {"left_wrist", "right_wrist"}
+    assert observation.params["detection_mode"] == "full_frame"
+    assert observation.params["confirmation_hits"] == 3
+    assert observation.params["confirmation_window"] == 5
+    assert observation.params["confirmation_wrist"] == "right"
+    assert observation.params["phone_height_px"] == pytest.approx(10.0)
+    assert observation.params["phone_height_person_ratio"] == pytest.approx(0.2)
+    assert "confirmed cell-phone" in observation.context_label
+    assert "phone height" in observation.context_label
+    assert "3/5" in observation.context_label
+    assert "full_frame" in observation.context_label
+    assert "person-heights" in observation.context_label
+
+
+def test_phone_rule_ignores_unconfirmed_phones() -> None:
+    rule = PhoneUseRule(PhoneUseConfig(), fps=5.0)
+    frame = make_frame(
+        detections=[make_person(), make_phone(confirmed=False)],
+        keypoints=[make_pose()],
+    )
+
+    assert rule.observe(frame) == []
+
+
+def test_phone_rule_ignores_confirmation_for_another_track() -> None:
+    rule = PhoneUseRule(PhoneUseConfig(), fps=5.0)
+    frame = make_frame(
+        detections=[make_person(track_id=1), make_phone(person_track_id=2)],
+        keypoints=[make_pose(track_id=1)],
+    )
+
+    assert rule.observe(frame) == []
 
 
 def test_phone_rule_ignores_phone_far_from_person() -> None:
@@ -621,6 +671,17 @@ def test_rule_factory_omits_rules_without_the_required_context() -> None:
             pose_enabled=True,
         )
     ] == ["possible_phone_use"]
+    assert (
+        build_rules(
+            config=EventsConfig(),
+            zones=None,
+            workstations=[],
+            fps=5.0,
+            pose_enabled=True,
+            phone_classes=(),
+        )
+        == []
+    )
 
 
 def test_rule_factory_skips_inactivity_for_excluded_profiles() -> None:

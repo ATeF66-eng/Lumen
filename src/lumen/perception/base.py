@@ -7,6 +7,7 @@ tracking and storage. A tracker only assigns temporary per-camera track ids.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -35,6 +36,29 @@ class Detector(Protocol):
         camera_id: str,
     ) -> list[Detection]:
         """Detect objects in ``frame`` and return boxes in that frame's pixel space."""
+        ...
+
+
+@runtime_checkable
+class PhoneDetector(Protocol):
+    """Optional phone-only detection boundary used by tiled and hand-ROI passes.
+
+    Returns boxes in the pixel space of ``frame``. ``region`` is the rectangle of the native
+    full frame that ``frame`` represents; real backends may ignore it, while deterministic fakes
+    use it to map scripted native-frame targets into the crop.
+    """
+
+    def detect_phones(
+        self,
+        frame: np.ndarray,
+        *,
+        confidence: float,
+        class_names: Sequence[str],
+        region: tuple[int, int, int, int] | None,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Detection]:
+        """Detect only the requested phone classes in ``frame``."""
         ...
 
 

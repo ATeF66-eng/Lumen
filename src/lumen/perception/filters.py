@@ -20,11 +20,16 @@ PERSON_CLASS = "person"
 PHONE_CLASS = "cell phone"
 
 
-def class_confidence_threshold(config: DetectorConfig, class_name: str) -> float:
+def class_confidence_threshold(
+    config: DetectorConfig,
+    class_name: str,
+    *,
+    phone_classes: Sequence[str] = (PHONE_CLASS,),
+) -> float:
     """Return the effective confidence threshold for one detector class."""
     if class_name == PERSON_CLASS and config.person_confidence is not None:
         return config.person_confidence
-    if class_name == PHONE_CLASS and config.phone_confidence is not None:
+    if class_name in phone_classes and config.phone_confidence is not None:
         return config.phone_confidence
     return config.confidence
 
@@ -40,7 +45,10 @@ def minimum_detection_confidence(config: DetectorConfig) -> float:
 
 
 def filter_class_confidences(
-    detections: Sequence[Detection], config: DetectorConfig
+    detections: Sequence[Detection],
+    config: DetectorConfig,
+    *,
+    phone_classes: Sequence[str] = (PHONE_CLASS,),
 ) -> list[Detection]:
     """Drop detections below their class-specific threshold.
 
@@ -50,7 +58,12 @@ def filter_class_confidences(
     return [
         detection
         for detection in detections
-        if detection.confidence >= class_confidence_threshold(config, detection.class_name)
+        if detection.confidence
+        >= class_confidence_threshold(
+            config,
+            detection.class_name,
+            phone_classes=phone_classes,
+        )
     ]
 
 

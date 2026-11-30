@@ -33,7 +33,7 @@ Rules are built by `lumen.events.factory.build_rules`. A rule whose prerequisite
 omitted, so a run does not create empty evidence directories for it:
 
 - `zone_entry` requires zones with `emit_entry: true`.
-- `possible_phone_use` requires pose keypoints.
+- `possible_phone_use` requires pose keypoints and at least one configured phone class.
 - `unexpected_absence` requires zones plus a workstation profile with `expected_occupancy`.
 - `inactivity_candidate` requires zones, an eligible workstation profile, and pose unless
   `require_pose: false`.
@@ -69,6 +69,29 @@ events:
 Unknown keys are rejected. Durations are in seconds; frame counts refer to processed frames at the
 effective FPS, not source frames.
 
+Phone detection has its own perception block. It is unrelated to the event timing settings above:
+
+```yaml
+perception:
+  phone_detection:
+    mode: full_frame           # full_frame | tiled | hand_roi | auto
+    class_names: ["cell phone", "phone"]
+    tile_size: 640
+    overlap: 0.2
+    every_n_frames: 1
+    roi_factor: 0.35
+    hand_roi_confidence: 0.20
+    confirmation_hits: 3
+    confirmation_window: 5
+    min_phone_height_ratio: 0.02
+    max_phone_height_ratio: 0.40
+    nms_iou: 0.5
+```
+
+At least one `class_names` entry must also appear in `perception.detector.classes` when a
+phone-only mode is selected. `hand_roi` requires `perception.pose.enabled: true`; `auto` chooses it
+only when pose is enabled.
+
 ## 3. `zone_entry`
 
 **Observes:** a tracked person whose bbox bottom-center foot point is inside an enabled zone with
@@ -86,9 +109,10 @@ zones in native pixels on the actual camera view; never rescale a zone silently.
 
 ## 4. `possible_phone_use`
 
-**Observes:** a tracked person with a visible wrist or elbow and a `cell phone` detection whose
-center is in the person's upper-body band and whose shortest distance to a visible wrist/elbow is
-at most `wrist_distance_person_heights` times the person height.
+**Observes:** a tracked person with a visible wrist and a temporally confirmed phone detection
+whose center is in the person's upper-body band and whose shortest distance to a visible wrist or
+elbow is at most `wrist_distance_person_heights` times the person height. The confirmation must
+belong to the same person track; elbows are additional distance anchors.
 
 - Scope: one event per temporary person track.
 - Confidence: mean of the per-frame minimum of person and phone detection confidence, basis
@@ -97,10 +121,34 @@ at most `wrist_distance_person_heights` times the person height.
 - Defaults: 3.0 s persistence, 0.35 person heights, 0.5 wrist visibility, 30 s cooldown.
 - Prerequisites: pose keypoints and a phone class in the detector configuration.
 
+A phone is confirmed only when the same person track and wrist side produced a plausible phone in at
+least N of the last M processed phone frames (`phone_detection.confirmation_hits` /
+`confirmation_window`, default 3 of 5). Confirmation is keyed by temporary track and wrist side;
+losing the track or wrist resets it. Raw phone boxes keep their class, bbox, and confidence; the
+confirmation is additional metadata. The rule ignores unconfirmed phones.
+
+The phone pass is selected by `perception.phone_detection.mode`:
+
+| Mode | Behavior |
+| --- | --- |
+| `full_frame` | Existing detector path; confirmation only. Conservative default. |
+| `tiled` | Overlapping phone-only tiles, native mapping, cross-tile NMS, `every_n_frames`. |
+| `hand_roi` | In-memory wrist crops of `roi_factor * person height`, phone-only pass, lower threshold. |
+| `auto` | `hand_roi` when pose is enabled, otherwise `tiled`. |
+
+Phone-only passes run after tracking and, for hand ROI, after pose association. `every_n_frames`
+applies only to those passes. Hand/ROI crops are never written to disk. When pose is unavailable
+there is no wrist key, so phones stay unconfirmed and cannot produce this event.
+
+The phone height must be between `min_phone_height_ratio` and `max_phone_height_ratio` of the
+associated person's bbox height. The event params record the mode, hits/window, confirmation wrist,
+phone height and height/person ratio, distance, anchor keypoint, phone bbox, and confidence so a
+reviewer can judge the evidence. COCO `cell phone` does not cover tablets; custom weights may expose
+a `phone` class, configured through `detector.classes` and `phone_detection.class_names`.
+
 The name is deliberately cautious. The rule does **not** decide that a person is using a phone,
 is distracted, or is unproductive. A phone on a table, in a pocket, or too small to detect is not
-a candidate. Arm posture alone is not enough. The event parameters record the observed distance,
-anchor keypoint, phone bbox, and phone confidence so a reviewer can judge the evidence.
+a candidate. Arm posture alone is not enough.
 
 ## 5. `unexpected_absence`
 

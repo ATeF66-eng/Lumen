@@ -1,6 +1,6 @@
 """Pydantic contracts shared by ingestion, perception, events, storage, and the API.
 
-Phase 1 uses schema version ``1.0``. Records are intentionally explicit: unknown values are
+Phase 1 emits schema version ``1.2``. Records are intentionally explicit: unknown values are
 ``null`` rather than guessed, and every record that describes a moment in a video carries its
 camera, video time, and timestamp provenance.
 """
@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.1"
-SchemaVersion = Literal["1.0", "1.1"]
+SCHEMA_VERSION = "1.2"
+SchemaVersion = Literal["1.0", "1.1", "1.2"]
 DEFAULT_MOTION_THRESHOLD_PX = 3.0
 
 COCO_KEYPOINT_NAMES: tuple[str, ...] = (
@@ -199,8 +199,33 @@ class CameraMetadata(LumenModel):
         return value
 
 
+class PhoneConfirmation(LumenModel):
+    """Temporal confirmation attached to a raw phone detection.
+
+    Confirmation never changes the phone class, bbox, or confidence. It records that the same
+    person track and wrist side produced a plausible phone in at least ``hits`` of the last
+    ``window`` processed phone frames.
+    """
+
+    mode: Literal["full_frame", "tiled", "hand_roi"]
+    person_track_id: int = Field(ge=0)
+    wrist: Literal["left", "right"]
+    hits: int = Field(ge=1)
+    window: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _hits_within_window(self) -> PhoneConfirmation:
+        if self.hits > self.window:
+            raise ValueError("confirmation hits must not exceed the window")
+        return self
+
+
 class Detection(LumenModel):
-    """A single object detection inside a :class:`FrameResult`."""
+    """A single object detection inside a :class:`FrameResult`.
+
+    ``phone_confirmation`` is optional and only present on raw cell-phone detections that reached
+    the temporal confirmation threshold. The raw class name, bbox, and confidence stay unchanged.
+    """
 
     class_id: int | None = Field(default=None, ge=0)
     class_name: str = Field(min_length=1)
@@ -208,6 +233,7 @@ class Detection(LumenModel):
     confidence: float = Field(ge=0.0, le=1.0)
     track_id: int | None = Field(default=None, ge=0)
     model: ModelInfo
+    phone_confirmation: PhoneConfirmation | None = None
 
     @field_validator("bbox")
     @classmethod
@@ -762,6 +788,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "keypoints": Keypoints,
     "model_info": ModelInfo,
     "movement_features": MovementFeatures,
+    "phone_confirmation": PhoneConfirmation,
     "run_manifest": RunManifest,
     "workstation_profile": WorkstationProfile,
     "zone": Zone,

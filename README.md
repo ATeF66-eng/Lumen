@@ -75,7 +75,8 @@ measurements, and review-based precision. M9 adds CI, the architecture/CLI/priva
 final demo/evaluation pass. A0 adds named accuracy presets and an offline preset benchmark. A1 adds
 `lumen camera check`, run-level global-motion reporting, and optional off-by-default preprocessing.
 A2 adds opt-in class confidence overrides, person-plausibility filters, ignore regions, and
-pose-assisted verification for low-confidence person boxes.
+pose-assisted verification for low-confidence person boxes. A3 adds phone-only tiled and hand-ROI
+passes, temporal confirmation, and size plausibility for `possible_phone_use`.
 Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
@@ -248,6 +249,54 @@ features, and events, so a guess does not flow downstream. Partly occluded real 
 lower `min_visible_keypoints` or disable verification if that trade-off is unacceptable. The demo and
 existing outputs are unchanged unless a config or preset enables these filters.
 
+### Phone detection passes
+
+Phone detection defaults to the existing full-frame detector path. Tiled and hand-ROI modes add a
+phone-only pass after tracking (and after pose association for hand ROI). They target small or
+partly occluded phones that a full-frame pass misses. Crops are held in memory only; no hand or
+person crop is written to disk.
+
+```yaml
+perception:
+  phone_detection:
+    mode: full_frame           # full_frame | tiled | hand_roi | auto
+    class_names: ["cell phone", "phone"]
+    tile_size: 640             # native pixels
+    overlap: 0.2
+    every_n_frames: 1          # phone-only passes only
+    roi_factor: 0.35           # square side / person bbox height
+    hand_roi_confidence: 0.20  # lower threshold for wrist crops
+    confirmation_hits: 3       # N of ...
+    confirmation_window: 5     # ... the last M processed phone frames
+    min_phone_height_ratio: 0.02
+    max_phone_height_ratio: 0.40
+    nms_iou: 0.5
+```
+
+- `tiled` covers the native frame with overlapping tiles, maps every box back to native pixels, and
+  merges duplicates with cross-tile NMS. `every_n_frames` controls the cadence.
+- `hand_roi` crops a square around each visible wrist sized `roi_factor` times the person bbox
+  height, runs the phone-only pass at `hand_roi_confidence`, and maps boxes back. The detector
+  resizes the crop to `imgsz`, so a small crop is effectively upscaled.
+- `auto` uses `hand_roi` when pose is enabled and otherwise `tiled`. `hand_roi` requires pose.
+- Both phone-only modes keep main-pass phone boxes and merge duplicates with the extra pass, so a
+  clear full-frame phone is not lost when a tile or wrist crop misses it.
+- A phone is confirmed only after a plausible hit in at least N of the last M processed phone
+  frames, keyed by temporary person track and wrist side. A plausible phone height must fall inside
+  the configured fraction of the associated person's bbox height. Losing the track or wrist resets
+  the history.
+- Confirmation is additive metadata on the raw `Detection`; class, bbox, and confidence are not
+  relabeled. `possible_phone_use` ignores unconfirmed phones. When pose is unavailable there is no
+  wrist key, so phones stay unconfirmed.
+- A cadence above 1 skips the extra phone-only inference on those frames and leaves their main-pass
+  phones unconfirmed. Keep `every_n_frames: 1` when phone-use persistence must accumulate on every
+  frame.
+
+At least one `class_names` entry must also be in `perception.detector.classes` for a phone-only
+mode. COCO `cell phone` does not cover tablets; custom weights may expose a `phone` class.
+Full-frame mode is the conservative default. Tiled and hand-ROI modes cost extra inference calls,
+so benchmark them on the target clip before choosing a default.
+
 ### Detector edge-confidence filter
 
 Partial people at a frame border often produce truncated, low-confidence person boxes. The edge
@@ -314,7 +363,7 @@ preprocess:
 Stabilization keeps the source dimensions and writes every frame in the first frame's native
 coordinate space. Zones drawn on that first frame remain valid. Detections and stored bboxes use
 that same reference space; the pipeline does not silently rescale zones or detections. New schema
-records are `schema_version: "1.1"`; readers still accept `1.0`.
+records are `schema_version: "1.2"`; readers still accept `1.0`, `1.1`, and `1.2`.
 
 ### Presets and benchmarking
 
@@ -394,10 +443,10 @@ events:
     require_pose: true
 ```
 
-- `possible_phone_use` requires a tracked person, a visible wrist, and a cell-phone detection whose
-  center is in the person's upper-body band and whose distance to the wrist is at most
-  `wrist_distance_person_heights` times the person height. It persists for `persistence_s` before
-  a candidate opens. It is never a statement that the person used a phone.
+- `possible_phone_use` requires a tracked person, a visible wrist, and a temporally confirmed phone
+  detection whose center is in the person's upper-body band and whose distance to the wrist is at
+  most `wrist_distance_person_heights` times the person height. It persists for `persistence_s`
+  before a candidate opens. It is never a statement that the person used a phone.
 - `unexpected_absence` is workstation-scoped. A workstation profile must declare
   `expected_occupancy`; the station must have no person foot point inside its zones for
   `threshold_s` while the trusted wall clock is inside a declared window. With a video-relative
@@ -561,8 +610,9 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
   trajectory prediction, digital twin, or machine/safety integration.
 - Events are candidates, not conclusions. Confidence values are detection/rule aggregates, not
   calibrated probabilities.
-- Phone detection is limited by phone size, occlusion, and wrist visibility. The rule observes
-  proximity, not use.
+- Phone detection is limited by phone size, occlusion, and wrist visibility. The rule observes a
+  temporally confirmed phone near a wrist, not use. COCO `cell phone` does not cover tablets, and
+  hand-ROI mode only searches near visible wrists.
 - Absence requires a trusted wall clock and an expected-occupancy window. A video-relative run
   never emits it.
 - Inactivity is disabled by default, excludes stationary tasks and allowed waits, and still needs

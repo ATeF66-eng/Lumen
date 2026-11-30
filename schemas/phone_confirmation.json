@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Temporal confirmation attached to a raw phone detection.\n\nConfirmation never changes the phone class, bbox, or confidence. It records that the same\nperson track and wrist side produced a plausible phone in at least ``hits`` of the last\n``window`` processed phone frames.",
+  "properties": {
+    "hits": {
+      "minimum": 1,
+      "title": "Hits",
+      "type": "integer"
+    },
+    "mode": {
+      "enum": [
+        "full_frame",
+        "tiled",
+        "hand_roi"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "person_track_id": {
+      "minimum": 0,
+      "title": "Person Track Id",
+      "type": "integer"
+    },
+    "window": {
+      "minimum": 1,
+      "title": "Window",
+      "type": "integer"
+    },
+    "wrist": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "title": "Wrist",
+      "type": "string"
+    }
+  },
+  "required": [
+    "mode",
+    "person_track_id",
+    "wrist",
+    "hits",
+    "window"
+  ],
+  "title": "PhoneConfirmation",
+  "type": "object"
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +120,7 @@ class YoloDetector:
                 f"{missing}; available classes: {available}"
             )
         self._class_ids = [names[name] for name in self._classes]
+        self._name_to_class_id = {name: names[name] for name in self._classes}
         self._id_to_name = {index: name for name, index in names.items()}
         path = model_path(self._model, config.model)
         self._model_info = ModelInfo(
@@ -153,14 +155,58 @@ class YoloDetector:
     ) -> list[Detection]:
         """Run YOLO inference on one frame and return detections in input-frame pixels."""
         del frame_index, camera_id
+        return self._predict(
+            frame,
+            confidence=self._confidence,
+            class_ids=self._class_ids,
+            imgsz=self._imgsz,
+            max_det=self._max_det,
+        )
+
+    def detect_phones(
+        self,
+        frame: np.ndarray,
+        *,
+        confidence: float,
+        class_names: Sequence[str],
+        region: tuple[int, int, int, int] | None,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[Detection]:
+        """Run a phone-only pass on a tile or wrist crop and return crop-local boxes."""
+        del region, frame_index, camera_id
+        class_ids = [
+            self._name_to_class_id[name]
+            for name in class_names
+            if name in self._name_to_class_id
+        ]
+        if not class_ids:
+            return []
+        return self._predict(
+            frame,
+            confidence=confidence,
+            class_ids=sorted(set(class_ids)),
+            imgsz=self._imgsz,
+            max_det=self._max_det,
+        )
+
+    def _predict(
+        self,
+        frame: np.ndarray,
+        *,
+        confidence: float,
+        class_ids: Sequence[int],
+        imgsz: int,
+        max_det: int,
+    ) -> list[Detection]:
         predict_args: dict[str, Any] = {
             "source": frame,
-            "conf": self._confidence,
+            "conf": confidence,
             "iou": self._iou,
-            "imgsz": self._imgsz,
+            "imgsz": imgsz,
             "device": self._device,
-            "max_det": self._max_det,
-            "classes": self._class_ids,
+            "max_det": max_det,
+            "classes": list(class_ids),
             "verbose": False,
         }
         if self._half:
@@ -172,7 +218,7 @@ class YoloDetector:
         if boxes is None or len(boxes) == 0:
             return []
         xyxy = boxes.xyxy.detach().cpu().numpy()
-        confidence = boxes.conf.detach().cpu().numpy()
+        confidence_values = boxes.conf.detach().cpu().numpy()
         classes = boxes.cls.detach().cpu().numpy().astype(int)
         detections: list[Detection] = []
         for index in range(len(classes)):
@@ -185,7 +231,7 @@ class YoloDetector:
                     class_id=class_id,
                     class_name=self._id_to_name.get(class_id, str(class_id)),
                     bbox=(x1, y1, x2, y2),
-                    confidence=float(confidence[index]),
+                    confidence=float(confidence_values[index]),
                     track_id=None,
                     model=self._model_info,
                 )

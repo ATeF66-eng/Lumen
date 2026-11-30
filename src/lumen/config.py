@@ -129,6 +129,49 @@ class DetectorConfig(_ConfigModel):
         return value
 
 
+class PhoneDetectionConfig(_ConfigModel):
+    """Phone-only detection passes, confirmation, and plausibility settings.
+
+    ``full_frame`` keeps the existing detector path. ``tiled`` and ``hand_roi`` run after person
+    tracking; hand ROI additionally requires pose so wrist locations are available. ``auto``
+    resolves to hand ROI when pose is enabled and tiled otherwise. Crops are memory-only and are
+    never written to disk. ``every_n_frames`` applies to the phone-only passes, not full-frame.
+    """
+
+    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] = "full_frame"
+    class_names: list[str] = Field(
+        default_factory=lambda: ["cell phone", "phone"],
+        min_length=1,
+    )
+    tile_size: int = Field(default=640, ge=32)
+    overlap: float = Field(default=0.2, ge=0.0, lt=1.0)
+    every_n_frames: int = Field(default=1, ge=1)
+    roi_factor: float = Field(default=0.35, gt=0.0, le=2.0)
+    hand_roi_confidence: float = Field(default=0.20, ge=0.0, le=1.0)
+    confirmation_hits: int = Field(default=3, ge=1)
+    confirmation_window: int = Field(default=5, ge=1)
+    min_phone_height_ratio: float = Field(default=0.02, gt=0.0, le=1.0)
+    max_phone_height_ratio: float = Field(default=0.40, gt=0.0, le=1.0)
+    nms_iou: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @field_validator("class_names")
+    @classmethod
+    def _unique_class_names(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("class_names must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def _confirmation_and_size_bounds(self) -> PhoneDetectionConfig:
+        if self.confirmation_hits > self.confirmation_window:
+            raise ValueError("confirmation_hits must not exceed confirmation_window")
+        if self.min_phone_height_ratio > self.max_phone_height_ratio:
+            raise ValueError(
+                "min_phone_height_ratio must not exceed max_phone_height_ratio"
+            )
+        return self
+
+
 class TrackerConfig(_ConfigModel):
     """Multi-object tracker settings."""
 
@@ -197,7 +240,22 @@ class PerceptionConfig(_ConfigModel):
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     pose: PoseConfig = Field(default_factory=PoseConfig)
+    phone_detection: PhoneDetectionConfig = Field(default_factory=PhoneDetectionConfig)
     features: FeatureConfig = Field(default_factory=FeatureConfig)
+
+    @model_validator(mode="after")
+    def _phone_detection_requirements(self) -> PerceptionConfig:
+        mode = self.phone_detection.mode
+        if mode == "hand_roi" and not self.pose.enabled:
+            raise ValueError("phone_detection.mode hand_roi requires pose.enabled")
+        if mode != "full_frame":
+            configured = set(self.phone_detection.class_names) & set(self.detector.classes)
+            if not configured:
+                raise ValueError(
+                    "phone_detection.mode requires at least one phone_detection.class_names "
+                    "entry in detector.classes"
+                )
+        return self
 
 
 class ZoneEntryConfig(_ConfigModel):
@@ -426,12 +484,30 @@ class FeaturePreset(_ConfigModel):
     enabled: bool | None = None
 
 
+class PhoneDetectionPreset(_ConfigModel):
+    """Optional phone-detection overrides in a named preset."""
+
+    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] | None = None
+    class_names: list[str] | None = Field(default=None, min_length=1)
+    tile_size: int | None = Field(default=None, ge=32)
+    overlap: float | None = Field(default=None, ge=0.0, lt=1.0)
+    every_n_frames: int | None = Field(default=None, ge=1)
+    roi_factor: float | None = Field(default=None, gt=0.0, le=2.0)
+    hand_roi_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    confirmation_hits: int | None = Field(default=None, ge=1)
+    confirmation_window: int | None = Field(default=None, ge=1)
+    min_phone_height_ratio: float | None = Field(default=None, gt=0.0, le=1.0)
+    max_phone_height_ratio: float | None = Field(default=None, gt=0.0, le=1.0)
+    nms_iou: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
 class PerceptionPreset(_ConfigModel):
     """Optional perception overrides in a named preset."""
 
     detector: DetectorPreset = Field(default_factory=DetectorPreset)
     tracker: TrackerPreset = Field(default_factory=TrackerPreset)
     pose: PosePreset = Field(default_factory=PosePreset)
+    phone_detection: PhoneDetectionPreset = Field(default_factory=PhoneDetectionPreset)
     features: FeaturePreset = Field(default_factory=FeaturePreset)
 
 

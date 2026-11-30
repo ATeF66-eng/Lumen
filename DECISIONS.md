@@ -516,3 +516,41 @@ frame/detection output, annotation, features, and events. This can drop partly o
 so the docs state the trade-off. A dropped detection is not evidence that a person is absent and no
 filter turns a detection into a conclusion. No appearance embeddings, identity storage, schema
 change, or new dependency is introduced.
+
+## D-041 - Phone passes add recall; confirmation is additive metadata
+
+- Date: 2026-11-30
+- Status: accepted
+
+A3 adds `perception.phone_detection` with `full_frame` (default), `tiled`, `hand_roi`, and `auto`.
+The main detector still runs for persons and phones. Tiled and hand-ROI modes add a phone-only pass
+after tracking and, for hand ROI, after pose association; main-pass phones are kept and duplicates
+are merged with native-space NMS. Tiled covers the native frame with overlapping `tile_size`/
+`overlap` tiles, and the last row/column is flush with the frame edge. Hand ROI takes in-memory
+square crops of `roi_factor * person bbox height` around visible wrists and runs the phone-only
+pass at `hand_roi_confidence` (default `0.20`); the backend's `imgsz` performs the effective
+upscale. Crops are never written to disk. `auto` expands to `hand_roi` when pose is enabled and to
+`tiled` otherwise. `every_n_frames` applies only to the extra phone-only pass; skipped frames keep
+their main-pass phones unchanged and unconfirmed.
+
+A detected phone is associated to the nearest visible wrist of a tracked person within
+`events.possible_phone_use.wrist_distance_person_heights`. Its bbox height must be inside
+`[min_phone_height_ratio, max_phone_height_ratio]` of the person bbox height (default `0.02-0.40`,
+inclusive). Plausible hits are tracked per `(temporary person track id, wrist side)` in a bounded
+window; confirmation requires `confirmation_hits` of the last `confirmation_window` processed phone
+frames (default 3 of 5). Losing the track or wrist resets the history. Confirmed phones carry a
+`PhoneConfirmation` object with mode, track, wrist, hits, and window; their raw class name, bbox,
+and confidence are unchanged. Without pose there is no wrist key, so phones remain raw and
+`possible_phone_use` does not fire. The rule consumes confirmed phones only and records mode,
+hits/window, confirmation wrist, phone height and size ratio, distance, anchor, bbox, and phone
+confidence in its params and explanation.
+
+`configs/default.yaml` is unchanged, but the effective default behavior adds confirmation, so phone
+event timing shifts by the warm-up window: the demo phone event starts at 8.4 s instead of 8.0 s and
+keeps the same 11.8 s end. This is inherent to the required confirmation behavior, not an untuned
+threshold change. The schema becomes `1.2` for the additive `PhoneConfirmation` object; readers
+accept `1.0`, `1.1`, and `1.2`. No new dependency, appearance embedding, identity storage, or crop
+artifact is introduced. COCO `cell phone` does not cover tablets; custom weights may expose a
+`phone` class. A cadence greater than 1 reduces phone-only inference cost but also removes phone
+observations on skipped frames, so keep `every_n_frames: 1` when `possible_phone_use` persistence
+must accumulate on every frame.

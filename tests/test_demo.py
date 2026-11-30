@@ -91,7 +91,11 @@ def test_demo_runs_offline_and_produces_reviewable_evidence(
     assert phone_event.confidence_basis == "mean_min_person_phone_detection_confidence"
     assert phone_event.params["persistence_s"] == pytest.approx(3.0)
     assert phone_event.params["normalized_distance"] < 0.35
-    assert phone_event.start_video_time_s == pytest.approx(8.0)
+    assert phone_event.params["detection_mode"] == "full_frame"
+    assert phone_event.params["confirmation_hits"] == 5
+    assert phone_event.params["confirmation_window"] == 5
+    assert phone_event.params["phone_height_person_ratio"] > 0.0
+    assert phone_event.start_video_time_s == pytest.approx(8.4)
     assert phone_event.end_video_time_s == pytest.approx(11.8)
 
     absence_event = events_by_type[EventType.UNEXPECTED_ABSENCE]

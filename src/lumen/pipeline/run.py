@@ -35,6 +35,7 @@ from lumen.perception.filters import (
     filter_class_confidences,
     verify_low_confidence_persons,
 )
+from lumen.perception.phone import PhoneDetectionStage
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
 from lumen.pipeline.writers import JsonlWriter
@@ -260,6 +261,11 @@ def run_ingestion(
             Preprocessor(config.preprocess) if config.preprocess.enabled else None
         )
         person_filter = PersonFilter.from_config(config.perception.detector)
+        phone_classes = tuple(
+            name
+            for name in config.perception.phone_detection.class_names
+            if name in config.perception.detector.classes
+        )
         motion_warned = False
 
         processed_frames = 0
@@ -282,6 +288,7 @@ def run_ingestion(
         event_engine: EventEngine | None = None
         rules: list[Rule] = []
         feature_extractor: FeatureExtractor | None = None
+        phone_stage: PhoneDetectionStage | None = None
         closed_events: list[Event] = []
         evidence_map: dict[str, EventEvidence] = {}
 
@@ -299,6 +306,7 @@ def run_ingestion(
                     "pose": config.perception.pose.backend
                     if config.perception.pose.enabled
                     else None,
+                    "phone_detection": config.perception.phone_detection.mode,
                     "features": config.perception.features.enabled,
                     "zones": len(zone_index.zones) if zone_index is not None else 0,
                 }
@@ -322,6 +330,20 @@ def run_ingestion(
                 models.append(pose_estimator.model_info)
             else:
                 pose_estimator = None
+            if phone_classes:
+                phone_stage = PhoneDetectionStage(
+                    config=config.perception.phone_detection,
+                    detector=detector,
+                    detector_config=config.perception.detector,
+                    phone_classes=phone_classes,
+                    pose_available=pose_estimator is not None,
+                    wrist_distance_person_heights=(
+                        config.events.possible_phone_use.wrist_distance_person_heights
+                    ),
+                    min_wrist_visibility=(
+                        config.events.possible_phone_use.min_wrist_visibility
+                    ),
+                )
             if features_path is not None:
                 feature_extractor = FeatureExtractor(
                     run_id=run_id,
@@ -350,6 +372,7 @@ def run_ingestion(
                 workstations=loaded_config.workstations,
                 fps=effective_fps,
                 pose_enabled=pose_estimator is not None,
+                phone_classes=phone_classes,
             )
             if rules:
                 event_engine = EventEngine(
@@ -437,7 +460,9 @@ def run_ingestion(
                     if (mapped := _map_detection_to_native(detection, sample)) is not None
                 ]
                 native_detections = filter_class_confidences(
-                    native_detections, config.perception.detector
+                    native_detections,
+                    config.perception.detector,
+                    phone_classes=phone_classes,
                 )
                 native_detections = person_filter.apply(
                     native_detections, frame_size=sample.native_size
@@ -466,12 +491,23 @@ def run_ingestion(
                 tracked, keypoints = verify_low_confidence_persons(
                     tracked, keypoints, config.perception.pose
                 )
+                phone_ms: float | None = None
+                if phone_stage is not None:
+                    tracked, phone_ms = phone_stage.process(
+                        frame=sample.original,
+                        detections=tracked,
+                        keypoints=keypoints,
+                        frame_index=sample.frame_index,
+                        camera_id=camera_id,
+                    )
                 processing_ms = (perf_counter() - started_frame) * 1000.0
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
                 if preprocess_ms is not None:
                     stage_timings_ms["preprocess"] = preprocess_ms
                 if pose_ms is not None:
                     stage_timings_ms["pose"] = pose_ms
+                if phone_ms is not None:
+                    stage_timings_ms["phone"] = phone_ms
 
                 frame_result = FrameResult(
                     run_id=run_id,
@@ -503,6 +539,7 @@ def run_ingestion(
                                 confidence=detection.confidence,
                                 track_id=detection.track_id,
                                 model=detection.model,
+                                phone_confirmation=detection.phone_confirmation,
                             )
                         )
                 if feature_extractor is not None and features_writer is not None:
@@ -547,7 +584,7 @@ def run_ingestion(
                     if detection.class_name == "person" and detection.track_id is not None
                 )
                 phone_detections += sum(
-                    1 for detection in tracked if detection.class_name == "cell phone"
+                    1 for detection in tracked if detection.class_name in phone_classes
                 )
                 last_video_time_s = sample.video_time_s
                 current_rss_mb = _process_rss_mb()

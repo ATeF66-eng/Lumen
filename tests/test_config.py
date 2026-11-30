@@ -306,6 +306,87 @@ def test_person_quality_preset_overrides(config_path: Path) -> None:
     assert merged.perception.detector.confidence == base.config.perception.detector.confidence
 
 
+def test_phone_detection_config_is_loaded_and_validated(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["phone_detection"] = {
+        "mode": "auto",
+        "every_n_frames": 2,
+        "confirmation_hits": 4,
+        "confirmation_window": 6,
+        "roi_factor": 0.4,
+    }
+    write_config(config_path.parent, payload)
+    loaded = load_config(config_path)
+    assert loaded.config.perception.phone_detection.mode == "auto"
+    assert loaded.config.perception.phone_detection.every_n_frames == 2
+    assert loaded.config.perception.phone_detection.confirmation_hits == 4
+    assert loaded.config.perception.phone_detection.roi_factor == pytest.approx(0.4)
+
+    payload["perception"]["phone_detection"]["mode"] = "hand_roi"
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="requires pose"):
+        load_config(config_path)
+
+    payload = copy.deepcopy(config_payload)
+    payload["perception"]["detector"]["classes"] = ["person"]
+    payload["perception"]["phone_detection"] = {"mode": "tiled"}
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="phone_detection.class_names"):
+        load_config(config_path)
+
+
+def test_config_accepts_current_schema_version(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    for version in ("1.1", "1.2"):
+        payload = copy.deepcopy(config_payload)
+        payload["schema_version"] = version
+        write_config(config_path.parent, payload)
+        assert load_config(config_path).config.schema_version == version
+
+
+def test_phone_detection_preset_overrides(config_path: Path) -> None:
+    base = load_config(config_path)
+    preset = PresetConfig.model_validate(
+        {
+            "perception": {
+                "phone_detection": {
+                    "mode": "tiled",
+                    "class_names": ["cell phone"],
+                    "confirmation_hits": 2,
+                    "confirmation_window": 4,
+                }
+            }
+        }
+    )
+    merged = apply_preset(base.config, preset)
+
+    settings = merged.perception.phone_detection
+    assert settings.mode == "tiled"
+    assert settings.class_names == ["cell phone"]
+    assert settings.confirmation_hits == 2
+    assert settings.confirmation_window == 4
+    assert settings.mode != base.config.perception.phone_detection.mode
+
+
+def test_invalid_phone_detection_preset_is_rejected(config_path: Path) -> None:
+    base = load_config(config_path)
+    preset = PresetConfig.model_validate(
+        {
+            "perception": {
+                "phone_detection": {
+                    "confirmation_hits": 5,
+                    "confirmation_window": 3,
+                }
+            }
+        }
+    )
+    with pytest.raises(ConfigError, match="confirmation_hits"):
+        apply_preset(base.config, preset)
+
+
 def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:
     loaded = load_config(config_path)
     assert loaded.config.camera.expected_static is True

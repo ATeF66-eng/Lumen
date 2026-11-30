@@ -5,11 +5,13 @@ update the schemas, this document, and the tests together.
 
 ## 1. Schema version and provenance
 
-Phase 1 emits `schema_version: "1.1"` records. Readers accept both `"1.0"` and `"1.1"`; the bump
-is additive. Public contracts live in `src/lumen/schemas.py` and are exported to `schemas/*.json`
-by `lumen export-schemas`. The `1.1` additions are camera motion fields on `CameraMetadata` and
-the optional `camera_motion` statistics object on `RunManifest`; existing fields keep their
-meaning.
+Phase 1 emits `schema_version: "1.2"` records. Readers accept `"1.0"`, `"1.1"`, and `"1.2"`;
+the bumps are additive. Public contracts live in `src/lumen/schemas.py` and are exported to
+`schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera motion fields on
+`CameraMetadata` and the optional `camera_motion` statistics object on `RunManifest`. The `1.2`
+addition is the optional `phone_confirmation` object on `Detection` and `DetectionRecord`; the raw
+class name, bbox, and confidence are unchanged. Existing fields keep their meaning, and readers of
+older versions treat `phone_confirmation` as absent.
 
 Every record that describes a moment in a video carries:
 
@@ -63,6 +65,16 @@ event.
   set, person boxes that touch or lie within `edge_margin_px` native pixels of a border are dropped
   below the threshold. The filter runs after native mapping and before tracking, and non-person
   detections are unaffected.
+- Phone-only passes: `perception.phone_detection.mode` selects `full_frame` (default), `tiled`,
+  `hand_roi`, or `auto`. Tiled and hand-ROI crops are taken from the native frame after
+  preprocessing/stabilization, so their boxes are mapped back into the same native reference space
+  as every other detection. Crop-local boxes are translated by the crop origin and clipped to the
+  crop; stored coordinates are always native. Crops exist only in memory and are never written.
+- Temporal confirmation: a raw phone detection is confirmed when the same temporary person track and
+  wrist side had a plausible phone in at least `confirmation_hits` of the last
+  `confirmation_window` processed phone frames. Confirmation is metadata on `Detection` and
+  `DetectionRecord`; the raw class, bbox, and confidence are not relabeled. When pose is unavailable,
+  no wrist key exists, so phones remain raw and unconfirmed.
 - Pose verification: `perception.pose.verify_low_confidence` is opt-in (default `false`). When
   enabled, a person strictly below `verify_below_conf` is kept only if its matched pose has at least
   `min_visible_keypoints` with visibility at least `min_keypoint_visibility`. Unverified persons and
@@ -86,9 +98,9 @@ A camera/zone resolution mismatch is a configuration error. Do not scale zones s
 
 Input: Python values from modules. Output: validated Pydantic v2 models and JSON Schemas.
 
-Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `MovementFeatures`,
-`Event`, `Zone`, `ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`,
-`CameraMotionStats`, `ModelInfo`, `EventEvidence`, `AuditEntry`.
+Public models: `Detection`, `PhoneConfirmation`, `DetectionRecord`, `Keypoints`, `FrameResult`,
+`MovementFeatures`, `Event`, `Zone`, `ZonesFile`, `WorkstationProfile`, `RunManifest`,
+`CameraMetadata`, `CameraMotionStats`, `ModelInfo`, `EventEvidence`, `AuditEntry`.
 
 Invariants include: finite bboxes with positive area, confidence in `[0, 1]`, COCO-17 keypoint
 order, consistent timestamps, event end >= start, review timestamps for reviewed events, and
@@ -107,8 +119,8 @@ Named presets in `configs/presets/*.yaml` are partial tuning overlays, not stand
 configurations. `load_config(path, preset=...)` applies only explicitly set preset fields to the
 validated base config, validates the merged result again, recomputes the content hash, and supplies
 the effective YAML as `LoadedConfig.config_text` for the run snapshot. Presets can change ingestion
-sampling and detector/tracker/pose tuning settings; they cannot change the camera, context files,
-rules, evidence policy, output policy, or logging.
+sampling and detector/tracker/pose/phone-detection tuning settings; they cannot change the camera,
+context files, rules, evidence policy, output policy, or logging.
 
 `camera.expected_static` and `camera.motion_threshold_px` control the one-warning motion check.
 `preprocess` is a sibling block with every step off by default; it is not part of a preset overlay.
@@ -171,9 +183,9 @@ and reports `null`. A pose model appears only when `perception.pose.enabled` is 
 manifest never claims output that was not produced.
 
 Manifest counts are run summaries: `frames` and `detections` are totals, `tracked_persons` counts
-distinct temporary person track ids (not per-frame detections), `phones` counts cell-phone
-detections, `poses` counts frame-level keypoint records, and `feature_windows` counts emitted
-movement feature rows.
+distinct temporary person track ids (not per-frame detections), `phones` counts detections whose
+class is in the configured phone-class list, `poses` counts frame-level keypoint records, and
+`feature_windows` counts emitted movement feature rows.
 
 ### `lumen.perception.base`
 
@@ -186,13 +198,21 @@ unchanged, assigns per-camera ids only to person detections, and can be reset at
 pose estimator receives tracked detections, returns keypoints for tracked persons only, and omits
 people without a usable pose. Keypoints that are not visible stay null with visibility `0.0`.
 
+`PhoneDetector` is an optional Protocol for the tiled and hand-ROI passes. It receives a crop (or a
+full-frame tile) and a phone-only class list, plus the crop's native `region`; it returns boxes in
+the crop's pixel space. Backends that do not implement it can still run `full_frame` mode but fail
+with a clear `PerceptionError` when another mode is selected.
+
 ### `lumen.perception.detector` and `lumen.perception.tracker`
 
 `YoloDetector` lazily imports Ultralytics, resolves `device: auto` to a real device, rejects
 `half: true` on CPU, and resolves configured class names against the checkpoint's class map. It runs
 at the lowest configured class threshold; exact per-class thresholds are applied by the pipeline.
-`ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are tracked. Unsupported
-tracker backends fail with a clear `PerceptionError` instead of silently falling back.
+`detect_phones` runs a phone-only pass on a tile or wrist crop with an explicit confidence, class
+list, and inference size. COCO `cell phone` does not cover tablets; custom weights may expose a
+`phone` class instead. `ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are
+tracked. Unsupported tracker backends fail with a clear `PerceptionError` instead of silently
+falling back.
 
 ### `lumen.perception.pose`
 
@@ -216,8 +236,38 @@ an event conclusion.
 
 `FakeDetector`, `FakeTracker`, and `FakePose` are deterministic, weight-free, and CPU-only. They
 are used by tests and the offline demo. The fake detector returns one moving person box by default
-or an explicit per-frame script. The fake pose estimator returns a deterministic standing COCO-17
-pose for each tracked person, or an explicit per-frame script.
+or an explicit per-frame script. `phone_targets` supplies native-frame phone boxes for
+`detect_phones`; the fake clips them to the requested tile/wrist region and translates them into
+crop pixels. The fake pose estimator returns a deterministic standing COCO-17 pose for each tracked
+person, or an explicit per-frame script.
+
+### `lumen.perception.phone`
+
+Input: native frame, tracked person detections, optional keypoints, and validated
+`PhoneDetectionConfig`. Output: detections with optional confirmation metadata and, for phone-only
+passes, the phone-pass duration.
+
+`full_frame` keeps the existing main detector path and only attaches confirmation metadata.
+`tiled` and `hand_roi` keep main-pass phones, add phone-only pass results after tracking/pose,
+merge duplicates with native-space NMS, and apply `every_n_frames` to the extra pass. `tiled`
+covers the native frame with overlapping `tile_size` tiles (the final row/column is flush with the
+edge), runs the phone-only pass at the configured confidence, maps boxes back, and applies greedy
+cross-tile NMS at `nms_iou`. `hand_roi` crops an in-memory square around each visible wrist with
+side `roi_factor * person bbox height`, clipped to the frame, and runs the phone-only pass at
+`hand_roi_confidence`; the backend resizes the crop to its `imgsz`, so a small crop is effectively
+upscaled. `auto` resolves to `hand_roi` when pose is enabled and `tiled` otherwise.
+`every_n_frames` applies only to the phone-only passes; skipped frames keep their main-pass phones
+unchanged and unconfirmed.
+
+Each phone is associated to the nearest visible wrist of a tracked person within
+`events.possible_phone_use.wrist_distance_person_heights`, and its height relative to that person's
+bbox height must be inside `[min_phone_height_ratio, max_phone_height_ratio]` (inclusive). Plausible
+detections feed a bounded hit/miss history keyed by `(person track id, wrist side)`. A key confirms
+at `confirmation_hits` hits in the last `confirmation_window` processed frames; a missing phone on a
+processed frame records a miss, and losing the track or wrist resets the history. Confirmed phones
+receive `PhoneConfirmation(mode, person_track_id, wrist, hits, window)`; the raw class, bbox, and
+confidence stay unchanged. Unconfirmed and unassociated phones remain raw. If pose is unavailable,
+no key exists and phones stay unconfirmed.
 
 ### `lumen.pipeline.annotate`
 
@@ -239,7 +289,9 @@ and `manifest.json`.
 
 `frames.jsonl` contains one `FrameResult` per processed frame with detections and keypoints
 embedded. `detections.jsonl` contains one flat `DetectionRecord` per detection, repeating frame
-and timestamp context for filtering and evaluation. `features.jsonl` contains one
+and timestamp context for filtering and evaluation; it carries the same optional phone
+confirmation metadata while the raw phone class, bbox, and confidence stay unchanged.
+`features.jsonl` contains one
 `MovementFeatures` row per completed track window when `perception.features.enabled` is true.
 `events.jsonl` is written whenever JSONL output is enabled, even when no zones are configured or
 no events are produced. A failure after the video opens still writes a `failed` manifest.
@@ -248,7 +300,8 @@ no events are produced. A failure after the video opens still writes a `failed` 
 `config.yaml` is a copy of the base file, or the validated effective YAML when a preset was
 applied. Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those artifacts
 are produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
-and the pre/post-roll frame counts.
+and the pre/post-roll frame counts. The run config, including the configured
+`perception.phone_detection.mode`, is part of the run provenance.
 
 The pipeline estimates global motion before preprocessing and records it in
 `manifest.camera_motion` (`expected_static`, `threshold_px`, analyzed/moving frame counts, median,
@@ -256,7 +309,8 @@ p95, max, and `exceeded`). If `camera.expected_static` is true and motion exceed
 `camera.motion_threshold_px`, the run logs one warning. Zone-scoped events receive the evidence note
 `camera moved; zone geometry may be invalid`; they are still exported. When preprocessing is
 enabled, `stage_timings_ms` includes a `preprocess` entry and all downstream coordinates stay in the
-stabilized first-frame reference space.
+stabilized first-frame reference space. When a tiled or hand-ROI phone pass runs, `stage_timings_ms`
+also includes a `phone` entry; skipped cadence frames and `full_frame` mode omit it.
 
 ### `lumen.eval`
 
@@ -305,16 +359,20 @@ The rule never tracks phones, never uses the bbox center, and never infers activ
 
 ### `lumen.events.rules.phone_use`
 
-Input: a `FrameResult` with tracked person detections, optional pose keypoints, and optional
-cell-phone detections. Output: one `Observation` per person track with a nearby visible phone.
+Input: a `FrameResult` with tracked person detections, optional pose keypoints, and raw phone
+detections carrying optional `PhoneConfirmation` metadata. Output: one `Observation` per person
+track with a confirmed phone near a visible wrist.
 
-The phone must have a center inside the person's upper-body band and must lie within
+Only confirmed phones whose `person_track_id` matches the current person track are considered. The
+phone must have a center inside the person's upper-body band and must lie within
 `wrist_distance_person_heights` person heights of a visible wrist (an elbow can refine the anchor,
 but at least one wrist must be visible). Persistence is converted to a debounce streak, and a
 cooldown prevents immediate repeats. The observation confidence is the minimum of the person and
 phone detection confidence per frame; the exported event confidence is the mean of those values.
-The rule never tracks phones, never claims the person used the phone, and never infers distraction
-or intent.
+`params` record the mode, confirmation hits/window, confirmation wrist, phone height and
+height/person ratio, distance in pixels and person heights, anchor keypoint, phone bbox, and phone
+confidence. The rule never tracks phones, never claims the person used the phone, and never infers
+distraction or intent. Unconfirmed raw phones are ignored.
 
 ### `lumen.events.rules.absence`
 
@@ -347,10 +405,10 @@ human review, never a productivity judgement.
 Input: event config, zones, workstation profiles, effective FPS, and whether pose is enabled.
 Output: the rule instances that can produce observations in this run.
 
-Rules without prerequisites are omitted: zone rules need a zones file, phone rules need pose,
-absence rules need expected-occupancy profiles in enabled zones, and inactivity rules need an
-enabled config plus an eligible profile (and pose when required). This keeps evidence directories
-and logs aligned with what the run can actually emit.
+Rules without prerequisites are omitted: zone rules need a zones file, phone rules need pose and at
+least one configured phone class, absence rules need expected-occupancy profiles in enabled zones,
+and inactivity rules need an enabled config plus an eligible profile (and pose when required). This
+keeps evidence directories and logs aligned with what the run can actually emit.
 
 ### `lumen.features.movement`
 
@@ -476,6 +534,8 @@ them.
 
 ```text
 Detector.detect(frame, *, frame_index, camera_id) -> list[Detection]
+PhoneDetector.detect_phones(frame, *, confidence, class_names, region, frame_index, camera_id)
+    -> list[Detection]  # optional; boxes in crop pixels
 Tracker.update(detections, *, frame=None) -> list[Detection]  # track_id populated
 PoseEstimator.estimate(frame, *, detections, frame_index, camera_id) -> list[Keypoints]
 ```

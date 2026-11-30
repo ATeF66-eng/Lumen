@@ -477,7 +477,7 @@ still required under D-005.
 
 ## 7.1 Accuracy upgrade (A0-A5)
 
-Status: A0-A2 implemented on 2026-11-30. A3-A5 remain proposed; implementation waits for approval.
+Status: A0-A3 implemented on 2026-11-30. A4-A5 remain proposed; implementation waits for approval.
 This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
 better camera handling, person precision, phone recall, and track continuity while keeping every
 event reviewable.
@@ -494,7 +494,7 @@ Baseline rules for this upgrade:
   annotated video and evidence clips may be written.
 - Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
   dependency.
-- If a schema changes, bump `schema_version` (planned additive bump to `1.1`) and regenerate
+- If a schema changes, bump `schema_version` additively (currently `1.2`) and regenerate
   `schemas/*.json`. Update README, `docs/RULES.md`, and `docs/CONTRACTS.md` with each changed
   contract.
 
@@ -605,6 +605,8 @@ unchanged.
 
 ### A3 - Phone detection (main goal)
 
+Status: complete on 2026-11-30.
+
 Deliverables:
 
 - `phone_detection.mode`: `full_frame` (current), `tiled`, `hand_roi`, or `auto` (hand ROI when
@@ -637,6 +639,19 @@ Acceptance criteria:
 - Bench reports phone precision/recall by width bucket when labels exist; otherwise it explicitly
   says the phone labels are missing.
 - `pytest` and `ruff` pass; commit and push.
+
+Implementation notes: `perception.phone_detection` adds `mode` (`full_frame` default, `tiled`,
+`hand_roi`, `auto`), `class_names`, `tile_size`/`overlap`, `every_n_frames`, `roi_factor`,
+`hand_roi_confidence`, `confirmation_hits`/`confirmation_window`, phone-height ratio bounds, and
+`nms_iou`. The phone stage runs after tracking/pose, keeps main-pass phones, adds overlapping
+tile or in-memory wrist-crop results, maps boxes to native pixels, and merges duplicates with NMS.
+Crops are never written. Confirmation is keyed by temporary track and wrist side with a bounded
+hit/miss history; confirmed phones carry additive `PhoneConfirmation` metadata while the raw class,
+bbox, and confidence stay unchanged. `PhoneUseRule` consumes confirmed phones only and records
+mode, hits/window, size, and distance. The schema is `1.2`; readers accept `1.0`-`1.2`.
+`configs/default.yaml` is unchanged, but effective default phone-event timing shifts by the
+confirmation warm-up (demo start 8.0 s to 8.4 s, end unchanged at 11.8 s). Cadence greater than 1
+skips phone-only inference frames; keep it at 1 when the rule must accumulate on every frame.
 
 ### A4 - Tracking quality
 
