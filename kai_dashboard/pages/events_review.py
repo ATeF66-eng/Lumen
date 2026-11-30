@@ -44,6 +44,7 @@ __all__ = [
     "PAGE",
     "REVIEW_NOTICE",
     "REVIEW_RECORD_NOTE",
+    "SELECT_PROMPT_CAPTION",
     "render",
     "render_with_repository",
 ]
@@ -65,6 +66,9 @@ REVIEW_RECORD_NOTE: str = (
 
 #: One notice carrying both required statements, in their original wording.
 REVIEW_NOTICE: str = f"{HUMAN_CONFIRMATION_NOTE} {REVIEW_RECORD_NOTE}"
+
+#: Prompt shown directly above the candidate queue.
+SELECT_PROMPT_CAPTION: str = "Select a pending candidate to open the review form."
 
 _QUEUE_KEY = "events-review-queue"
 _DECISIONS_KEY = "events-review-decisions"
@@ -104,6 +108,7 @@ def _render_queue(
         ),
     ) as body:
         with body:
+            st.caption(SELECT_PROMPT_CAPTION)
             selected_id = selectable_table(
                 build_candidate_frame(queue, cameras, zones),
                 row_ids=[candidate.event_id for candidate in queue],

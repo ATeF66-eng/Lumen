@@ -19,6 +19,7 @@ from kai_dashboard.components.mockdata import (
     candidate_status_label,
 )
 from kai_dashboard.data.mock_dataset import build_mock_dataset
+from kai_dashboard.pages.events_review import SELECT_PROMPT_CAPTION
 from kai_dashboard.services.repository import (
     RATIONALE_REQUIRED_MESSAGE,
     REVIEWER_REQUIRED_MESSAGE,
@@ -138,6 +139,16 @@ def test_events_review_labels_mock_data() -> None:
     _assert_single_mock_data_badge(at)
     captions = " ".join(caption.value for caption in at.caption)
     assert "not a camera observation" in captions
+
+
+def test_select_prompt_shows_only_when_repository_has_candidates() -> None:
+    at = _run_page("events-review")
+    captions = " ".join(caption.value for caption in at.caption)
+    assert SELECT_PROMPT_CAPTION in captions
+
+    empty = _run_page("events-review", empty_repository=True)
+    empty_captions = " ".join(caption.value for caption in empty.caption)
+    assert SELECT_PROMPT_CAPTION not in empty_captions
 
 
 def test_events_review_keeps_both_required_notices() -> None:
