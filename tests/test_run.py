@@ -12,13 +12,16 @@ import pytest
 import yaml
 
 from lumen.config import ConfigError, load_config
+from lumen.perception.fake import FakeDetector, FakeTracker
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import (
+    Detection,
     DetectionRecord,
     Event,
     EventStatus,
     EventType,
     FrameResult,
+    ModelInfo,
     MovementFeatures,
     Posture,
     RunManifest,
@@ -181,6 +184,97 @@ def test_pose_and_movement_features_are_written(
         "fake-tracker",
         "fake-pose",
     ]
+
+
+def test_edge_confidence_filter_runs_on_native_pixels_before_tracking(
+    synthetic_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["ingestion"] = {"target_fps": 5.0, "max_inference_width": 160}
+    payload["perception"] = {
+        "detector": {
+            "backend": "fake",
+            "model": "fake-detector",
+            "classes": ["person", "cell phone"],
+            "edge_min_confidence": 0.65,
+            "edge_margin_px": 8,
+        },
+        "tracker": {"backend": "fake"},
+        "pose": {"enabled": False},
+        "features": {"enabled": False},
+    }
+    config_path = tmp_path / "edge-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    model = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
+
+    def detection(
+        class_id: int,
+        class_name: str,
+        bbox: tuple[float, float, float, float],
+        confidence: float,
+    ) -> Detection:
+        return Detection(
+            class_id=class_id,
+            class_name=class_name,
+            bbox=bbox,
+            confidence=confidence,
+            track_id=None,
+            model=model,
+        )
+
+    # Scripted in inference pixels; the 320x240 clip is resized to 160x120, so native = 2x.
+    detector = FakeDetector(
+        script={
+            0: [
+                detection(0, "person", (50.0, 50.0, 70.0, 100.0), 0.5),
+                detection(0, "person", (0.0, 10.0, 15.0, 40.0), 0.5),
+                detection(0, "person", (145.0, 10.0, 159.5, 40.0), 0.65),
+                detection(0, "person", (8.0, 50.0, 24.0, 100.0), 0.5),
+                detection(0, "person", (4.0, 50.0, 20.0, 100.0), 0.5),
+                detection(67, "cell phone", (0.0, 5.0, 10.0, 20.0), 0.5),
+            ]
+        }
+    )
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "edge-run",
+        max_frames=1,
+        probe_container=False,
+        detector=detector,
+        tracker=FakeTracker(),
+    )
+
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    assert len(frames) == 1
+    detections = frames[0].detections
+    assert [item.class_name for item in detections] == [
+        "person",
+        "person",
+        "person",
+        "cell phone",
+    ]
+    assert [item.confidence for item in detections] == pytest.approx([0.5, 0.65, 0.5, 0.5])
+    expected_bboxes = [
+        (100.0, 100.0, 140.0, 200.0),
+        (290.0, 20.0, 319.0, 80.0),
+        (16.0, 100.0, 48.0, 200.0),
+        (0.0, 10.0, 20.0, 40.0),
+    ]
+    for item, expected_bbox in zip(detections, expected_bboxes, strict=True):
+        assert item.bbox == pytest.approx(expected_bbox)
+    assert all(item.track_id is not None for item in detections[:3])
+    assert detections[3].track_id is None
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.counts["detections"] == 4
+    assert manifest.counts["tracked_persons"] == 3
+    assert manifest.counts["phones"] == 1
 
 
 def test_relative_run_has_null_wall_clock(

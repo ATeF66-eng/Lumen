@@ -26,6 +26,7 @@ from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_tim
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoReader
 from lumen.perception.base import Detector, PoseEstimator, Tracker
+from lumen.perception.edge import filter_edge_persons
 from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
@@ -351,6 +352,12 @@ def run_ingestion(
                     for detection in raw_detections
                     if (mapped := _map_detection_to_native(detection, sample)) is not None
                 ]
+                native_detections = filter_edge_persons(
+                    native_detections,
+                    frame_size=sample.native_size,
+                    min_confidence=config.perception.detector.edge_min_confidence,
+                    margin_px=config.perception.detector.edge_margin_px,
+                )
                 tracker_started = perf_counter()
                 tracked = tracker.update(native_detections, frame=sample.original)
                 tracker_ms = (perf_counter() - tracker_started) * 1000.0

@@ -111,6 +111,37 @@ def test_feature_stride_must_fit_the_window(
         load_config(config_path)
 
 
+def test_edge_filter_defaults_are_off(config_path: Path) -> None:
+    detector = load_config(config_path).config.perception.detector
+    assert detector.edge_min_confidence is None
+    assert detector.edge_margin_px == 8
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("edge_min_confidence", 1.5),
+        ("edge_min_confidence", -0.1),
+        ("edge_margin_px", -1),
+    ],
+)
+def test_invalid_edge_filter_values_are_rejected(
+    config_path: Path,
+    config_payload: dict[str, Any],
+    field: str,
+    value: float,
+) -> None:
+    payload = dict(config_payload)
+    perception = dict(payload["perception"])
+    detector = dict(perception["detector"])
+    detector[field] = value
+    perception["detector"] = detector
+    payload["perception"] = perception
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match=field):
+        load_config(config_path)
+
+
 def test_zones_and_workstation_are_loaded(tmp_path: Path, config_payload: dict[str, Any]) -> None:
     payload = dict(config_payload)
     payload["context"] = {

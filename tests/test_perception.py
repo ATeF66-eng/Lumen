@@ -10,6 +10,7 @@ import pytest
 from lumen.config import DetectorConfig, TrackerConfig
 from lumen.perception.base import PerceptionError
 from lumen.perception.detector import model_content_version, resolve_device
+from lumen.perception.edge import filter_edge_persons, touches_frame_edge
 from lumen.perception.factory import build_detector, build_tracker
 from lumen.perception.fake import FakeDetector, FakeTracker
 from lumen.schemas import Detection, ModelInfo
@@ -28,12 +29,12 @@ def person(bbox: tuple[float, float, float, float], confidence: float = 0.9) -> 
     )
 
 
-def phone(bbox: tuple[float, float, float, float]) -> Detection:
+def phone(bbox: tuple[float, float, float, float], confidence: float = 0.8) -> Detection:
     return Detection(
         class_id=67,
         class_name="cell phone",
         bbox=bbox,
-        confidence=0.8,
+        confidence=confidence,
         track_id=None,
         model=MODEL,
     )
@@ -57,6 +58,92 @@ def test_fake_detector_script_can_be_empty() -> None:
     frame = np.zeros((120, 160, 3), dtype=np.uint8)
     assert detector.detect(frame, frame_index=0, camera_id="cam01") == []
     assert len(detector.detect(frame, frame_index=2, camera_id="cam01")) == 1
+
+
+def test_edge_filter_is_off_by_default() -> None:
+    detections = [person((0.0, 20.0, 30.0, 80.0), confidence=0.1)]
+    assert (
+        filter_edge_persons(
+            detections,
+            frame_size=(320, 240),
+            min_confidence=None,
+            margin_px=8,
+        )
+        == detections
+    )
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        (0.0, 100.0, 30.0, 200.0),  # left border
+        (100.0, 0.0, 140.0, 40.0),  # top border
+        (290.0, 100.0, 320.0, 200.0),  # right border
+        (100.0, 200.0, 140.0, 240.0),  # bottom border
+        (8.0, 100.0, 40.0, 200.0),  # exactly the left margin
+        (280.0, 100.0, 312.0, 200.0),  # exactly the right margin
+    ],
+)
+def test_edge_filter_drops_low_confidence_border_persons(
+    bbox: tuple[float, float, float, float],
+) -> None:
+    detection = person(bbox, confidence=0.5)
+    result = filter_edge_persons(
+        [detection],
+        frame_size=(320, 240),
+        min_confidence=0.65,
+        margin_px=8,
+    )
+    assert result == []
+
+
+@pytest.mark.parametrize("confidence", [0.65, 0.8])
+def test_edge_filter_keeps_border_person_at_or_above_threshold(confidence: float) -> None:
+    detection = person((0.0, 100.0, 30.0, 200.0), confidence=confidence)
+    result = filter_edge_persons(
+        [detection],
+        frame_size=(320, 240),
+        min_confidence=0.65,
+        margin_px=8,
+    )
+    assert result == [detection]
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        (100.0, 100.0, 140.0, 200.0),  # interior
+        (8.5, 100.0, 40.0, 200.0),  # just outside the margin
+    ],
+)
+def test_edge_filter_keeps_interior_person(bbox: tuple[float, float, float, float]) -> None:
+    detection = person(bbox, confidence=0.1)
+    result = filter_edge_persons(
+        [detection],
+        frame_size=(320, 240),
+        min_confidence=0.65,
+        margin_px=8,
+    )
+    assert result == [detection]
+
+
+def test_edge_filter_leaves_non_person_detections() -> None:
+    edge_person = person((0.0, 20.0, 30.0, 80.0), confidence=0.1)
+    edge_phone = phone((0.0, 10.0, 20.0, 40.0), confidence=0.1)
+    result = filter_edge_persons(
+        [edge_person, edge_phone],
+        frame_size=(320, 240),
+        min_confidence=0.65,
+        margin_px=8,
+    )
+    assert result == [edge_phone]
+
+
+def test_touches_frame_edge_is_inclusive() -> None:
+    assert touches_frame_edge((8.0, 50.0, 40.0, 100.0), (320, 240), 8.0) is True
+    assert touches_frame_edge((8.5, 50.0, 40.0, 100.0), (320, 240), 8.0) is False
+    assert touches_frame_edge((280.0, 50.0, 312.0, 100.0), (320, 240), 8.0) is True
+    assert touches_frame_edge((280.0, 50.0, 311.5, 100.0), (320, 240), 8.0) is False
 
 
 def test_fake_tracker_assigns_stable_ids_and_leaves_phones_untracked() -> None:

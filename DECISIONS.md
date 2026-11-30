@@ -428,3 +428,17 @@ the offline demo, and an evaluation report smoke against the committed synthetic
 The final docs state the AGPL-3.0 Ultralytics implication, the missing project `LICENSE` TODO, and
 the privacy/retention limits. Phase 1 remains synthetic/fixture-validated under D-005; a real pilot
 clip and independent labels are required before any field-accuracy claim.
+
+## D-037 - Border person boxes use an opt-in confidence filter
+
+- Date: 2026-11-30
+- Status: accepted
+
+`perception.detector.edge_min_confidence` is off by default (`null`). When set, a `person` box that
+touches or lies within `edge_margin_px` (default 8) native pixels of a frame border is dropped if
+its confidence is below the threshold; a box exactly at the threshold is kept. The filter runs
+after detector coordinates are mapped to native pixels and before tracking, so stored detections,
+tracks, evidence, and evaluation all see the same filtered stream. Non-person classes such as
+`cell phone` are never filtered. This is a precision aid for truncated people at frame edges, not
+a substitute for real-clip tuning; `0.65` is a starting point for warehouse footage, and the
+default-off behavior keeps existing runs and the demo unchanged.

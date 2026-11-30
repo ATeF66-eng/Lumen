@@ -26,6 +26,10 @@ perception:
     device: auto
     half: false
     max_det: 100
+    # Opt-in: drop low-confidence person boxes that touch or sit within edge_margin_px native
+    # pixels of a frame border. null keeps the filter off; non-person detections are unaffected.
+    edge_min_confidence: null
+    edge_margin_px: 8
   tracker:
     backend: bytetrack
     tracker_yaml: bytetrack.yaml

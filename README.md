@@ -200,6 +200,26 @@ observations about a temporary track, not worker scores, intent, or productivity
 Set `perception.pose.enabled: false` for a detector-only run. Movement windows can still be
 produced from boxes; keypoint-derived fields stay `null` and posture stays `unknown`.
 
+### Detector edge-confidence filter
+
+Partial people at a frame border often produce truncated, low-confidence person boxes. The edge
+filter is opt-in and only affects `person` detections:
+
+```yaml
+perception:
+  detector:
+    edge_min_confidence: null   # off by default
+    edge_margin_px: 8           # native pixels
+```
+
+When `edge_min_confidence` is set, a person box is dropped if any of its edges touches or lies
+within `edge_margin_px` native pixels of the frame border and its confidence is below the
+threshold. A box exactly at the threshold is kept. Non-person classes such as `cell phone` are
+never filtered. The filter runs after detector coordinates are mapped back to native video pixels
+and before tracking, so it changes which boxes are tracked but not the stored coordinate space.
+For warehouse clips with partial people at the frame edge, `edge_min_confidence: 0.65` is a
+starting point, not a tuned value; check the detections and evidence before relying on it.
+
 ### Event rules
 
 `events` configures the four Phase 1 candidate rules:

@@ -53,7 +53,11 @@ class IngestionConfig(_ConfigModel):
 
 
 class DetectorConfig(_ConfigModel):
-    """Object detector settings. The backend is swappable behind a Protocol."""
+    """Object detector settings. The backend is swappable behind a Protocol.
+
+    ``edge_min_confidence`` is opt-in. When set, person boxes that touch or lie within
+    ``edge_margin_px`` native pixels of a frame border are dropped below that confidence.
+    """
 
     backend: Literal["yolo", "fake"] = "yolo"
     model: str = "yolo11n.pt"
@@ -64,6 +68,8 @@ class DetectorConfig(_ConfigModel):
     device: str = "auto"
     half: bool = False
     max_det: int = Field(default=100, ge=1)
+    edge_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    edge_margin_px: int = Field(default=8, ge=0)
 
     @field_validator("classes")
     @classmethod

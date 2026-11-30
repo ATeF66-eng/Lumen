@@ -47,6 +47,10 @@ event.
   `scale_x`/`scale_y` as inference/native ratios. Detectors return boxes in the pixel space of the
   frame they receive; the pipeline divides by those ratios, clamps to the native frame, and drops
   degenerate boxes before tracking. Stored coordinates are always native.
+- Detector edge filter: `perception.detector.edge_min_confidence` is opt-in (default `null`). When
+  set, person boxes that touch or lie within `edge_margin_px` native pixels of a border are dropped
+  below the threshold. The filter runs after native mapping and before tracking, and non-person
+  detections are unaffected.
 - Foot point for zone containment: `((x1 + x2) / 2, y2)`.
 
 A camera/zone resolution mismatch is a configuration error. Do not scale zones silently.
