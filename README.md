@@ -460,12 +460,19 @@ perception:
 ```
 
 Lumen never installs drivers, CUDA, or a CUDA build of PyTorch. On Windows, install a CUDA build
-manually in the project virtual environment, choosing the wheel index for the installed NVIDIA
-driver from the PyTorch install selector:
+manually into the project virtual environment, which is managed by `uv`. The wheel index must
+publish a build for the installed `torch` version; this repository currently resolves
+`torch 2.15.0`, whose CUDA 13.2 wheels live under `cu132`. Check `uv pip list` and the
+[PyTorch install selector](https://pytorch.org/get-started/locally/) if your versions differ.
 
 ```powershell
-# Example only: replace cu128 with the current CUDA wheel index for your driver.
-.venv\Scripts\python.exe -m pip install --upgrade --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+# Check the NVIDIA driver first; CUDA 13.x needs a recent driver.
+nvidia-smi
+
+# Install the CUDA build that matches torch 2.15.0 / torchvision 0.29.x.
+uv pip install --index-url https://download.pytorch.org/whl/cu132 "torch==2.15.0+cu132" "torchvision==0.29.1+cu132"
+
+# Verify: the version should end in +cu132 and is_available() should be True.
 .venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no CUDA')"
 ```
 
