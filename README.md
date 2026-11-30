@@ -72,7 +72,8 @@ movement features. M7 adds the remaining Phase 1 candidates: `possible_phone_use
 `unexpected_absence`, and the disabled-by-default `inactivity_candidate`. M8 adds offline
 evaluation: COCO detection metrics, MOT tracking metrics, event interval metrics, runtime
 measurements, and review-based precision. M9 adds CI, the architecture/CLI/privacy/rule docs, and a
-final demo/evaluation pass. A0 adds named accuracy presets and an offline preset benchmark.
+final demo/evaluation pass. A0 adds named accuracy presets and an offline preset benchmark. A1 adds
+`lumen camera check`, run-level global-motion reporting, and optional off-by-default preprocessing.
 Completed runs are persisted when `output.write_db` is true (the default).
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
@@ -107,6 +108,7 @@ choose Confirm, Dismiss, or Uncertain. Reviews are append-only audit transitions
 Run a real recording with zones:
 
 ```powershell
+lumen camera check --video data/raw/pilot.mp4
 lumen validate-config configs/default.yaml
 lumen export-schemas
 
@@ -219,6 +221,54 @@ never filtered. The filter runs after detector coordinates are mapped back to na
 and before tracking, so it changes which boxes are tracked but not the stored coordinate space.
 For warehouse clips with partial people at the frame edge, `edge_min_confidence: 0.65` is a
 starting point, not a tuned value; check the detections and evidence before relying on it.
+
+### Camera check, motion, and preprocessing
+
+Check a clip before tuning the detector. The command reports resolution, source FPS, duration,
+Laplacian-variance blur, brightness, contrast, and global motion, then gives a `static`/`moving`
+verdict:
+
+```powershell
+lumen camera check --video data/raw/pilot.mp4
+lumen camera check --video data/raw/pilot.mp4 --target-fps 10 --json
+```
+
+Motion is measured between sampled frames in native pixels. The default threshold is `3.0` px per
+sampled frame, matching the default `ingestion.target_fps: 5`. Recommendations are conservative;
+they point to focus, lighting, capture FPS, resolution, mount stability, or stabilization rather
+than claiming a model problem.
+
+During `lumen run`, the same motion estimate is recorded in `manifest.json` as
+`camera_motion`. With the default `camera.expected_static: true`, sustained motion over
+`camera.motion_threshold_px` (at least two over-threshold comparisons and at least 10% of analyzed
+frames; short clips need every comparison) logs one warning per run, and zone-scoped events get the
+note `camera moved; zone geometry may be invalid`. Events are not suppressed.
+
+```yaml
+camera:
+  id: cam01
+  name: Assembly camera
+  expected_static: true       # warn and annotate zone events when motion exceeds the threshold
+  motion_threshold_px: 3.0    # native pixels per sampled frame
+```
+
+Optional preprocessing is off by default. Enable only the steps the clip needs:
+
+```yaml
+preprocess:
+  stabilize: false            # feature-based affine alignment to the first frame
+  enhance: false              # CLAHE on luminance
+  denoise: false              # 3x3 median
+  sharpen: false              # unsharp mask
+  deinterlace: false          # vertical line blending
+  clahe_clip_limit: 2.0
+  sharpen_amount: 0.5
+```
+
+Stabilization keeps the source dimensions and writes every frame in the first frame's native
+coordinate space. Zones drawn on that first frame remain valid. Detections and stored bboxes use
+that same reference space; the pipeline does not silently rescale zones or detections. New schema
+records are `schema_version: "1.1"`; readers still accept `1.0`.
 
 ### Presets and benchmarking
 
@@ -441,6 +491,7 @@ The dashboard and API read the same repository. You can also review `events.json
 | `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
 | `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
 | `lumen run ... --preset balanced` | Apply a named tuning preset to the base config |
+| `lumen camera check --video ...` | Report camera quality, global motion, and recommendations |
 | `lumen bench --video ... --presets fast,balanced,accurate` | Compare presets and write `reports/bench.md` |
 | `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |
 | `lumen validate-config configs/default.yaml` | Validate YAML and print the config hash |
@@ -475,6 +526,9 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 - SQLite is the default repository and Phase 1 has no migration tool. Retention is manual; there is
   no scheduler.
 - Runtime and accuracy depend on hardware, codecs, model files, camera geometry, and thresholds.
+- Camera-check blur, brightness, contrast, and motion are heuristic measurements, not calibrated
+  quality scores. Stabilization only corrects small global motion and cannot recover motion blur or
+  fix an unstable mount by itself.
   Synthetic and fixture results are not field accuracy. A real pilot clip and independent labels
   are still required.
 - Ultralytics YOLO is AGPL-3.0; the project has no `LICENSE` file yet. See

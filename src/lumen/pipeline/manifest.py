@@ -13,7 +13,7 @@ from lumen.config import AppConfig, LoadedConfig
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.video import VideoMetadata
 from lumen.pipeline.writers import write_json
-from lumen.schemas import ModelInfo, RunManifest, RunStatus
+from lumen.schemas import CameraMotionStats, ModelInfo, RunManifest, RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +132,7 @@ def build_manifest(
     duration_s: float | None = None,
     models: list[ModelInfo] | None = None,
     peak_rss_mb: float | None = None,
+    camera_motion: CameraMotionStats | None = None,
 ) -> RunManifest:
     """Build a schema-valid run manifest."""
     config = loaded_config.config
@@ -160,6 +161,7 @@ def build_manifest(
         models=models if models else configured_models(config, device),
         outputs=outputs,
         counts=counts,
+        camera_motion=camera_motion,
         status=status,
         error=error,
         python_version=platform.python_version(),

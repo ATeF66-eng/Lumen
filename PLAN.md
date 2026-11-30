@@ -477,7 +477,7 @@ still required under D-005.
 
 ## 7.1 Accuracy upgrade (A0-A5)
 
-Status: A0 implemented on 2026-11-30. A1-A5 remain proposed; implementation waits for approval.
+Status: A0 and A1 implemented on 2026-11-30. A2-A5 remain proposed; implementation waits for approval.
 This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
 better camera handling, person precision, phone recall, and track continuity while keeping every
 event reviewable.
@@ -535,6 +535,8 @@ Acceptance criteria:
 
 ### A1 - Camera quality, motion, and optional preprocessing
 
+Status: complete on 2026-11-30.
+
 Deliverables:
 
 - `lumen camera check --video X` reports resolution, FPS, duration, Laplacian-variance blur,
@@ -560,6 +562,13 @@ Acceptance criteria:
   shifted frames and a reference-space zone.
 - Schema changes are versioned and exported; docs/CONTRACTS.md states the coordinate space.
 - `pytest` and `ruff` pass; commit and push.
+
+Implementation notes: `lumen camera check` lives in `lumen.camera.check`; per-run motion uses a
+streaming feature/RANSAC estimator with phase-correlation fallback and records `camera_motion` in
+the manifest. `camera.expected_static` defaults to true and `motion_threshold_px` to `3.0`.
+Preprocessing is off by default, runs in a fixed order, keeps source dimensions, and stabilizes to
+the first accepted frame. The schema version is `1.1`; readers accept `1.0` and `1.1`.
+`configs/default.yaml` is unchanged.
 
 ### A2 - Person detection quality
 

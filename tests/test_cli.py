@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -46,6 +47,53 @@ def test_help_lists_commands() -> None:
     assert "serve" in output
     assert "purge" in output
     assert "bench" in output
+    assert "camera" in output
+
+
+def test_camera_check_reports_json(shifted_pattern_video: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "camera",
+            "check",
+            "--video",
+            str(shifted_pattern_video),
+            "--target-fps",
+            "10",
+            "--max-frames",
+            "20",
+            "--motion-threshold-px",
+            "3",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["width"] == 320
+    assert payload["height"] == 240
+    assert payload["verdict"] == "moving"
+    assert payload["motion_median_px"] > 3.0
+    assert payload["recommendations"]
+
+
+def test_camera_check_text_output(static_pattern_video: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "camera",
+            "check",
+            "--video",
+            str(static_pattern_video),
+            "--target-fps",
+            "10",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    output = plain(result.output)
+    assert "Resolution: 320x240" in output
+    assert "Laplacian variance" in output
+    assert "Verdict: static" in output
+    assert "Recommendations:" in output
 
 
 def test_zones_help_lists_draw() -> None:

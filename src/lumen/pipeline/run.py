@@ -17,6 +17,8 @@ from uuid import uuid4
 
 import psutil
 
+from lumen.camera.motion import MotionMonitor, MotionSummary
+from lumen.camera.preprocess import Preprocessor
 from lumen.config import ConfigError, LoadedConfig, get_settings
 from lumen.context.zones import ZoneIndex
 from lumen.events import EventEngine, Rule, build_rules
@@ -24,7 +26,7 @@ from lumen.evidence import EvidenceManager
 from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
 from lumen.ingestion.sampling import SamplingSchedule
-from lumen.ingestion.video import FrameSample, VideoReader
+from lumen.ingestion.video import FrameSample, VideoReader, resize_for_inference
 from lumen.perception.base import Detector, PoseEstimator, Tracker
 from lumen.perception.edge import filter_edge_persons
 from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
@@ -32,6 +34,7 @@ from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
 from lumen.pipeline.writers import JsonlWriter
 from lumen.schemas import (
+    CameraMotionStats,
     Detection,
     DetectionRecord,
     Event,
@@ -44,6 +47,8 @@ from lumen.schemas import (
 from lumen.storage import Repository
 
 logger = logging.getLogger(__name__)
+
+CAMERA_MOTION_NOTE = "camera moved; zone geometry may be invalid"
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,30 @@ def _process_rss_mb() -> float | None:
         return psutil.Process().memory_info().rss / (1024.0 * 1024.0)
     except (psutil.Error, OSError):
         return None
+
+
+def _camera_motion_stats(summary: MotionSummary) -> CameraMotionStats:
+    """Convert aggregate motion measurements into the schema record."""
+    return CameraMotionStats(
+        expected_static=summary.expected_static,
+        threshold_px=summary.threshold_px,
+        frames_analyzed=summary.frames_analyzed,
+        frames_with_motion=summary.frames_with_motion,
+        median_motion_px=summary.median_motion_px,
+        p95_motion_px=summary.p95_motion_px,
+        max_motion_px=summary.max_motion_px,
+        exceeded=summary.exceeded,
+    )
+
+
+def _attach_camera_motion_note(event: Event) -> Event:
+    """Append the motion caveat to a zone-scoped event without removing other notes."""
+    if event.zone_id is None or CAMERA_MOTION_NOTE in event.evidence.notes:
+        return event
+    notes = [*event.evidence.notes, CAMERA_MOTION_NOTE]
+    return event.model_copy(
+        update={"evidence": event.evidence.model_copy(update={"notes": notes})}
+    )
 
 
 def run_ingestion(
@@ -218,6 +247,14 @@ def run_ingestion(
             reader.metadata.fps, config.ingestion.target_fps
         ).effective_fps
         zone_index = ZoneIndex(loaded_config.zones) if loaded_config.zones is not None else None
+        motion_monitor = MotionMonitor(
+            threshold_px=config.camera.motion_threshold_px,
+            expected_static=config.camera.expected_static,
+        )
+        preprocessor = (
+            Preprocessor(config.preprocess) if config.preprocess.enabled else None
+        )
+        motion_warned = False
 
         processed_frames = 0
         detection_count = 0
@@ -347,6 +384,40 @@ def run_ingestion(
                 max_frames=max_frames,
             ):
                 started_frame = perf_counter()
+                motion_monitor.update(sample.original)
+                if config.camera.expected_static and motion_monitor.exceeded and not motion_warned:
+                    motion_warned = True
+                    motion_state = motion_monitor.summary()
+                    logger.warning(
+                        "camera motion exceeds the expected-static threshold; "
+                        "zone geometry may be invalid",
+                        extra={
+                            "context": {
+                                "threshold_px": config.camera.motion_threshold_px,
+                                "frames_with_motion": motion_state.frames_with_motion,
+                                "frames_analyzed": motion_state.frames_analyzed,
+                                "median_motion_px": motion_state.median_motion_px,
+                                "frame_index": sample.frame_index,
+                            }
+                        },
+                    )
+                preprocess_ms: float | None = None
+                if preprocessor is not None:
+                    preprocess_started = perf_counter()
+                    processed = preprocessor.apply(sample.original)
+                    preprocess_ms = (perf_counter() - preprocess_started) * 1000.0
+                    if processed is not sample.original:
+                        image, scale_x, scale_y = resize_for_inference(
+                            processed, config.ingestion.max_inference_width
+                        )
+                        sample = FrameSample(
+                            frame_index=sample.frame_index,
+                            video_time_s=sample.video_time_s,
+                            image=image,
+                            original=processed,
+                            scale_x=scale_x,
+                            scale_y=scale_y,
+                        )
                 detector_started = perf_counter()
                 raw_detections = detector.detect(
                     sample.image,
@@ -382,6 +453,8 @@ def run_ingestion(
                     keypoints = []
                 processing_ms = (perf_counter() - started_frame) * 1000.0
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
+                if preprocess_ms is not None:
+                    stage_timings_ms["preprocess"] = preprocess_ms
                 if pose_ms is not None:
                     stage_timings_ms["pose"] = pose_ms
 
@@ -480,10 +553,13 @@ def run_ingestion(
                     feature_count += 1
 
             exported_events: list[Event] = []
+            motion_exceeded = config.camera.expected_static and motion_monitor.summary().exceeded
             for event in closed_events:
                 evidence = evidence_map.get(event.event_id)
                 if evidence is not None:
                     event = event.model_copy(update={"evidence": evidence})
+                if motion_exceeded:
+                    event = _attach_camera_motion_note(event)
                 if events_writer is not None:
                     events_writer.write(event)
                 exported_events.append(event)
@@ -514,6 +590,8 @@ def run_ingestion(
                     if error is None:
                         error = exc
 
+        motion_summary = motion_monitor.summary()
+        camera_motion = _camera_motion_stats(motion_summary)
         counts = {
             "frames": processed_frames,
             "detections": detection_count,
@@ -545,6 +623,7 @@ def run_ingestion(
                 duration_s=reader.metadata.duration_s or last_video_time_s,
                 models=models or None,
                 peak_rss_mb=peak_rss_mb,
+                camera_motion=camera_motion,
             )
             write_manifest(out_dir / "manifest.json", failed)
             raise error
@@ -566,6 +645,7 @@ def run_ingestion(
             duration_s=reader.metadata.duration_s or last_video_time_s,
             models=models,
             peak_rss_mb=peak_rss_mb,
+            camera_motion=camera_motion,
         )
         manifest_path = out_dir / "manifest.json"
         write_manifest(manifest_path, manifest)

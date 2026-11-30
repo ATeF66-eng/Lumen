@@ -5,8 +5,11 @@ update the schemas, this document, and the tests together.
 
 ## 1. Schema version and provenance
 
-Phase 1 uses `schema_version: "1.0"`. Public contracts live in `src/lumen/schemas.py` and are
-exported to `schemas/*.json` by `lumen export-schemas`.
+Phase 1 emits `schema_version: "1.1"` records. Readers accept both `"1.0"` and `"1.1"`; the bump
+is additive. Public contracts live in `src/lumen/schemas.py` and are exported to `schemas/*.json`
+by `lumen export-schemas`. The `1.1` additions are camera motion fields on `CameraMetadata` and
+the optional `camera_motion` statistics object on `RunManifest`; existing fields keep their
+meaning.
 
 Every record that describes a moment in a video carries:
 
@@ -52,6 +55,13 @@ event.
   below the threshold. The filter runs after native mapping and before tracking, and non-person
   detections are unaffected.
 - Foot point for zone containment: `((x1 + x2) / 2, y2)`.
+- Preprocessing: source dimensions never change. With `preprocess.stabilize` enabled, each frame is
+  warped into the first accepted frame's native reference space before it is resized for inference.
+  Detections, keypoints, zones, annotated video, and evidence therefore share that reference space.
+  Stabilization is an alignment, not a rescale: zones drawn on the first frame remain valid.
+- Camera motion: estimated between consecutive processed frames in source/native pixels before
+  preprocessing. `camera.motion_threshold_px` is per sampled frame. Motion never changes detection
+  coordinates or suppresses events.
 
 A camera/zone resolution mismatch is a configuration error. Do not scale zones silently.
 
@@ -62,8 +72,8 @@ A camera/zone resolution mismatch is a configuration error. Do not scale zones s
 Input: Python values from modules. Output: validated Pydantic v2 models and JSON Schemas.
 
 Public models: `Detection`, `DetectionRecord`, `Keypoints`, `FrameResult`, `MovementFeatures`,
-`Event`, `Zone`, `ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`, `ModelInfo`,
-`EventEvidence`, `AuditEntry`.
+`Event`, `Zone`, `ZonesFile`, `WorkstationProfile`, `RunManifest`, `CameraMetadata`,
+`CameraMotionStats`, `ModelInfo`, `EventEvidence`, `AuditEntry`.
 
 Invariants include: finite bboxes with positive area, confidence in `[0, 1]`, COCO-17 keypoint
 order, consistent timestamps, event end >= start, review timestamps for reviewed events, and
@@ -84,6 +94,9 @@ validated base config, validates the merged result again, recomputes the content
 the effective YAML as `LoadedConfig.config_text` for the run snapshot. Presets can change ingestion
 sampling and detector/tracker/pose tuning settings; they cannot change the camera, context files,
 rules, evidence policy, output policy, or logging.
+
+`camera.expected_static` and `camera.motion_threshold_px` control the one-warning motion check.
+`preprocess` is a sibling block with every step off by default; it is not part of a preset overlay.
 
 Environment settings (`lumen.config.Settings`): `DATABASE_URL` (fallback for
 `LUMEN_DATABASE_URL`), `LUMEN_API_KEY`, `LUMEN_OUTPUT_DIR`, `LUMEN_HOST`, `LUMEN_PORT`,
@@ -112,15 +125,30 @@ Input: video path, target FPS, max inference width, optional max frames. Output:
 (inference size), `original` (native), and scale factors. The reader decodes sequentially and can
 only be iterated once.
 
+### `lumen.camera`
+
+Input: a video or decoded frame pair, plus optional `preprocess` settings. Output:
+`CameraCheckResult` for `lumen camera check`, per-frame `MotionEstimate` values, aggregate
+`MotionSummary`/`CameraMotionStats`, and optionally a preprocessed native frame.
+
+`check_video` samples at a requested FPS (capped by the source), reports Laplacian-variance blur,
+mean brightness, contrast, and global motion in native pixels, then returns a `static`/`moving`
+verdict and conservative recommendations. `MotionMonitor` keeps only the previous grayscale frame.
+Feature tracking uses sparse corners plus a RANSAC partial-affine fit; phase correlation is the
+fallback. `Preprocessor` is off by default; enabled steps run in a fixed order (deinterlace,
+denoise, CLAHE, sharpen, stabilize) so tests are deterministic. The stabilizer never changes frame
+size and only accepts plausible transforms.
+
 ### `lumen.pipeline.writers`
 
 Input: Pydantic records or dictionaries. Output: UTF-8 JSONL with LF newlines, or indented JSON.
 
 ### `lumen.pipeline.manifest`
 
-Input: run identity, loaded config, video metadata, timestamp anchor, outputs, counts, status.
-Output: `RunManifest` with git commit, `git_dirty`, config hash, model identities, FPS,
-start/end, device, seed, Python/platform, and output paths.
+Input: run identity, loaded config, video metadata, timestamp anchor, outputs, counts, status, and
+optional camera-motion statistics. Output: `RunManifest` with git commit, `git_dirty`, config hash,
+model identities, FPS, start/end, device, seed, Python/platform, output paths, and
+`camera_motion`.
 
 Model versions are `null` until a backend reports them. A YOLO checkpoint reports
 `sha256:<12 hex>` of the local weight file as its content identity; ByteTrack has no weight version
@@ -195,6 +223,14 @@ no events are produced. A failure after the video opens still writes a `failed` 
 applied. Manifest outputs add `features`, `events`, `clips`, and `keyframes` when those artifacts
 are produced, and counts include `poses`, `feature_windows`, `events`, `evidence_clips`, `keyframes`,
 and the pre/post-roll frame counts.
+
+The pipeline estimates global motion before preprocessing and records it in
+`manifest.camera_motion` (`expected_static`, `threshold_px`, analyzed/moving frame counts, median,
+p95, max, and `exceeded`). If `camera.expected_static` is true and motion exceeds
+`camera.motion_threshold_px`, the run logs one warning. Zone-scoped events receive the evidence note
+`camera moved; zone geometry may be invalid`; they are still exported. When preprocessing is
+enabled, `stage_timings_ms` includes a `preprocess` entry and all downstream coordinates stay in the
+stabilized first-frame reference space.
 
 ### `lumen.eval`
 

@@ -62,6 +62,47 @@ def synthetic_video(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def static_pattern_video(tmp_path: Path) -> Path:
+    """Create a 15-frame, 10 FPS clip with a fixed high-texture pattern."""
+    return _write_pattern_clip(tmp_path / "static-pattern.avi", shift_per_frame=0)
+
+
+@pytest.fixture
+def shifted_pattern_video(tmp_path: Path) -> Path:
+    """Create a 15-frame, 10 FPS clip whose whole pattern shifts 5 px per frame."""
+    return _write_pattern_clip(tmp_path / "shifted-pattern.avi", shift_per_frame=5)
+
+
+def _write_pattern_clip(path: Path, *, shift_per_frame: int, frames: int = 15) -> Path:
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        10.0,
+        (320, 240),
+    )
+    if not writer.isOpened():
+        pytest.skip("OpenCV MJPG video writer is unavailable")
+    rng = np.random.default_rng(7)
+    base = [
+        (int(rng.integers(0, 260)), int(rng.integers(0, 200))) for _ in range(40)
+    ]
+    for index in range(frames):
+        frame = np.full((240, 320, 3), 35, dtype=np.uint8)
+        shift = shift_per_frame * index
+        for x, y in base:
+            cv2.rectangle(
+                frame,
+                (x + shift, y),
+                (x + shift + 20, y + 16),
+                (220, 220, 220),
+                -1,
+            )
+        writer.write(frame)
+    writer.release()
+    return path
+
+
+@pytest.fixture
 def config_payload() -> dict[str, Any]:
     """Minimal valid run configuration for tests."""
     return {

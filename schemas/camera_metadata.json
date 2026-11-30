@@ -3,6 +3,11 @@
   "additionalProperties": false,
   "description": "Static camera metadata supplied by configuration.",
   "properties": {
+    "expected_static": {
+      "default": true,
+      "title": "Expected Static",
+      "type": "boolean"
+    },
     "fps": {
       "anyOf": [
         {
@@ -32,6 +37,12 @@
       ],
       "default": null,
       "title": "Location"
+    },
+    "motion_threshold_px": {
+      "default": 3.0,
+      "exclusiveMinimum": 0.0,
+      "title": "Motion Threshold Px",
+      "type": "number"
     },
     "name": {
       "minLength": 1,

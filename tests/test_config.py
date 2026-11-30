@@ -150,6 +150,70 @@ def test_invalid_edge_filter_values_are_rejected(
         load_config(config_path)
 
 
+def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:
+    loaded = load_config(config_path)
+    assert loaded.config.camera.expected_static is True
+    assert loaded.config.camera.motion_threshold_px == pytest.approx(3.0)
+    assert loaded.config.preprocess.enabled is False
+    assert loaded.config.preprocess.stabilize is False
+    assert loaded.config.preprocess.enhance is False
+    assert loaded.config.preprocess.denoise is False
+    assert loaded.config.preprocess.sharpen is False
+    assert loaded.config.preprocess.deinterlace is False
+
+
+def test_camera_motion_and_preprocess_values_validate(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = dict(config_payload)
+    payload["camera"] = {
+        **payload["camera"],
+        "expected_static": False,
+        "motion_threshold_px": 1.5,
+    }
+    payload["preprocess"] = {
+        "stabilize": True,
+        "enhance": True,
+        "stabilize_max_corners": 200,
+        "stabilize_min_inliers": 12,
+    }
+    write_config(config_path.parent, payload)
+    loaded = load_config(config_path)
+    assert loaded.config.camera.expected_static is False
+    assert loaded.config.camera.motion_threshold_px == pytest.approx(1.5)
+    assert loaded.config.preprocess.enabled is True
+    assert loaded.config.preprocess.stabilize is True
+
+
+def test_invalid_camera_motion_values_are_rejected(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = dict(config_payload)
+    payload["camera"] = {**payload["camera"], "motion_threshold_px": 0.0}
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="motion_threshold_px"):
+        load_config(config_path)
+
+    payload = dict(config_payload)
+    payload["preprocess"] = {
+        "stabilize": True,
+        "stabilize_max_corners": 4,
+        "stabilize_min_inliers": 5,
+    }
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="stabilize_min_inliers"):
+        load_config(config_path)
+
+
+def test_schema_version_1_1_config_is_accepted(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = {**config_payload, "schema_version": "1.1"}
+    write_config(config_path.parent, payload)
+    loaded = load_config(config_path)
+    assert loaded.config.schema_version == "1.1"
+
+
 def test_zones_and_workstation_are_loaded(tmp_path: Path, config_payload: dict[str, Any]) -> None:
     payload = dict(config_payload)
     payload["context"] = {

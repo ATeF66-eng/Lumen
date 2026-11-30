@@ -1,5 +1,82 @@
 {
   "$defs": {
+    "CameraMotionStats": {
+      "additionalProperties": false,
+      "description": "Global camera-motion statistics for one run.\n\nMotion is measured between consecutive processed frames in native pixels. ``exceeded`` means\nsustained motion crossed ``threshold_px``; it never suppresses events.",
+      "properties": {
+        "exceeded": {
+          "default": false,
+          "title": "Exceeded",
+          "type": "boolean"
+        },
+        "expected_static": {
+          "title": "Expected Static",
+          "type": "boolean"
+        },
+        "frames_analyzed": {
+          "minimum": 0,
+          "title": "Frames Analyzed",
+          "type": "integer"
+        },
+        "frames_with_motion": {
+          "minimum": 0,
+          "title": "Frames With Motion",
+          "type": "integer"
+        },
+        "max_motion_px": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Motion Px"
+        },
+        "median_motion_px": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median Motion Px"
+        },
+        "p95_motion_px": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P95 Motion Px"
+        },
+        "threshold_px": {
+          "exclusiveMinimum": 0.0,
+          "title": "Threshold Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "expected_static",
+        "threshold_px",
+        "frames_analyzed",
+        "frames_with_motion"
+      ],
+      "title": "CameraMotionStats",
+      "type": "object"
+    },
     "ModelInfo": {
       "additionalProperties": false,
       "description": "Model identity and runtime metadata. Unknown values are explicit nulls.",
@@ -82,6 +159,17 @@
       "minLength": 1,
       "title": "Camera Id",
       "type": "string"
+    },
+    "camera_motion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CameraMotionStats"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "config_hash": {
       "pattern": "^[0-9a-f]{64}$",
@@ -197,8 +285,11 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "default": "1.1",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

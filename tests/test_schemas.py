@@ -362,5 +362,7 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
 
     frame_schema = json.loads(first_bytes["frame_result.json"])
     assert frame_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert '"const": "1.0"' in first_bytes["frame_result.json"].decode("utf-8")
+    schema_version = frame_schema["properties"]["schema_version"]
+    assert schema_version["default"] == "1.1"
+    assert schema_version["enum"] == ["1.0", "1.1"]
     assert "detection_record.json" in first_bytes

@@ -57,7 +57,8 @@ class FrameSample:
         return (int(self.image.shape[1]), int(self.image.shape[0]))
 
 
-def _resize_for_inference(frame: np.ndarray, max_width: int) -> tuple[np.ndarray, float, float]:
+def resize_for_inference(frame: np.ndarray, max_width: int) -> tuple[np.ndarray, float, float]:
+    """Resize a native frame for inference and return it with inference/native scale ratios."""
     height, width = frame.shape[:2]
     if max_width <= 0 or width <= max_width:
         return frame, 1.0, 1.0
@@ -167,7 +168,7 @@ class VideoReader:
             frame_index += 1
             if not schedule.accept(video_time_s):
                 continue
-            image, scale_x, scale_y = _resize_for_inference(frame, max_inference_width)
+            image, scale_x, scale_y = resize_for_inference(frame, max_inference_width)
             yield FrameSample(
                 frame_index=frame_index - 1,
                 video_time_s=video_time_s,

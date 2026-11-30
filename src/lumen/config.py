@@ -32,6 +32,7 @@ from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
     SCHEMA_VERSION,
     CameraMetadata,
+    SchemaVersion,
     WorkstationProfile,
     ZonesFile,
 )
@@ -251,10 +252,47 @@ class ContextConfig(_ConfigModel):
     workstation_files: list[Path] = Field(default_factory=list)
 
 
+class PreprocessConfig(_ConfigModel):
+    """Optional deterministic preprocessing. Every step is off by default.
+
+    Stabilization aligns frames to the first accepted frame. Outputs keep the source dimensions
+    and native coordinate space; zones drawn on the first frame stay valid.
+    """
+
+    stabilize: bool = False
+    enhance: bool = False
+    denoise: bool = False
+    sharpen: bool = False
+    deinterlace: bool = False
+    clahe_clip_limit: float = Field(default=2.0, gt=0.0, le=40.0)
+    sharpen_amount: float = Field(default=0.5, ge=0.0, le=3.0)
+    stabilize_max_corners: int = Field(default=300, ge=4)
+    stabilize_min_inliers: int = Field(default=8, ge=4)
+
+    @model_validator(mode="after")
+    def _stabilizer_bounds(self) -> PreprocessConfig:
+        if self.stabilize_min_inliers > self.stabilize_max_corners:
+            raise ValueError("stabilize_min_inliers must not exceed stabilize_max_corners")
+        return self
+
+    @property
+    def enabled(self) -> bool:
+        """Return true when at least one preprocessing step is on."""
+        return any(
+            (
+                self.stabilize,
+                self.enhance,
+                self.denoise,
+                self.sharpen,
+                self.deinterlace,
+            )
+        )
+
+
 class AppConfig(_ConfigModel):
     """Root YAML configuration for one camera run."""
 
-    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    schema_version: SchemaVersion = SCHEMA_VERSION
     seed: int = 42
     camera: CameraMetadata
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
@@ -264,6 +302,7 @@ class AppConfig(_ConfigModel):
     output: OutputConfig = Field(default_factory=OutputConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     context: ContextConfig = Field(default_factory=ContextConfig)
+    preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
 
 
 class IngestionPreset(_ConfigModel):

@@ -466,3 +466,27 @@ width defines FP/precision buckets, with matching one-to-one per frame across bu
 Missing or empty labels produce `n/a`/`not evaluated` cells naming the missing input; the bench
 never derives ground truth from detector output. Benchmark reports are gitignored artifacts, and
 no videos, weights, labels, or databases are uploaded.
+
+## D-039 - Camera motion is measured and reported, never used to suppress events
+
+- Date: 2026-11-30
+- Status: accepted
+
+A1 adds `lumen camera check`, per-run global-motion statistics, and optional preprocessing. Motion
+is estimated with sparse feature tracking and a RANSAC partial-affine fit, with phase correlation
+as a fallback, between consecutive processed frames in native pixels. `camera.expected_static`
+defaults to `true` and `camera.motion_threshold_px` defaults to `3.0`; sustained motion (at least two
+over-threshold comparisons and at least 10% of analyzed frames, or every comparison in a very short
+clip) logs one warning, and zone-scoped events receive `camera moved; zone geometry may be invalid`.
+Events are not suppressed and detection coordinates are not changed.
+
+Preprocessing is a strict off-by-default block: `stabilize`, `enhance` (CLAHE), `denoise`,
+`sharpen` (unsharp mask), and `deinterlace`. Stabilization aligns frames to the first accepted frame
+with an in-memory partial-affine transform and preserves source dimensions, so zones drawn on that
+frame stay valid. The pipeline documents and tests the resulting first-frame reference space; it
+does not silently rescale zones or detections.
+
+The schema version becomes `1.1` for the additive camera fields and manifest motion statistics.
+Readers accept `1.0` and `1.1`. `configs/default.yaml` is unchanged; its effective behavior adds
+the one-warning motion check and manifest statistics because the new camera defaults are populated
+by the config model.

@@ -17,8 +17,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "1.0"
-SchemaVersion = Literal["1.0"]
+SCHEMA_VERSION = "1.1"
+SchemaVersion = Literal["1.0", "1.1"]
+DEFAULT_MOTION_THRESHOLD_PX = 3.0
 
 COCO_KEYPOINT_NAMES: tuple[str, ...] = (
     "nose",
@@ -178,6 +179,8 @@ class CameraMetadata(LumenModel):
     resolution: tuple[int, int] | None = None
     timezone: str = "UTC"
     fps: float | None = Field(default=None, gt=0)
+    expected_static: bool = True
+    motion_threshold_px: float = Field(default=DEFAULT_MOTION_THRESHOLD_PX, gt=0.0)
 
     @field_validator("resolution")
     @classmethod
@@ -635,6 +638,38 @@ class WorkstationProfile(LumenModel):
         return value
 
 
+class CameraMotionStats(LumenModel):
+    """Global camera-motion statistics for one run.
+
+    Motion is measured between consecutive processed frames in native pixels. ``exceeded`` means
+    sustained motion crossed ``threshold_px``; it never suppresses events.
+    """
+
+    expected_static: bool
+    threshold_px: float = Field(gt=0.0)
+    frames_analyzed: int = Field(ge=0)
+    frames_with_motion: int = Field(ge=0)
+    median_motion_px: float | None = Field(default=None, ge=0.0)
+    p95_motion_px: float | None = Field(default=None, ge=0.0)
+    max_motion_px: float | None = Field(default=None, ge=0.0)
+    exceeded: bool = False
+
+    @model_validator(mode="after")
+    def _consistent_counts(self) -> CameraMotionStats:
+        if self.frames_with_motion > self.frames_analyzed:
+            raise ValueError("frames_with_motion must not exceed frames_analyzed")
+        values = [
+            value
+            for value in (self.median_motion_px, self.p95_motion_px, self.max_motion_px)
+            if value is not None
+        ]
+        if self.frames_analyzed == 0 and values:
+            raise ValueError("motion values require at least one analyzed frame")
+        if self.frames_analyzed > 0 and not values:
+            raise ValueError("analyzed frames require motion values")
+        return self
+
+
 class RunManifest(LumenModel):
     """Traceability record written next to every run's outputs."""
 
@@ -662,6 +697,7 @@ class RunManifest(LumenModel):
     models: list[ModelInfo] = Field(default_factory=list)
     outputs: dict[str, str] = Field(default_factory=dict)
     counts: dict[str, int] = Field(default_factory=dict)
+    camera_motion: CameraMotionStats | None = None
     status: RunStatus = RunStatus.RUNNING
     error: str | None = None
     python_version: str = Field(min_length=1)

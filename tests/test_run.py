@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -457,6 +458,150 @@ def test_zone_events_and_evidence_are_written(
     assert manifest.counts["events"] == 1
     assert manifest.counts["evidence_clips"] == 1
     assert manifest.counts["evidence_pre_roll_frames"] == 25
+
+
+def test_camera_motion_warns_once_and_notes_zone_events(
+    shifted_pattern_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    zones_path = tmp_path / "zones" / "cam01.yaml"
+    zones_path.parent.mkdir(parents=True)
+    zones_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1.0",
+                "camera_id": "cam01",
+                "resolution": [320, 240],
+                "zones": [
+                    {
+                        "schema_version": "1.0",
+                        "id": "assembly",
+                        "name": "Assembly area",
+                        "camera_id": "cam01",
+                        "resolution": [320, 240],
+                        "polygon": [[0, 180], [160, 180], [160, 240], [0, 240]],
+                        "kind": "station",
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    payload = copy.deepcopy(config_payload)
+    payload["camera"] = {
+        **payload["camera"],
+        "expected_static": True,
+        "motion_threshold_px": 2.0,
+    }
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    config_path = tmp_path / "motion-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    caplog.set_level(logging.WARNING, logger="lumen.pipeline.run")
+    result = run_ingestion(
+        video_path=shifted_pattern_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "motion-run",
+        max_frames=15,
+        probe_container=False,
+    )
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "lumen.pipeline.run"
+        and "camera motion exceeds" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.camera_motion is not None
+    assert manifest.camera_motion.expected_static is True
+    assert manifest.camera_motion.threshold_px == pytest.approx(2.0)
+    assert manifest.camera_motion.frames_analyzed >= 6
+    assert manifest.camera_motion.frames_with_motion >= 6
+    assert manifest.camera_motion.exceeded is True
+    assert manifest.camera_motion.median_motion_px is not None
+    assert manifest.camera_motion.median_motion_px > 2.0
+
+    assert result.events_path is not None
+    events = [
+        Event.model_validate_json(line)
+        for line in result.events_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert len(events) == 1
+    assert "camera moved; zone geometry may be invalid" in events[0].evidence.notes
+    assert events[0].zone_id == "assembly"
+
+
+def test_stabilized_run_keeps_reference_space_zone_events(
+    shifted_pattern_video: Path,
+    config_payload: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    zones_path = tmp_path / "zones" / "cam01.yaml"
+    zones_path.parent.mkdir(parents=True)
+    zones_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1.0",
+                "camera_id": "cam01",
+                "resolution": [320, 240],
+                "zones": [
+                    {
+                        "schema_version": "1.0",
+                        "id": "assembly",
+                        "name": "Assembly area",
+                        "camera_id": "cam01",
+                        "resolution": [320, 240],
+                        "polygon": [[0, 180], [160, 180], [160, 240], [0, 240]],
+                        "kind": "station",
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    payload = copy.deepcopy(config_payload)
+    payload["camera"] = {**payload["camera"], "expected_static": False}
+    payload["preprocess"] = {"stabilize": True}
+    payload["context"] = {"zones_file": "zones/cam01.yaml", "workstation_files": []}
+    config_path = tmp_path / "stabilized-config.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    result = run_ingestion(
+        video_path=shifted_pattern_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "stabilized-run",
+        max_frames=15,
+        probe_container=False,
+    )
+
+    frames = read_frames(result.frames_path)  # type: ignore[arg-type]
+    assert all("preprocess" in frame.stage_timings_ms for frame in frames)
+    assert all(frame.stage_timings_ms["preprocess"] >= 0.0 for frame in frames)
+    manifest = RunManifest.model_validate_json(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest.camera_motion is not None
+    assert manifest.camera_motion.expected_static is False
+    assert result.events_path is not None
+    events = [
+        Event.model_validate_json(line)
+        for line in result.events_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert len(events) == 1
+    assert events[0].zone_id == "assembly"
+    assert events[0].event_type is EventType.ZONE_ENTRY
+    assert "camera moved; zone geometry may be invalid" not in events[0].evidence.notes
 
 
 def test_failed_run_writes_failed_manifest(

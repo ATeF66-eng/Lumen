@@ -8,6 +8,7 @@ that belong to later milestones fail with a clear message instead of pretending 
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import re
 import subprocess
@@ -18,6 +19,7 @@ from typing import Annotated
 import typer
 
 from lumen import __version__
+from lumen.camera.check import check_video
 from lumen.config import ConfigError, PresetConfig, get_settings, load_config, load_preset
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
@@ -339,6 +341,82 @@ def zones_draw(
         "Reference the file from a run config with context.zones_file, then rerun without "
         "changing the model."
     )
+
+
+camera_app = typer.Typer(
+    name="camera",
+    help="Camera quality diagnostics.",
+    no_args_is_help=True,
+)
+app.add_typer(camera_app, name="camera")
+
+
+@camera_app.command("check")
+def camera_check(
+    video: Annotated[
+        Path,
+        typer.Option("--video", exists=True, dir_okay=False, readable=True, help="Recorded video."),
+    ],
+    target_fps: Annotated[
+        float,
+        typer.Option("--target-fps", min=0.1, max=120.0, help="Sampling rate for analysis."),
+    ] = 5.0,
+    max_frames: Annotated[
+        int,
+        typer.Option("--max-frames", min=1, help="Maximum sampled frames to analyze."),
+    ] = 120,
+    motion_threshold_px: Annotated[
+        float,
+        typer.Option(
+            "--motion-threshold-px",
+            min=0.001,
+            help="Static-camera motion threshold in native pixels per sampled frame.",
+        ),
+    ] = 3.0,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print machine-readable JSON instead of text."),
+    ] = False,
+) -> None:
+    """Report resolution, FPS, blur, lighting, global motion, and a static/moving verdict."""
+    try:
+        result = check_video(
+            video,
+            target_fps=target_fps,
+            max_frames=max_frames,
+            motion_threshold_px=motion_threshold_px,
+        )
+    except (VideoError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    if json_output:
+        typer.echo(json.dumps(result.as_dict(), indent=2, sort_keys=True))
+        return
+    typer.echo(f"Video: {result.path}")
+    typer.echo(f"Resolution: {result.width}x{result.height}")
+    typer.echo(f"Source FPS: {result.source_fps:.2f}")
+    typer.echo(f"Duration: {result.duration_s:.2f} s ({result.source_frames} frames)")
+    typer.echo(
+        f"Analyzed: {result.analyzed_frames} frames at {result.sampled_fps:.2f} FPS"
+    )
+    typer.echo(f"Laplacian variance (blur): {result.laplacian_variance:.2f}")
+    typer.echo(f"Brightness: {result.brightness:.2f} / 255")
+    typer.echo(f"Contrast (std): {result.contrast:.2f}")
+    if result.motion_median_px is None:
+        typer.echo("Global motion: not enough frames to estimate")
+    else:
+        typer.echo(
+            "Global motion: "
+            f"median {result.motion_median_px:.2f} px, "
+            f"p95 {result.motion_p95_px:.2f} px, "
+            f"max {result.motion_max_px:.2f} px, "
+            f"{result.frames_with_motion}/{result.analyzed_frames} frames over threshold"
+        )
+    typer.echo(
+        f"Verdict: {result.verdict} (threshold {result.motion_threshold_px:.2f} px)"
+    )
+    typer.echo("Recommendations:")
+    for note in result.recommendations:
+        typer.echo(f"- {note}")
 
 
 @app.command()
