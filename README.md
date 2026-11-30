@@ -439,10 +439,46 @@ report contains wall-clock FPS, p50/p95 per-frame latency, device, person precis
 precision/recall by native-pixel width (`<24`, `24-48`, `>48`), unique tracked persons versus the
 median per-frame person count, MOTA/IDF1/HOTA when MOT labels exist, and track fragmentation
 `(unique predicted person ids / unique MOT person ids) - 1` both before and after motion-only
-stitching. Missing labels are reported as `not evaluated`; no score is synthesized. Phone labels
-should cover roughly 50-100 frames across the expected sizes; see
-[docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for the COCO format. Benchmark
-output is gitignored and no video, weights, or labels are uploaded.
+stitching. A Hardware table groups FPS by resolved device, and `--devices cpu,cuda` runs each
+preset once per device to report the measured CPU-versus-GPU ratio. Missing labels are reported as
+`not evaluated`; no score is synthesized. Phone labels should cover roughly 50-100 frames across
+the expected sizes; see [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for the
+COCO format. Benchmark output is gitignored and no video, weights, or labels are uploaded.
+
+### Hardware and CUDA
+
+`device: auto` resolves to `cuda:0` when PyTorch reports an available CUDA device and to `cpu`
+otherwise. `half: auto` (the default) uses half precision only on CUDA; CPU and MPS always stay
+full precision. Set `half: true` to require CUDA half precision (it fails clearly on CPU) or
+`half: false` to force full precision on every device.
+
+```yaml
+perception:
+  detector:
+    device: auto
+    half: auto
+```
+
+Lumen never installs drivers, CUDA, or a CUDA build of PyTorch. On Windows, install a CUDA build
+manually in the project virtual environment, choosing the wheel index for the installed NVIDIA
+driver from the PyTorch install selector:
+
+```powershell
+# Example only: replace cu128 with the current CUDA wheel index for your driver.
+.venv\Scripts\python.exe -m pip install --upgrade --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no CUDA')"
+```
+
+Keep the CPU build if the check prints `False`; Lumen still runs. Compare CPU and GPU throughput on
+the same clip with:
+
+```powershell
+lumen bench --video data/raw/pilot.mp4 --presets fast,balanced --devices cpu,cuda --out reports/bench-gpu.md
+```
+
+The report adds a Hardware table with resolved device, best FPS, and median FPS, plus the measured
+CPU-versus-CUDA ratio. A requested CUDA device that PyTorch cannot see fails with a clear error
+instead of falling back silently. CI stays CPU-only and does not need CUDA.
 
 ### Event rules
 

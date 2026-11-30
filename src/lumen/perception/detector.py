@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from lumen.config import DetectorConfig
+from lumen.config import DetectorConfig, HalfPrecision
 from lumen.perception.base import PerceptionError
 from lumen.perception.filters import minimum_detection_confidence
 from lumen.schemas import Detection, ModelInfo
@@ -45,6 +45,23 @@ def resolve_device(requested: str) -> str:
                 "use device: auto or device: cpu"
             )
     return requested
+
+
+def resolve_half(requested: HalfPrecision, device: str) -> bool:
+    """Resolve tri-state half precision for a resolved device.
+
+    ``auto`` enables half precision only on CUDA. CPU and MPS always stay full precision unless
+    the caller explicitly asks for half, which fails with a clear error instead of silently
+    running in an unsupported mode.
+    """
+    on_cuda = device.startswith("cuda")
+    if requested == "auto":
+        return on_cuda
+    if requested and not on_cuda:
+        raise PerceptionError(
+            "half precision requires a CUDA device; set half: auto or half: false"
+        )
+    return bool(requested)
 
 
 def model_path(model: Any, configured: str) -> Path | None:
@@ -88,9 +105,7 @@ class YoloDetector:
     def __init__(self, config: DetectorConfig) -> None:
         """Load the configured checkpoint lazily through Ultralytics."""
         self._device = resolve_device(config.device)
-        if config.half and self._device == "cpu":
-            raise PerceptionError("half precision requires a CUDA device; set half: false on CPU")
-        self._half = config.half
+        self._half = resolve_half(config.half, self._device)
         # Run at the lowest class threshold so a lower person/phone override can recover boxes;
         # the pipeline then applies the exact per-class threshold before tracking.
         self._confidence = minimum_detection_confidence(config)
@@ -136,6 +151,7 @@ class YoloDetector:
                     "model": self._model_info.name,
                     "version": self._model_info.version,
                     "device": self._device,
+                    "half": self._half,
                     "classes": self._classes,
                 }
             },

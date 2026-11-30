@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from lumen.config import DetectorConfig, TrackerConfig
-from lumen.perception.detector import model_content_version, resolve_device
+from lumen.perception.base import PerceptionError
+from lumen.perception.detector import model_content_version, resolve_device, resolve_half
 from lumen.perception.edge import filter_edge_persons, touches_frame_edge
 from lumen.perception.factory import build_detector, build_tracker
 from lumen.perception.fake import FakeDetector, FakeTracker
@@ -232,6 +233,23 @@ def test_botsort_overrides_unsafe_yaml_settings(tmp_path: Path) -> None:
 def test_resolve_device_auto_returns_a_real_device() -> None:
     assert resolve_device("auto") in {"cpu", "cuda:0"}
     assert resolve_device("cpu") == "cpu"
+
+
+def test_half_auto_enables_only_on_cuda() -> None:
+    assert resolve_half("auto", "cpu") is False
+    assert resolve_half("auto", "mps") is False
+    assert resolve_half("auto", "cuda:0") is True
+
+
+def test_half_explicit_overrides_are_respected() -> None:
+    assert resolve_half(True, "cuda:0") is True
+    assert resolve_half(False, "cuda:0") is False
+    assert resolve_half(False, "cpu") is False
+
+
+def test_half_true_on_cpu_fails_clearly() -> None:
+    with pytest.raises(PerceptionError, match="requires a CUDA device"):
+        resolve_half(True, "cpu")
 
 
 def test_model_content_version_is_stable(tmp_path: Path) -> None:

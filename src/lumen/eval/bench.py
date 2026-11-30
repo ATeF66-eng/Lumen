@@ -9,6 +9,7 @@ provides COCO person/phone boxes or MOT person tracks.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
@@ -45,6 +46,21 @@ __all__ = [
     "write_bench_report",
 ]
 
+_DEVICE_PATTERN = re.compile(r"(auto|cpu|mps|cuda(:\d+)?)")
+
+
+def _validate_devices(devices: tuple[str, ...]) -> None:
+    for device in devices:
+        if not _DEVICE_PATTERN.fullmatch(device):
+            raise EvalError(
+                f"invalid device {device!r}; use auto, cpu, mps, cuda, or cuda:N"
+            )
+
+
+def _run_slug(label: str) -> str:
+    """Return a filesystem-safe run id fragment for a preset/device label."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", label).strip("-") or "run"
+
 
 @dataclass(frozen=True)
 class BenchPresetResult:
@@ -79,6 +95,7 @@ class BenchResult:
     mot_class: int = 1
     mot_min_visibility: float = 0.0
     phone_classes: tuple[str, ...] = ()
+    devices: tuple[str, ...] = ()
 
 
 def _artifact(run_dir: Path, manifest: RunManifest, key: str, default: str) -> Path | None:
@@ -171,8 +188,20 @@ def _track_fragmentation(
     return tracked_persons / mot_tracks - 1.0
 
 
-def _bench_config(base: LoadedConfig, preset: PresetConfig, preset_name: str) -> LoadedConfig:
+def _bench_config(
+    base: LoadedConfig,
+    preset: PresetConfig,
+    preset_name: str,
+    device: str | None = None,
+) -> LoadedConfig:
     config = apply_preset(base.config, preset)
+    if device is not None:
+        detector = config.perception.detector.model_copy(update={"device": device})
+        pose = config.perception.pose.model_copy(update={"device": device})
+        perception = config.perception.model_copy(
+            update={"detector": detector, "pose": pose}
+        )
+        config = config.model_copy(update={"perception": perception})
     output = config.output.model_copy(
         update={
             "annotated_video": False,
@@ -181,12 +210,13 @@ def _bench_config(base: LoadedConfig, preset: PresetConfig, preset_name: str) ->
         }
     )
     config = config.model_copy(update={"output": output})
+    device_note = f", device {device}" if device is not None else ""
     return with_config(
         base,
         config,
         comment=(
             f"Effective Lumen benchmark configuration: base {base.path.name}, "
-            f"preset {preset_name}. Annotated video and database output are disabled."
+            f"preset {preset_name}{device_note}. Annotated video and database output are disabled."
         ),
     )
 
@@ -205,15 +235,21 @@ def run_bench(
     mot_min_visibility: float = 0.0,
     phone_classes: frozenset[str] = PHONE_CLASS_NAMES,
     max_frames: int | None = None,
+    devices: tuple[str, ...] = (),
 ) -> BenchResult:
     """Run each preset on one clip and collect accuracy, tracking, and runtime metrics.
 
     Annotated video and database writes are disabled for benchmark runs. Each run directory is
     temporary and is deleted after its metrics are read. Evidence clips and rule evaluation follow
     the base configuration, so throughput reflects the configured pipeline without video encoding.
+    When ``devices`` is non-empty, every preset runs once per device so CPU and GPU throughput can
+    be compared in one report; an empty tuple keeps each preset's configured device.
     """
     if not presets:
         raise EvalError("at least one preset is required")
+    if len(devices) != len(set(devices)):
+        raise EvalError("devices must be unique")
+    _validate_devices(devices)
     video_path = Path(video_path)
     if not video_path.is_file():
         raise EvalError(f"video not found: {video_path}")
@@ -237,10 +273,18 @@ def run_bench(
         else None
     )
 
+    runs = [
+        (preset_name, preset, device)
+        for preset_name, preset in presets.items()
+        for device in (devices or (None,))
+    ]
     results: list[BenchPresetResult] = []
-    for preset_name, preset in presets.items():
-        loaded = _bench_config(base, preset, preset_name)
-        with tempfile.TemporaryDirectory(prefix=f"lumen-bench-{preset_name}-") as temporary:
+    for preset_name, preset, device in runs:
+        label = preset_name if device is None else f"{preset_name}@{device}"
+        loaded = _bench_config(base, preset, preset_name, device=device)
+        with tempfile.TemporaryDirectory(
+            prefix=f"lumen-bench-{_run_slug(label)}-"
+        ) as temporary:
             run_dir = Path(temporary) / "run"
             run_ingestion(
                 video_path=video_path,
@@ -248,7 +292,7 @@ def run_bench(
                 loaded_config=loaded,
                 output_dir=run_dir,
                 max_frames=max_frames,
-                run_id=f"bench-{preset_name}",
+                run_id=f"bench-{_run_slug(label)}",
                 probe_container=False,
             )
             manifest = read_manifest(run_dir)
@@ -256,7 +300,7 @@ def run_bench(
             detections_path = _artifact(run_dir, manifest, "detections", "detections.jsonl")
             if detections_path is None:
                 raise EvalError(
-                    f"benchmark run for preset {preset_name!r} produced no detections.jsonl"
+                    f"benchmark run for preset {label!r} produced no detections.jsonl"
                 )
             records = read_detections(detections_path)
 
@@ -307,7 +351,7 @@ def run_bench(
             )
             results.append(
                 BenchPresetResult(
-                    preset=preset_name,
+                    preset=label,
                     manifest=manifest,
                     runtime=evaluate_runtime(manifest, frames_path),
                     person=person,
@@ -336,6 +380,7 @@ def run_bench(
         mot_class=mot_class,
         mot_min_visibility=mot_min_visibility,
         phone_classes=tuple(sorted(phone_classes)),
+        devices=devices,
     )
 
 
@@ -454,6 +499,70 @@ def _tracking_rows(result: BenchResult) -> list[list[object]]:
     return rows
 
 
+def _hardware_rows(result: BenchResult) -> list[list[object]]:
+    grouped: dict[str, list[BenchPresetResult]] = {}
+    for item in result.results:
+        grouped.setdefault(item.manifest.device, []).append(item)
+
+    rows: list[list[object]] = []
+    for device in sorted(grouped):
+        items = grouped[device]
+        fps = [
+            item.runtime.processing_fps
+            for item in items
+            if item.runtime.processing_fps is not None
+        ]
+        rows.append(
+            [
+                device,
+                len(items),
+                ", ".join(item.preset for item in items),
+                _fmt(max(fps), 2) if fps else "n/a",
+                _fmt(median(fps), 2) if fps else "n/a",
+            ]
+        )
+    return rows
+
+
+def _hardware_note(result: BenchResult) -> str:
+    cpu_fps = [
+        item.runtime.processing_fps
+        for item in result.results
+        if item.manifest.device == "cpu" and item.runtime.processing_fps is not None
+    ]
+    gpu_fps = [
+        item.runtime.processing_fps
+        for item in result.results
+        if item.manifest.device.startswith("cuda")
+        and item.runtime.processing_fps is not None
+    ]
+    if cpu_fps and gpu_fps:
+        best_cpu = max(cpu_fps)
+        best_gpu = max(gpu_fps)
+        if best_cpu <= 0.0:
+            return "CPU FPS was zero, so no CPU-versus-GPU ratio is reported."
+        return (
+            f"Best CUDA FPS is {best_gpu / best_cpu:.2f}x the best CPU FPS on this clip. "
+            "Compare the same preset; `half: auto` uses half precision on CUDA and full "
+            "precision on CPU."
+        )
+    if cpu_fps:
+        return (
+            "Only CPU runs were recorded. On a CUDA machine, add `--devices cpu,cuda` "
+            "to compare CPU and GPU FPS in one report."
+        )
+    if gpu_fps:
+        return (
+            "Only CUDA runs were recorded. Add `--devices cpu,cuda` on a CUDA machine "
+            "to compare CPU and GPU FPS in one report."
+        )
+    return "No CPU or CUDA throughput was recorded."
+
+
+def _base_preset_names(result: BenchResult) -> list[str]:
+    return list(dict.fromkeys(item.preset.split("@", 1)[0] for item in result.results))
+
+
 def _effective_phone_gt(result: BenchResult) -> Path | None:
     return result.phone_gt if result.phone_gt is not None else result.coco_gt
 
@@ -473,8 +582,10 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
     command = (
         f"lumen bench --video {_quoted_path(result.video_path)} "
         f"--config {_quoted_path(result.base_config_path)} "
-        f"--presets {','.join(item.preset for item in result.results)}"
+        f"--presets {','.join(_base_preset_names(result))}"
     )
+    if result.devices:
+        command += f" --devices {','.join(result.devices)}"
     if result.coco_gt is not None:
         command += f" --coco-gt {_quoted_path(result.coco_gt)}"
     if result.mot_gt is not None:
@@ -538,6 +649,18 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
             ],
             _summary_rows(result),
         ),
+        "",
+        "## Hardware",
+        "",
+        "FPS is grouped by the device each run resolved to. `auto` is resolved before the run. "
+        "CPU always uses full precision; CUDA uses half precision when `half: auto`.",
+        "",
+        _table(
+            ["Device", "Runs", "Presets", "Best FPS", "Median FPS"],
+            _hardware_rows(result),
+        ),
+        "",
+        _hardware_note(result),
         "",
         "## Detection accuracy",
         "",

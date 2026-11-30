@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
 from lumen.cli import app
 from lumen.eval.annotations import CocoBox, CocoGroundTruth
-from lumen.eval.bench import _person_counts, _track_fragmentation
+from lumen.eval.bench import (
+    _hardware_note,
+    _hardware_rows,
+    _person_counts,
+    _track_fragmentation,
+)
 from lumen.eval.phone import evaluate_phones, phone_bucket
 from lumen.schemas import DetectionRecord, ModelInfo, TimestampSource
 
@@ -298,3 +304,89 @@ def test_bench_loads_phone_ground_truth(
     assert "| fast | <24 | 1 | 0 | 0 | 1 | n/a | 0.0% |" in text
     assert "Phone metrics are not evaluated" not in text
     assert "Person detection metrics are not evaluated" in text
+
+
+def test_bench_reports_cpu_hardware_and_device_override(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+) -> None:
+    report = tmp_path / "reports" / "bench.md"
+
+    result = runner.invoke(
+        app,
+        [
+            "bench",
+            "--video",
+            str(synthetic_video),
+            "--config",
+            str(config_path),
+            "--presets",
+            "fast",
+            "--devices",
+            "cpu",
+            "--max-frames",
+            "4",
+            "--out",
+            str(report),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "fast@cpu:" in result.output
+    text = report.read_text(encoding="utf-8")
+    assert "## Hardware" in text
+    assert "Only CPU runs were recorded" in text
+    assert "| cpu | 1 | fast@cpu |" in text
+    assert "--devices cpu" in text
+
+
+def test_bench_rejects_an_invalid_device(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "bench",
+            "--video",
+            str(synthetic_video),
+            "--config",
+            str(config_path),
+            "--presets",
+            "fast",
+            "--devices",
+            "tpu",
+            "--max-frames",
+            "2",
+            "--out",
+            str(tmp_path / "bench.md"),
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "invalid device" in result.output
+
+
+def test_hardware_report_compares_best_cpu_and_cuda_fps() -> None:
+    result = SimpleNamespace(
+        results=(
+            SimpleNamespace(
+                preset="fast@cpu",
+                manifest=SimpleNamespace(device="cpu"),
+                runtime=SimpleNamespace(processing_fps=10.0),
+            ),
+            SimpleNamespace(
+                preset="fast@cuda",
+                manifest=SimpleNamespace(device="cuda:0"),
+                runtime=SimpleNamespace(processing_fps=25.0),
+            ),
+        )
+    )
+
+    assert "2.50x" in _hardware_note(result)
+    assert _hardware_rows(result) == [
+        ["cpu", 1, "fast@cpu", "10.00", "10.00"],
+        ["cuda:0", 1, "fast@cuda", "25.00", "25.00"],
+    ]

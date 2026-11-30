@@ -469,6 +469,16 @@ def bench(
             help="Comma-separated preset names from configs/presets.",
         ),
     ] = "fast,balanced,accurate",
+    devices: Annotated[
+        str,
+        typer.Option(
+            "--devices",
+            help=(
+                "Comma-separated device overrides such as cpu,cuda. Each preset runs once per "
+                "device so the report can compare CPU and GPU FPS; empty keeps preset devices."
+            ),
+        ),
+    ] = "",
     config: Annotated[
         Path | None,
         typer.Option(
@@ -550,6 +560,7 @@ def bench(
         _fail("At least one preset name is required.")
     if len(names) != len(set(names)):
         _fail("Preset names must be unique.")
+    device_names = tuple(name.strip() for name in devices.split(",") if name.strip())
     phone_class_names = frozenset(
         name.strip() for name in phone_classes.split(",") if name.strip()
     )
@@ -572,6 +583,7 @@ def bench(
             mot_min_visibility=mot_min_visibility,
             phone_classes=phone_class_names,
             max_frames=max_frames,
+            devices=device_names,
         )
         report_path = write_bench_report(result, out)
     except (

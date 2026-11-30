@@ -44,6 +44,29 @@ class ConfigError(ValueError):
     """Raised when a configuration file or referenced context file is invalid."""
 
 
+HalfPrecision = bool | Literal["auto"]
+
+
+def _normalize_half(value: Any) -> Any:
+    """Normalize the tri-state ``half`` setting to ``auto``, ``True``, or ``False``.
+
+    YAML unquoted ``true``/``false`` arrive as booleans, while quoted or CLI-style values arrive
+    as strings. Rejecting every other value keeps the setting explicit instead of relying on
+    Python truthiness.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized == "auto":
+            return "auto"
+        if normalized == "true":
+            return True
+        if normalized == "false":
+            return False
+    raise ValueError("half must be auto, true, or false")
+
+
 class _ConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -77,7 +100,7 @@ class DetectorConfig(_ConfigModel):
     iou: float = Field(default=0.5, ge=0.0, le=1.0)
     imgsz: int = Field(default=640, ge=32)
     device: str = "auto"
-    half: bool = False
+    half: HalfPrecision = "auto"
     max_det: int = Field(default=100, ge=1)
     min_box_height_px: float = Field(default=0.0, ge=0.0)
     min_box_area_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -127,6 +150,11 @@ class DetectorConfig(_ConfigModel):
         if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
             raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
         return value
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
 
 class PhoneDetectionConfig(_ConfigModel):
@@ -450,7 +478,7 @@ class DetectorPreset(_ConfigModel):
     person_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     phone_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     iou: float | None = Field(default=None, ge=0.0, le=1.0)
-    half: bool | None = None
+    half: HalfPrecision | None = None
     max_det: int | None = Field(default=None, ge=1)
     device: str | None = None
     min_box_height_px: float | None = Field(default=None, ge=0.0)
@@ -468,6 +496,11 @@ class DetectorPreset(_ConfigModel):
         if value is not None and len(value) != len(set(value)):
             raise ValueError("classes must be unique")
         return value
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
 
 class TrackStitchingPreset(_ConfigModel):

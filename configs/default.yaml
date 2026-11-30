@@ -24,7 +24,9 @@ perception:
     iou: 0.5
     imgsz: 640
     device: auto
-    half: false
+    # auto: half precision only when device resolves to CUDA; CPU always stays full precision.
+    # true requires CUDA; false forces full precision on every device.
+    half: auto
     max_det: 100
     # Opt-in: drop low-confidence person boxes that touch or sit within edge_margin_px native
     # pixels of a frame border. null keeps the filter off; non-person detections are unaffected.

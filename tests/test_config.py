@@ -11,6 +11,7 @@ import yaml
 
 from lumen.config import (
     ConfigError,
+    DetectorConfig,
     PresetConfig,
     apply_preset,
     get_settings,
@@ -425,6 +426,32 @@ def test_stitching_is_off_by_default(config_path: Path) -> None:
     assert tracker.stitching.min_size_similarity == pytest.approx(0.5)
 
 
+def test_half_defaults_to_auto(config_path: Path) -> None:
+    detector = load_config(config_path).config.perception.detector
+    assert detector.half == "auto"
+
+
+def test_half_accepts_auto_and_explicit_booleans() -> None:
+    assert DetectorConfig(half="auto").half == "auto"
+    assert DetectorConfig(half="true").half is True
+    assert DetectorConfig(half="false").half is False
+    assert DetectorConfig(half=True).half is True
+    assert DetectorConfig(half=False).half is False
+
+
+def test_half_rejects_unknown_values() -> None:
+    with pytest.raises(ValueError, match="half must be auto, true, or false"):
+        DetectorConfig(half="maybe")
+
+
+def test_half_preset_override_is_optional() -> None:
+    preset = PresetConfig.model_validate(
+        {"perception": {"detector": {"half": "false"}}}
+    )
+    assert preset.perception.detector.half is False
+    assert PresetConfig().perception.detector.half is None
+
+
 def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:
     loaded = load_config(config_path)
     assert loaded.config.camera.expected_static is True
@@ -616,6 +643,7 @@ def test_presets_apply_and_validate(
     assert loaded.config.ingestion.target_fps == target_fps
     assert loaded.config.perception.detector.model == model
     assert loaded.config.perception.detector.imgsz == imgsz
+    assert loaded.config.perception.detector.half == "auto"
     assert loaded.config.perception.tracker.backend == tracker
     assert loaded.config.perception.tracker.stitching.enabled is stitching
     tracker_yaml = root / loaded.config.perception.tracker.tracker_yaml

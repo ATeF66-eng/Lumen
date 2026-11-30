@@ -578,6 +578,27 @@ assuming a frame rate.
 The annotated HUD now shows `People in frame: N` from per-frame person detections. `lumen bench`
 reports unique person tracks and fragmentation both before and after stitching; the before count
 is recovered from `stitched_from`, not from a second tracker pass. The schema becomes `1.3` for the
-additive optional `stitched_from` field; readers accept `1.0`-`1.3`. `configs/default.yaml` is
-unchanged. Real fragmentation gains remain unmeasured until MOT person tracks on a real clip are
-supplied; the bench reports `not evaluated` without them.
+additive optional `stitched_from` field; readers accept `1.0`-`1.3`. A4 does not change
+`configs/default.yaml`. Real fragmentation gains remain unmeasured until MOT person tracks on a
+real clip are supplied; the bench reports `not evaluated` without them.
+
+## D-043 - Half precision is automatic on CUDA only; hardware setup stays manual
+
+- Date: 2026-12-01
+- Status: accepted
+
+`perception.detector.half` is tri-state: `auto` (default), `true`, or `false`. `auto` resolves to
+half precision only when `device: auto` resolves to CUDA; CPU and MPS always stay full precision.
+`true` requires CUDA and raises a clear `PerceptionError` on CPU instead of silently running
+unsupported precision. `false` forces full precision on every device. This changes the default
+`configs/default.yaml` value from `false` to `auto`, which affects CUDA runs only; CPU behavior is
+unchanged.
+
+Lumen does not install drivers, CUDA, or CUDA-enabled PyTorch. The README documents a manual
+Windows wheel install and a `torch.cuda.is_available()` verification step. Model weights continue
+to follow the existing Ultralytics download behavior on first real use; the test suite and demo
+never require network, weights, or a GPU.
+
+`lumen bench --devices` runs each preset once per listed device and adds a Hardware table with
+resolved device, best/median FPS, and the measured CPU-versus-CUDA ratio. An empty `--devices`
+keeps the preset's configured device, so existing benchmark commands and CPU-only CI are unchanged.

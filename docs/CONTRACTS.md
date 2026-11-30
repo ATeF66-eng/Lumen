@@ -209,9 +209,11 @@ with a clear `PerceptionError` when another mode is selected.
 
 ### `lumen.perception.detector` and `lumen.perception.tracker`
 
-`YoloDetector` lazily imports Ultralytics, resolves `device: auto` to a real device, rejects
-`half: true` on CPU, and resolves configured class names against the checkpoint's class map. It runs
-at the lowest configured class threshold; exact per-class thresholds are applied by the pipeline.
+`YoloDetector` lazily imports Ultralytics, resolves `device: auto` to a real device, and resolves
+`half: auto` to half precision only when the device is CUDA. CPU and MPS stay full precision;
+`half: true` requires CUDA and fails clearly otherwise, while `half: false` forces full precision.
+It resolves configured class names against the checkpoint's class map. It runs at the lowest
+configured class threshold; exact per-class thresholds are applied by the pipeline.
 `detect_phones` runs a phone-only pass on a tile or wrist crop with an explicit confidence, class
 list, and inference size. COCO `cell phone` does not cover tablets; custom weights may expose a
 `phone` class instead. `ByteTrackTracker` adapts Ultralytics' built-in ByteTrack; only persons are
@@ -347,7 +349,10 @@ rather than matched. Review precision is `confirmed / (confirmed + dismissed)`; 
 `uncertain` are reported but excluded from the denominator. The preset benchmark reports track
 fragmentation both before and after motion-only stitching by recovering replaced ids from
 `stitched_from`; it never invents accuracy when labels are missing. Missing ground truth yields an
-explicit "not evaluated" section, never a fabricated score.
+explicit "not evaluated" section, never a fabricated score. `--devices` overrides the detector and
+pose device for every preset and runs each preset once per listed device; the report adds a
+Hardware table with resolved device, best/median FPS, and a CPU-versus-CUDA ratio when both are
+present. An empty `--devices` keeps each preset's configured device.
 
 ### `lumen.context.zones`
 

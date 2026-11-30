@@ -477,10 +477,9 @@ still required under D-005.
 
 ## 7.1 Accuracy upgrade (A0-A5)
 
-Status: A0-A4 implemented on 2026-11-30. A5 remains proposed; implementation waits for approval.
-This section covers the first real-footage findings, not a new Phase 2 capability. The goal is
-better camera handling, person precision, phone recall, and track continuity while keeping every
-event reviewable.
+Status: A0-A5 implemented on 2026-12-01. This section covers the first real-footage findings, not a
+new Phase 2 capability. The goal is better camera handling, person precision, phone recall, and
+track continuity while keeping every event reviewable.
 
 Baseline rules for this upgrade:
 
@@ -694,6 +693,8 @@ supplied.
 
 ### A5 - Performance and hardware
 
+Status: complete on 2026-12-01.
+
 Deliverables:
 
 - Keep `device: auto` selecting CUDA when available; make `half` auto-enable only on CUDA (for
@@ -710,6 +711,15 @@ Acceptance criteria:
 - Windows CUDA setup docs are present; no install script runs automatically.
 - Bench output includes device/FPS, and CI still passes on CPU without CUDA.
 - `pytest` and `ruff` pass; commit and push.
+
+Implementation notes: `perception.detector.half` is tri-state (`auto`, `true`, `false`) with
+`auto` as the default. `resolve_half` enables half precision only when the resolved device is
+CUDA; `true` on CPU fails with a clear `PerceptionError`, and `false` keeps full precision on
+every device. The README documents a manual Windows CUDA PyTorch install and verification command;
+nothing installs or downloads CUDA automatically. `lumen bench --devices cpu,cuda` overrides the
+detector and pose device for each preset run and adds a Hardware table with best/median FPS by
+resolved device plus the CPU-versus-CUDA ratio. The default run still reports the resolved device
+and FPS without requiring a GPU. CI remains CPU-only.
 
 Stretch (not started; ask first): `lumen dataset export-review --run-id R --out data/finetune`
 would export reviewed phone detections (confirmed positives, dismissed hard negatives) as a
