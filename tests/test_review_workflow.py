@@ -14,6 +14,7 @@ from streamlit.testing.v1 import AppTest
 
 from kai_dashboard.components.mockdata import (
     MOCK_DATA_LABEL,
+    MOCK_DATA_STATUS_LABEL,
     STATUS_LEGEND,
     candidate_status_label,
 )
@@ -75,6 +76,20 @@ def _decision_rows(at: AppTest) -> list[dict]:
     return at.dataframe[1].value.to_dict("records")
 
 
+def _assert_single_mock_data_badge(at: AppTest) -> None:
+    """The page carries exactly one Mock Data badge: the header status label."""
+
+    badges = [
+        element.value for element in at.markdown if MOCK_DATA_LABEL in element.value
+    ]
+    assert len(badges) == 1, badges
+    assert MOCK_DATA_STATUS_LABEL in badges[0]
+
+
+def _assert_no_mock_data_badge(at: AppTest) -> None:
+    assert not any(MOCK_DATA_LABEL in element.value for element in at.markdown)
+
+
 # --------------------------------------------------------------------------- #
 # Overview
 # --------------------------------------------------------------------------- #
@@ -83,7 +98,7 @@ def test_overview_labels_mock_data_and_shows_repository_counts() -> None:
     dataset = build_mock_dataset()
 
     assert not at.exception, [str(exception.value) for exception in at.exception]
-    assert MOCK_DATA_LABEL in [subheader.value for subheader in at.subheader]
+    _assert_single_mock_data_badge(at)
 
     values = {metric.label: metric.value for metric in list(at.metric)[:4]}
     assert values["Connected cameras"] == str(
@@ -106,7 +121,7 @@ def test_overview_falls_back_to_unavailable_placeholders() -> None:
     at = _run_page("overview", empty_repository=True)
 
     assert not at.exception, [str(exception.value) for exception in at.exception]
-    assert MOCK_DATA_LABEL not in [subheader.value for subheader in at.subheader]
+    _assert_no_mock_data_badge(at)
     assert {metric.value for metric in at.metric} <= {"—"}
     assert len(at.dataframe) == 0
     html = " ".join(element.value for element in at.html)
@@ -120,9 +135,7 @@ def test_events_review_labels_mock_data() -> None:
     at = _run_page("events-review")
 
     assert not at.exception, [str(exception.value) for exception in at.exception]
-    assert MOCK_DATA_LABEL in [subheader.value for subheader in at.subheader]
-    badges = " ".join(element.value for element in at.markdown)
-    assert f"{MOCK_DATA_LABEL} - not live" in badges
+    _assert_single_mock_data_badge(at)
     captions = " ".join(caption.value for caption in at.caption)
     assert "not a camera observation" in captions
 
@@ -149,10 +162,25 @@ def test_queue_status_is_always_written_as_text() -> None:
     assert STATUS_LEGEND in captions
 
 
+def test_candidate_queue_exposes_source_and_decision_columns() -> None:
+    """The rendered queue frame — what the CSV export serializes — carries the
+    data-source label and the decision columns."""
+
+    at = _run_page("events-review")
+    frame = at.dataframe[0].value
+
+    assert set(frame["Data source"]) == {MOCK_DATA_LABEL}
+    for column in ("Reviewer", "Decision time", "Rationale"):
+        assert column in frame.columns
+    pending = frame[frame["Status"] == "Pending review"]
+    for column in ("Reviewer", "Decision time", "Rationale"):
+        assert set(pending[column]) == {""}
+
+
 def test_events_review_falls_back_to_empty_states() -> None:
     at = _run_page("events-review", empty_repository=True)
 
-    assert MOCK_DATA_LABEL not in [subheader.value for subheader in at.subheader]
+    _assert_no_mock_data_badge(at)
     assert len(at.dataframe) == 0
     html = " ".join(element.value for element in at.html)
     assert "No event candidates" in html
@@ -188,7 +216,7 @@ def test_selecting_a_reviewed_candidate_shows_the_recorded_decision() -> None:
 
     assert "**Rationale:**" in detail
     assert "scheduled maintenance escort" in detail
-    assert "J. Okafor" in captions
+    assert "Reviewer A" in captions
     # A reviewed candidate cannot be reviewed a second time from the form.
     assert not at.button
 
@@ -271,4 +299,5 @@ def test_decisions_are_kept_in_the_session_only() -> None:
 def test_mock_pages_keep_the_foundation_notice(slug: str) -> None:
     at = _run_page(slug)
 
-    assert any("No live camera feeds" in info.value for info in at.info)
+    # The foundation notice is one compact caption line, not an st.info callout.
+    assert any("No live camera feeds" in caption.value for caption in at.caption)

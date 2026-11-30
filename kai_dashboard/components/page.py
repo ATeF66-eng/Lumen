@@ -20,6 +20,7 @@ from kai_dashboard.components.emptystate import empty_state
 from kai_dashboard.components.panels import panel
 from kai_dashboard.components.status import status_indicator
 from kai_dashboard.config.pages import PageDefinition
+from kai_dashboard.config.settings import get_settings
 
 __all__ = [
     "PAGE_UNAVAILABLE_LABEL",
@@ -66,6 +67,9 @@ def render_page_header(
         "</div>"
     )
     status_indicator(status_label, tone=status_tone)
+
+    # One compact line, shown on every page: no live source is connected.
+    st.caption(get_settings().preview_notice)
 
 
 def render_standard_section(

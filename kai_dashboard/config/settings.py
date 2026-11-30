@@ -71,7 +71,7 @@ DEFAULT_SETTINGS: Final[Settings] = Settings(
         "the system should record."
     ),
     version="0.1.0",
-    milestone="M1.3 — Navigation and page shells",
+    milestone="M1.4 — Mock data and review workflow",
     environment="development",
     foundation_label="Foundation preview",
     preview_notice=FOUNDATION_PREVIEW_NOTICE,

@@ -75,7 +75,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         icon=":material/fact_check:",
         purpose=(
             "Rule-generated event candidates and the human review decision that "
-            "follows. A candidate is never a confirmed violation."
+            "follows."
         ),
         group="Review",
     ),

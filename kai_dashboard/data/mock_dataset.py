@@ -266,7 +266,7 @@ def build_mock_dataset() -> MockDataset:
             track_ref="T-0471",
             evidence_ref="Evidence clip placeholder EV-1007 (object storage not connected)",
             status="confirmed",
-            reviewer="J. Okafor",
+            reviewer="Reviewer A",
             decision_time="2026-11-29T08:14:05Z",
             rationale=(
                 "Reviewer matched the clip to a scheduled maintenance escort and "
@@ -303,7 +303,7 @@ def build_mock_dataset() -> MockDataset:
             track_ref="T-0502",
             evidence_ref="Evidence clip placeholder EV-1010 (object storage not connected)",
             status="dismissed",
-            reviewer="M. Ramirez",
+            reviewer="Reviewer B",
             decision_time="2026-11-29T09:03:10Z",
             rationale=(
                 "A passing pallet truck triggered the occupancy rule; the reviewer "

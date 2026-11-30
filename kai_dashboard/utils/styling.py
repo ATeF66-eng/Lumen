@@ -146,6 +146,36 @@ _BASE_STYLES: str = """
   background: var(--kai-color-accent-cyan);
 }
 
+/* ---------- Page header ---------- */
+.kai-page-header {
+  margin: 0 0 var(--kai-space-sm) 0;
+}
+
+.kai-page-header__eyebrow {
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-eyebrow);
+  font-weight: 600;
+  letter-spacing: var(--kai-letter-spacing-eyebrow);
+  text-transform: uppercase;
+}
+
+.kai-page-header__title {
+  margin: var(--kai-space-xs) 0;
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-title);
+  font-weight: 600;
+  line-height: var(--kai-line-height-title);
+}
+
+.kai-page-header__purpose {
+  max-width: 88ch;
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-body);
+  line-height: var(--kai-line-height-body);
+}
+
 /* ---------- Design token grid ---------- */
 .kai-token-grid {
   display: grid;

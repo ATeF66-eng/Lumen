@@ -311,11 +311,7 @@ def render_with_repository(repository: DashboardRepository) -> None:
     if flash:
         st.success(flash)
 
-    mock_data_notice(
-        f"The candidate records on this page are deterministic {MOCK_DATA_LABEL} "
-        "from kai_dashboard/data. No event engine or evidence storage is connected, "
-        "and decisions are kept in this browser session only."
-    )
+    mock_data_notice()
 
     st.info(REVIEW_NOTICE, icon=":material/fact_check:")
 

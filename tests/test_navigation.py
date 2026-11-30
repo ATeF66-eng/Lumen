@@ -236,7 +236,8 @@ def test_page_shows_only_unavailable_values_or_empty_states(page) -> None:
     at = _run_page(page.slug, empty_repository=True)
 
     assert not at.exception, [str(exception.value) for exception in at.exception]
-    assert DEFAULT_SETTINGS.preview_notice in [info.value for info in at.info]
+    # The foundation notice is one compact caption line on every page.
+    assert DEFAULT_SETTINGS.preview_notice in [caption.value for caption in at.caption]
 
     # No measured value may appear: KPIs are unavailable, tables have no rows,
     # and charts have no series.
@@ -392,7 +393,7 @@ def test_milestone_is_current_in_header_and_footer() -> None:
     header = render_brand_header_html(DEFAULT_SETTINGS)
     footer = render_footer_html(DEFAULT_SETTINGS)
 
-    assert DEFAULT_SETTINGS.milestone.startswith("M1.3")
+    assert DEFAULT_SETTINGS.milestone.startswith("M1.4")
     assert DEFAULT_SETTINGS.milestone in header
     assert DEFAULT_SETTINGS.milestone in footer
     assert "M1.2" not in header + footer
@@ -440,6 +441,20 @@ def test_polish_typography_and_hero_wrapping_are_bounded() -> None:
     # At the 88ch measure a 152-character description occupies at most two
     # lines at a 1400px viewport width.
     assert len(DEFAULT_SETTINGS.short_description) <= 2 * 88
+
+
+def test_page_header_eyebrow_is_muted_uppercase() -> None:
+    """The group label above each page title is styled as an eyebrow."""
+
+    stylesheet = build_stylesheet()
+
+    assert ".kai-page-header__eyebrow" in stylesheet
+    block = stylesheet.split(".kai-page-header__eyebrow {", 1)[1].split("}", 1)[0]
+    assert "text-transform: uppercase" in block
+    # Colors and type must come from the --kai-* theme tokens, not literals.
+    assert "var(--kai-color-text-muted)" in block
+    assert "var(--kai-font-size-eyebrow)" in block
+    assert "var(--kai-letter-spacing-eyebrow)" in block
 
 
 # --------------------------------------------------------------------------- #

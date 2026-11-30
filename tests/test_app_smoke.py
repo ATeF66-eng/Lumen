@@ -29,7 +29,7 @@ from kai_dashboard.config.settings import (
     validate_settings,
 )
 from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
-from kai_dashboard.components.mockdata import MOCK_DATA_LABEL
+from kai_dashboard.components.mockdata import MOCK_DATA_LABEL, MOCK_DATA_STATUS_LABEL
 from kai_dashboard.data.mock_dataset import build_mock_dataset
 from kai_dashboard.config.theme import (
     COLOR_TOKENS,
@@ -123,10 +123,13 @@ def test_app_runs_without_streamlit_exception(app: AppTest) -> None:
 
 
 def test_foundation_preview_notice_is_visible(app: AppTest) -> None:
-    notices = [info.value for info in app.info]
+    """The notice is one compact line, not a callout box."""
 
-    assert DEFAULT_SETTINGS.preview_notice in notices
-    assert notices == [DEFAULT_SETTINGS.preview_notice]
+    captions = [caption.value for caption in app.caption]
+
+    assert DEFAULT_SETTINGS.preview_notice in captions
+    assert captions.count(DEFAULT_SETTINGS.preview_notice) == 1
+    assert DEFAULT_SETTINGS.preview_notice not in [info.value for info in app.info]
 
 
 def test_notice_states_no_live_connections() -> None:
@@ -174,8 +177,13 @@ def test_shell_has_no_invented_operational_metrics(app: AppTest) -> None:
     assert {metric.label: metric.value for metric in overview} == expected
     assert {metric.value for metric in showcase} == {UNAVAILABLE_VALUE}
 
-    # The values above are only acceptable because the page labels them.
-    assert MOCK_DATA_LABEL in [subheader.value for subheader in app.subheader]
+    # The values above are only acceptable because the page labels them with
+    # exactly one Mock Data badge: the header status label.
+    mock_badges = [
+        element.value for element in app.markdown if MOCK_DATA_LABEL in element.value
+    ]
+    assert len(mock_badges) == 1
+    assert MOCK_DATA_STATUS_LABEL in mock_badges[0]
 
     # The one data table holds the mock candidates, and no chart presents data.
     assert len(app.dataframe) == 1
@@ -331,7 +339,7 @@ def test_stylesheet_avoids_brittle_streamlit_selectors() -> None:
 def test_milestone_labels_describe_the_current_milestone() -> None:
     """Header, footer, and scope copy must not claim a past milestone."""
 
-    expected_milestone = "M1.3 — Navigation and page shells"
+    expected_milestone = "M1.4 — Mock data and review workflow"
     header = render_brand_header_html(DEFAULT_SETTINGS)
     footer = render_footer_html(DEFAULT_SETTINGS)
     scope = render_scope_html(DEFAULT_SETTINGS)

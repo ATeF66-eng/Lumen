@@ -342,7 +342,7 @@ def test_record_decision_refuses_to_overwrite_a_decision() -> None:
             rationale="Changed my mind.",
         )
 
-    assert repository.get_candidate("EV-1007").reviewer == "J. Okafor"
+    assert repository.get_candidate("EV-1007").reviewer == "Reviewer A"
 
 
 def test_decisions_do_not_leak_between_repository_instances() -> None:

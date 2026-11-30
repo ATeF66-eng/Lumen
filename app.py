@@ -41,16 +41,15 @@ __all__ = ["build_navigation", "main", "render_page"]
 def _shell(page: PageDefinition, settings: Settings) -> Iterator[None]:
     """Apply the shared chrome around one page's body.
 
-    Styles, the brand header, the foundation notice, and the footer live here so
-    every page presents the same shell. The milestone and environment identity
-    stay visible on all eight pages.
+    Styles, the brand hero, and the footer live here. The large brand hero is
+    shown on the Overview route only, so every other page starts with its own
+    page title. The foundation notice is one compact line rendered by
+    :func:`kai_dashboard.components.page.render_page_header`.
     """
 
     inject_global_styles()
-    st.html(render_brand_header_html(settings))
-
-    # Required foundation notice: no live data source is connected yet.
-    st.info(settings.preview_notice, icon=":material/info:")
+    if page.slug == DEFAULT_PAGE_SLUG:
+        st.html(render_brand_header_html(settings))
 
     yield
 

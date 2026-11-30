@@ -21,14 +21,17 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from kai_dashboard.components import (
+    CANDIDATE_TABLE_COLUMNS,
     CHART_COLORWAY,
     KpiCard,
     MOCK_DATA_LABEL,
+    MOCK_DATA_STATUS_LABEL,
     SHOWCASE_KPI_CARDS,
     SHOWCASE_LABEL,
     UNAVAILABLE_VALUE,
     apply_kai_layout,
     badge_color_for_tone,
+    build_candidate_frame,
     data_table,
     empty_event_table_frame,
     empty_state,
@@ -36,6 +39,7 @@ from kai_dashboard.components import (
     status_indicator,
 )
 from kai_dashboard.config.theme import COLOR_TOKENS, STATUS_TONES
+from kai_dashboard.data.mock_dataset import build_mock_dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_ENTRYPOINT = PROJECT_ROOT / "app.py"
@@ -610,7 +614,12 @@ def test_application_kpi_values_are_labeled_mock_or_placeholders(app: AppTest) -
     assert len(metrics) == 8, "four Overview cards plus four showcase cards"
     assert {metric.value for metric in metrics[4:]} == {UNAVAILABLE_VALUE}
     assert all(metric.value.isdigit() for metric in metrics[:4])
-    assert MOCK_DATA_LABEL in [subheader.value for subheader in app.subheader]
+    # Exactly one Mock Data badge: the Overview header status label.
+    mock_badges = [
+        element.value for element in app.markdown if MOCK_DATA_LABEL in element.value
+    ]
+    assert len(mock_badges) == 1
+    assert MOCK_DATA_STATUS_LABEL in mock_badges[0]
 
 
 def test_application_renders_one_selectable_mock_table_and_no_charts(
@@ -637,14 +646,43 @@ def test_application_renders_empty_states(app: AppTest) -> None:
     assert "No activity series" in markup
 
 
+def test_candidate_frame_carries_source_and_decision_columns_for_csv_export() -> None:
+    """The candidate table frame feeds the st.dataframe CSV download, so every
+    row must name its data source and carry recorded decision fields (empty for
+    pending candidates)."""
+
+    dataset = build_mock_dataset()
+    frame = build_candidate_frame(dataset.candidates, dataset.cameras, dataset.zones)
+
+    assert tuple(frame.columns) == CANDIDATE_TABLE_COLUMNS
+    assert set(frame["Data source"]) == {MOCK_DATA_LABEL}
+
+    pending = frame[frame["Status"] == "Pending review"]
+    assert not pending.empty
+    for column in ("Reviewer", "Decision time", "Rationale"):
+        assert set(pending[column]) == {""}
+
+    reviewed = frame[frame["Status"] != "Pending review"]
+    assert not reviewed.empty
+    for _, row in reviewed.iterrows():
+        candidate = next(
+            c for c in dataset.candidates if c.event_id == row["Event"]
+        )
+        assert row["Reviewer"] == candidate.reviewer
+        assert row["Decision time"] == candidate.decision_time.replace("T", " ")
+        assert row["Rationale"] == candidate.rationale
+
+
 def test_m1_1_shell_and_notice_remain(app: AppTest) -> None:
     subheaders = [subheader.value for subheader in app.subheader]
 
     assert "Design tokens" in subheaders
     assert "Milestone scope" in subheaders
-    assert [info.value for info in app.info] == [
-        "Foundation Preview — No live camera feeds or upstream services connected."
-    ]
+    # The notice is now one compact caption line, not an st.info callout.
+    notice = "Foundation Preview — No live camera feeds or upstream services connected."
+    captions = [caption.value for caption in app.caption]
+    assert captions.count(notice) == 1
+    assert notice not in [info.value for info in app.info]
 
 
 def test_design_tokens_are_unchanged() -> None:

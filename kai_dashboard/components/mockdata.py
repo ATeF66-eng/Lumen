@@ -41,8 +41,8 @@ MOCK_DATA_LABEL: str = "Mock Data"
 
 #: What the label means, in one sentence.
 MOCK_DATA_NOTE: str = (
-    "Simulated records for interface development. They are not a camera "
-    "observation, a factory measurement, or a connected service."
+    "Simulated records for interface development — not a camera observation, "
+    "a factory measurement, or a connected service."
 )
 
 #: Page-header status text for a page that renders Mock Data only.
@@ -50,7 +50,9 @@ MOCK_DATA_STATUS_LABEL: str = (
     "Mock Data - simulated records, no live source connected"
 )
 
-#: Columns of the candidate table, in display order.
+#: Columns of the candidate table, in display order. The frame is what the
+#: ``st.dataframe`` toolbar exports as CSV, so it carries the source label and
+#: the recorded decision fields alongside the observation fields.
 CANDIDATE_TABLE_COLUMNS: tuple[str, ...] = (
     "Event",
     "Rule",
@@ -60,6 +62,10 @@ CANDIDATE_TABLE_COLUMNS: tuple[str, ...] = (
     "Confidence",
     "Track reference",
     "Status",
+    "Data source",
+    "Reviewer",
+    "Decision time",
+    "Rationale",
 )
 
 #: Columns of the recorded-decision table, in display order.
@@ -117,20 +123,15 @@ def candidate_status_tone(status: str) -> str:
     return tone
 
 
-def mock_data_notice(source: str) -> None:
-    """Render the prominent Mock Data label and its scope note.
+def mock_data_notice() -> None:
+    """Render the one short sentence explaining the Mock Data label.
 
-    Args:
-        source: One sentence naming where the simulated records come from.
+    The page header already carries the single Mock Data badge
+    (:data:`MOCK_DATA_STATUS_LABEL`). This notice adds only the explanatory
+    sentence, so the label is never duplicated in a second panel or badge.
     """
 
-    with panel(
-        MOCK_DATA_LABEL,
-        eyebrow="Simulated records",
-        description=source,
-    ):
-        status_indicator(f"{MOCK_DATA_LABEL} - not live", tone="warning")
-        st.caption(MOCK_DATA_NOTE)
+    st.caption(MOCK_DATA_NOTE)
 
 
 def _format_timestamp(value: str) -> str:
@@ -171,6 +172,10 @@ def build_candidate_frame(
             "Confidence": round(candidate.confidence, 2),
             "Track reference": candidate.track_ref,
             "Status": candidate_status_label(candidate.status),
+            "Data source": MOCK_DATA_LABEL,
+            "Reviewer": candidate.reviewer or "",
+            "Decision time": _format_timestamp(candidate.decision_time or ""),
+            "Rationale": candidate.rationale or "",
         }
         for candidate in candidates
     ]

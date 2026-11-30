@@ -172,10 +172,7 @@ def render_with_repository(repository: DashboardRepository) -> None:
         status_label=MOCK_DATA_STATUS_LABEL,
         status_tone="warning",
     )
-    mock_data_notice(
-        f"Summary figures come from the deterministic {MOCK_DATA_LABEL} dataset in "
-        "kai_dashboard/data. No live camera or upstream service is connected."
-    )
+    mock_data_notice()
 
     kpi_row(build_kpi_cards(cameras, zones, candidates))
 
