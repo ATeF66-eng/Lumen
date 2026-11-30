@@ -122,6 +122,10 @@ def _render_sidebar(
 
 def _render_event_list(events: list[Event], total: int) -> str:
     st.subheader("Candidate events")
+    st.caption(
+        "Candidates are rule observations, not verdicts. Select an event, inspect its evidence, "
+        "then record an explicit review decision."
+    )
     rows = [
         {
             "Time": event_time_label(event),
@@ -144,6 +148,7 @@ def _render_event_list(events: list[Event], total: int) -> str:
         options=[event.event_id for event in events],
         format_func=lambda event_id: event_label(events_by_id[event_id]),
         key="event_selector",
+        help="Choose one candidate to inspect before recording a review decision.",
     )
 
 
@@ -183,11 +188,15 @@ def _render_evidence(repository: Repository, event: Event, run: StoredRun) -> No
 
 def _render_review(repository: Repository, event: Event) -> None:
     st.subheader("Human review")
-    st.caption("Reviews are explicit human decisions recorded in the audit log.")
+    st.caption(
+        "Reviews are explicit human decisions recorded in the audit log. "
+        "A non-empty review note is required for every decision."
+    )
     note = st.text_area(
-        "Review note (optional)",
+        "Review note (required)",
         value=event.review_note or "",
         key=f"review_note_{event.event_id}",
+        help="Required before recording Confirm, Dismiss, or Uncertain.",
     )
     actions = (
         (ReviewStatus.CONFIRMED, "Confirm", "review_confirmed"),
@@ -197,8 +206,16 @@ def _render_review(repository: Repository, event: Event) -> None:
     columns = st.columns(3)
     for column, (status, label, key) in zip(columns, actions, strict=True):
         if column.button(label, key=key):
+            if not note.strip():
+                st.error(
+                    "A non-empty review note is required before recording a decision; "
+                    "no review was saved."
+                )
+                continue
             try:
-                repository.review_event(event.event_id, status, note=note, actor="local")
+                repository.review_event(
+                    event.event_id, status, note=note.strip(), actor="local"
+                )
             except Exception as exc:
                 st.error(f"Review failed: {exc}")
             else:

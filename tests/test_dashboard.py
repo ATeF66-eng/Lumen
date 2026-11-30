@@ -20,7 +20,7 @@ from lumen.dashboard.data import (
     run_processing_fps,
     safe_artifact,
 )
-from lumen.demo import run_demo
+from lumen.demo import DemoResult, run_demo
 from lumen.schemas import ReviewStatus
 from lumen.storage import Repository, StoredRun
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
@@ -113,11 +113,11 @@ def _element_with_key(elements: Any, key: str) -> Any:
     return next(element for element in elements if element.key == key)
 
 
-def test_dashboard_smoke_and_human_review(
+def _open_demo_dashboard(
     tmp_path: Path,
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> tuple[AppTest, str, DemoResult]:
     result = run_demo(
         config_path=DEMO_CONFIG,
         output_dir=tmp_path / "demo",
@@ -125,13 +125,21 @@ def test_dashboard_smoke_and_human_review(
     )
     events, total = repository.list_events()
     assert total == 3
-    event_id = events[0].event_id
     assert all(event.review_status is ReviewStatus.PENDING for event in events)
 
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
+    at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    return at, events[0].event_id, result
+
+
+def test_dashboard_smoke_and_human_review(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     try:
-        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at, event_id, result = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
         assert at.title[0].value == "Lumen review"
         selector = _element_with_key(at.selectbox, "event_selector")
@@ -141,6 +149,11 @@ def test_dashboard_smoke_and_human_review(
         status_filter.select("pending").run(timeout=60)
         assert not at.exception
 
+        note = "Person remained inside the zone."
+        _element_with_key(at.text_area, f"review_note_{event_id}").set_value(note).run(
+            timeout=60
+        )
+        assert not at.exception
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
     finally:
@@ -149,9 +162,93 @@ def test_dashboard_smoke_and_human_review(
     reviewed = repository.get_event(event_id)
     assert reviewed is not None
     assert reviewed.review_status is ReviewStatus.CONFIRMED
+    assert reviewed.review_note == note
     audit = repository.list_audit(event_id)
     assert len(audit) == 1
     assert audit[0].actor == "local"
+    assert audit[0].note == note
+    assert audit[0].previous_value is not None
+    assert audit[0].previous_value["review_status"] == "pending"
     assert audit[0].new_value is not None
     assert audit[0].new_value["review_status"] == "confirmed"
+    assert audit[0].new_value["review_note"] == note
     assert result.run.event_count == 3
+
+
+@pytest.mark.parametrize(
+    ("status", "button_key", "note"),
+    [
+        (ReviewStatus.DISMISSED, "review_dismissed", "Reflection, not a person."),
+        (ReviewStatus.UNCERTAIN, "review_uncertain", "Evidence is inconclusive."),
+    ],
+)
+def test_review_rationale_is_required_and_recorded(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    status: ReviewStatus,
+    button_key: str,
+    note: str,
+) -> None:
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        assert not at.exception
+
+        _element_with_key(at.text_area, f"review_note_{event_id}").set_value(note).run(
+            timeout=60
+        )
+        assert not at.exception
+        _element_with_key(at.button, button_key).click().run(timeout=60)
+        assert not at.exception
+    finally:
+        get_settings.cache_clear()
+
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_status is status
+    assert reviewed.review_note == note
+
+    audit = repository.list_audit(event_id)
+    assert len(audit) == 1
+    assert audit[0].actor == "local"
+    assert audit[0].note == note
+    assert audit[0].previous_value is not None
+    assert audit[0].previous_value["review_status"] == "pending"
+    assert audit[0].new_value is not None
+    assert audit[0].new_value["review_status"] == status.value
+    assert audit[0].new_value["review_note"] == note
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(" \n\t ", id="whitespace-spaces-newline-tab"),
+    ],
+)
+def test_blank_rationale_does_not_record_a_decision(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    note: str,
+) -> None:
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        assert not at.exception
+
+        note_area = _element_with_key(at.text_area, f"review_note_{event_id}")
+        note_area.set_value(note).run(timeout=60)
+        assert not at.exception
+        assert note_area.value == note
+
+        _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
+        assert not at.exception
+    finally:
+        get_settings.cache_clear()
+
+    assert any("review note is required" in error.value for error in at.error)
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_status is ReviewStatus.PENDING
+    assert reviewed.review_note is None
+    assert repository.list_audit(event_id) == []
