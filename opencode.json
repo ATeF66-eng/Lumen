@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "packet": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Packet AI",
+      "options": {
+        "baseURL": "https://api.packet.ai/v1"
+      },
+      "models": {
+        "deepseek-ai-deepseek-v4-1-flash-1017": {
+          "name": "DeepSeek V4.1 Flash",
+          "limit": { "context": 1000000, "output": 32768 }
+        }
+      }
+    }
+  }
+}
