@@ -23,7 +23,7 @@ from typing import Literal
 import numpy as np
 
 from lumen.config import DetectorConfig, PhoneDetectionConfig
-from lumen.perception.base import Detector, PerceptionError
+from lumen.perception.base import Detector, PerceptionError, PhoneDetector
 from lumen.perception.filters import PERSON_CLASS
 from lumen.perception.geometry import bbox_iou
 from lumen.schemas import Detection, Keypoint, Keypoints, PhoneConfirmation
@@ -329,6 +329,7 @@ class PhoneDetectionStage:
         pose_available: bool,
         wrist_distance_person_heights: float,
         min_wrist_visibility: float,
+        phone_detector: Detector | PhoneDetector | None = None,
     ) -> None:
         """Build the stage once per run."""
         if not phone_classes:
@@ -348,8 +349,12 @@ class PhoneDetectionStage:
             hits=config.confirmation_hits,
             window=config.confirmation_window,
         )
-        self._phone_backend = getattr(detector, "detect_phones", None)
-        if self._mode != "full_frame" and not callable(self._phone_backend):
+        self._has_dedicated_detector = phone_detector is not None
+        backend_source = phone_detector if phone_detector is not None else detector
+        self._phone_backend = getattr(backend_source, "detect_phones", None)
+        if (self._mode != "full_frame" or self._has_dedicated_detector) and not callable(
+            self._phone_backend
+        ):
             raise PerceptionError(
                 f"phone detection mode {self._mode!r} requires a detector with detect_phones()"
             )
@@ -374,7 +379,7 @@ class PhoneDetectionStage:
         camera_id: str,
     ) -> tuple[list[Detection], float | None]:
         """Return detections with optional confirmation metadata and phone-pass milliseconds."""
-        if self._mode == "full_frame":
+        if self._mode == "full_frame" and not self._has_dedicated_detector:
             return self._process_full_frame(detections, keypoints), None
 
         self._processed_frames += 1
@@ -387,7 +392,19 @@ class PhoneDetectionStage:
             return detections, None
 
         started = perf_counter()
-        if self._mode == "tiled":
+        if self._mode == "full_frame":
+            height, width = frame.shape[:2]
+            pass_candidates = [
+                _PhoneCandidate(detection=detection)
+                for detection in self._phone_pass(
+                    frame,
+                    (0, 0, width, height),
+                    confidence=self._pass_confidence,
+                    frame_index=frame_index,
+                    camera_id=camera_id,
+                )
+            ]
+        elif self._mode == "tiled":
             pass_candidates = self._tiled_candidates(
                 frame,
                 frame_index=frame_index,

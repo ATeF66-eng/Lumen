@@ -29,10 +29,11 @@ class EvidenceError(RuntimeError):
     """Raised when evidence cannot be encoded or written."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _BufferedFrame:
     image: np.ndarray
     result: FrameResult
+    rendered: np.ndarray | None = None
 
 
 @dataclass
@@ -110,7 +111,8 @@ class EvidenceManager:
         active_event_ids: Iterable[str] = (),
     ) -> None:
         """Add one processed frame, start clips for new events, and extend open clips."""
-        self._buffer.append(_BufferedFrame(image=image.copy(), result=frame_result))
+        entry = _BufferedFrame(image=image.copy(), result=frame_result)
+        self._buffer.append(entry)
         opened_events = tuple(opened)
         opened_ids = {event.event_id for event in opened_events}
         active_ids = set(active_event_ids)
@@ -122,10 +124,10 @@ class EvidenceManager:
             if recorder.finalized or event_id in opened_ids:
                 continue
             if recorder.active:
-                self._write_frame(recorder, image, frame_result, active=event_id in active_ids)
+                self._write_entry(recorder, entry, active=event_id in active_ids)
             elif recorder.post_roll_until_s is not None:
                 if frame_result.video_time_s <= recorder.post_roll_until_s + 1e-9:
-                    self._write_frame(recorder, image, frame_result, active=False)
+                    self._write_entry(recorder, entry, active=False)
                 else:
                     self._finalize_recorder(recorder)
 
@@ -187,17 +189,19 @@ class EvidenceManager:
                 continue
             # Frames from the debounce streak are active even though the event opened later.
             is_active = entry.result.video_time_s >= event.start_video_time_s - 1e-9
-            self._write_frame(recorder, entry.image, entry.result, active=is_active)
+            self._write_entry(recorder, entry, active=is_active)
 
-    def _write_frame(
+    def _write_entry(
         self,
         recorder: _Recorder,
-        image: np.ndarray,
-        frame_result: FrameResult,
+        entry: _BufferedFrame,
         *,
         active: bool,
     ) -> None:
-        rendered = self._render(image, frame_result)
+        if entry.rendered is None:
+            entry.rendered = self._render(entry.image, entry.result)
+        rendered = entry.rendered
+        frame_result = entry.result
         recorder.writer.write(rendered)
 
         if recorder.first_frame_index is None:

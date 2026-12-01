@@ -285,6 +285,38 @@ def test_phone_persistence_opens_and_closes_an_event() -> None:
     assert event.evidence.clip_path is None
 
 
+def test_phone_rule_supports_gap_tolerance_and_ear_level_band() -> None:
+    rule = PhoneUseRule(
+        PhoneUseConfig(
+            persistence_s=0.6,
+            cooldown_s=0.0,
+            debounce_gap_frames=1,
+            hysteresis_frames=2,
+            upper_body_min_fraction=0.05,
+            upper_body_max_fraction=0.80,
+        ),
+        fps=5.0,
+    )
+    engine = make_engine()
+    # Phone held near ear/head: center y = 24 inside person y=[20, 70] -> 0.08 height
+    ear_phone = make_phone(bbox=(30.0, 20.0, 38.0, 28.0))
+    frame = make_frame(detections=[make_person(), ear_phone], keypoints=[make_pose()])
+
+    assert engine.update(rule.observe(frame), 0.0).opened == ()
+    assert engine.update([], 0.2).opened == ()  # 1-frame debounce gap tolerated
+    assert engine.update(rule.observe(frame), 0.4).opened == ()
+    assert engine.update(rule.observe(frame), 0.6).opened == ()
+    opened = engine.update(rule.observe(frame), 0.8).opened
+    assert len(opened) == 1
+
+    # hysteresis_frames=2 keeps event open through 1 missed frame, closes on 2nd.
+    assert engine.update([], 1.0).closed == ()
+    closed = engine.update([], 1.2).closed
+    assert len(closed) == 1
+    assert closed[0].params["debounce_gap_frames"] == 1
+    assert closed[0].params["upper_body_min_fraction"] == pytest.approx(0.05)
+
+
 def test_absence_rule_reports_empty_station_during_expected_occupancy() -> None:
     rule = AbsenceRule(
         AbsenceConfig(threshold_s=2.0),

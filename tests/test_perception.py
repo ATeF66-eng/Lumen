@@ -252,6 +252,22 @@ def test_half_true_on_cpu_fails_clearly() -> None:
         resolve_half(True, "cpu")
 
 
+def test_apply_precision_args_prefers_quantize_when_supported() -> None:
+    from lumen.perception.detector import apply_precision_args
+
+    modern: dict[str, object] = {}
+    apply_precision_args(modern, half=True, use_quantize=True)
+    assert modern == {"quantize": 16}
+
+    legacy: dict[str, object] = {}
+    apply_precision_args(legacy, half=True, use_quantize=False)
+    assert legacy == {"half": True}
+
+    fp32: dict[str, object] = {}
+    apply_precision_args(fp32, half=False, use_quantize=True)
+    assert fp32 == {}
+
+
 def test_model_content_version_is_stable(tmp_path: Path) -> None:
     path = tmp_path / "weights.pt"
     path.write_bytes(b"not-a-real-checkpoint")

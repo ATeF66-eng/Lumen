@@ -118,7 +118,8 @@ belong to the same person track; elbows are additional distance anchors.
 - Confidence: mean of the per-frame minimum of person and phone detection confidence, basis
   `mean_min_person_phone_detection_confidence`.
 - Persistence: the condition must last `persistence_s`; the rule converts that to a frame streak.
-- Defaults: 3.0 s persistence, 0.35 person heights, 0.5 wrist visibility, 30 s cooldown.
+- Defaults: 3.0 s persistence, 0.35 person heights, 0.5 wrist visibility, 30 s cooldown,
+  `hysteresis_frames: 1`, `debounce_gap_frames: 0`, upper-body band `0.15`–`0.75`.
 - Prerequisites: pose keypoints and a phone class in the detector configuration.
 
 A phone is confirmed only when the same person track and wrist side produced a plausible phone in at
@@ -144,7 +145,8 @@ The phone height must be between `min_phone_height_ratio` and `max_phone_height_
 associated person's bbox height. The event params record the mode, hits/window, confirmation wrist,
 phone height and height/person ratio, distance, anchor keypoint, phone bbox, and confidence so a
 reviewer can judge the evidence. COCO `cell phone` does not cover tablets; custom weights may expose
-a `phone` class, configured through `detector.classes` and `phone_detection.class_names`.
+a `phone` class, either through `detector.classes` + `phone_detection.class_names` or via a
+dedicated `phone_detection.model`.
 
 The name is deliberately cautious. The rule does **not** decide that a person is using a phone,
 is distracted, or is unproductive. A phone on a table, in a pocket, or too small to detect is not

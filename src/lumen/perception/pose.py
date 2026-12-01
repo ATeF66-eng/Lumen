@@ -17,7 +17,14 @@ import numpy as np
 
 from lumen.config import PoseConfig
 from lumen.perception.base import PerceptionError
-from lumen.perception.detector import model_content_version, model_path, resolve_device
+from lumen.perception.detector import (
+    apply_precision_args,
+    model_content_version,
+    model_path,
+    resolve_device,
+    resolve_half,
+    supports_quantize_arg,
+)
 from lumen.perception.geometry import bbox_iou
 from lumen.schemas import (
     COCO_KEYPOINT_NAMES,
@@ -97,6 +104,8 @@ class YoloPoseEstimator:
     def __init__(self, config: PoseConfig) -> None:
         """Load the configured pose checkpoint lazily through Ultralytics."""
         self._device = resolve_device(config.device)
+        self._half = resolve_half(config.half, self._device)
+        self._use_quantize = supports_quantize_arg()
         self._confidence = config.confidence
         self._imgsz = config.imgsz
         self._match_iou = config.match_iou
@@ -128,6 +137,7 @@ class YoloPoseEstimator:
                     "model": self._model_info.name,
                     "version": self._model_info.version,
                     "device": self._device,
+                    "half": self._half,
                 }
             },
         )
@@ -153,13 +163,19 @@ class YoloPoseEstimator:
         ):
             return []
 
-        results = self._model.predict(
-            source=frame,
-            conf=self._confidence,
-            imgsz=self._imgsz,
-            device=self._device,
-            verbose=False,
+        predict_args: dict[str, object] = {
+            "source": frame,
+            "conf": self._confidence,
+            "imgsz": self._imgsz,
+            "device": self._device,
+            "verbose": False,
+        }
+        apply_precision_args(
+            predict_args,
+            half=self._half,
+            use_quantize=self._use_quantize,
         )
+        results = self._model.predict(**predict_args)
         if not results:
             return []
         result = results[0]

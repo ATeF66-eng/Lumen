@@ -215,3 +215,38 @@ def test_keyframes_can_be_disabled(tmp_path: Path) -> None:
     manager.mark_closed(make_event(end_video_time_s=0.6))
     evidence = manager.evidence["evt-1"]
     assert evidence.keyframe_paths == []
+
+
+def test_overlapping_events_render_each_frame_once(tmp_path: Path) -> None:
+    render_calls: list[int] = []
+
+    def counting_render(frame: np.ndarray, result: FrameResult) -> np.ndarray:
+        render_calls.append(result.frame_index)
+        return render(frame, result)
+
+    manager = EvidenceManager(
+        output_dir=tmp_path,
+        size=(320, 240),
+        fps=5.0,
+        pre_roll_s=1.0,
+        post_roll_s=0.0,
+        keyframes=False,
+        render=counting_render,
+    )
+    for time_s in (0.0, 0.2, 0.4):
+        manager.observe(image(), frame_result(time_s))
+    assert render_calls == []
+
+    manager.observe(
+        image(),
+        frame_result(0.6),
+        opened=(opened_event("evt-1"), opened_event("evt-2")),
+        active_event_ids=("evt-1", "evt-2"),
+    )
+    manager.observe(image(), frame_result(0.8), active_event_ids=("evt-1", "evt-2"))
+    evidence = manager.finalize()
+
+    assert evidence["evt-1"].frame_count == 5
+    assert evidence["evt-2"].frame_count == 5
+    assert len(render_calls) == 5
+    assert sorted(render_calls) == [0, 2, 4, 6, 8]

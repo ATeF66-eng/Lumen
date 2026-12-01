@@ -58,8 +58,9 @@ class PhoneUseRule:
         self._phone_classes = tuple(phone_classes)
         self._policy = LifecyclePolicy(
             debounce_frames=debounce_frames_for_seconds(config.persistence_s, fps),
-            hysteresis_frames=1,
+            hysteresis_frames=config.hysteresis_frames,
             cooldown_s=config.cooldown_s,
+            debounce_gap_frames=config.debounce_gap_frames,
         )
 
     def observe(self, frame_result: FrameResult) -> list[Observation]:
@@ -125,8 +126,8 @@ class PhoneUseRule:
             for name in _ELBOW_NAMES
             if _visible(points.get(name), self._config.min_wrist_visibility)
         )
-        upper_body_min = person.bbox[1] + 0.15 * height
-        upper_body_max = person.bbox[1] + 0.75 * height
+        upper_body_min = person.bbox[1] + self._config.upper_body_min_fraction * height
+        upper_body_max = person.bbox[1] + self._config.upper_body_max_fraction * height
 
         best: tuple[float, Detection, Keypoint] | None = None
         for phone in phones:
@@ -160,6 +161,10 @@ class PhoneUseRule:
             params={
                 "persistence_s": self._config.persistence_s,
                 "debounce_frames": self._policy.debounce_frames,
+                "debounce_gap_frames": self._config.debounce_gap_frames,
+                "hysteresis_frames": self._config.hysteresis_frames,
+                "upper_body_min_fraction": self._config.upper_body_min_fraction,
+                "upper_body_max_fraction": self._config.upper_body_max_fraction,
                 "wrist_distance_person_heights": self._config.wrist_distance_person_heights,
                 "min_wrist_visibility": self._config.min_wrist_visibility,
                 "normalized_distance": round(normalized_distance, 6),

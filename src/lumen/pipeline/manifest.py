@@ -111,6 +111,22 @@ def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
                     device=None,
                 )
             )
+    phone_cfg = config.perception.phone_detection
+    if phone_cfg.model is not None:
+        phone_backend = phone_cfg.backend or detector.backend
+        if phone_backend == "fake":
+            models.append(
+                ModelInfo(name="fake-phone-detector", version="1.0", backend="fake", device="cpu")
+            )
+        else:
+            models.append(
+                ModelInfo(
+                    name=Path(phone_cfg.model).name,
+                    version=None,
+                    backend="ultralytics",
+                    device=phone_cfg.device or device,
+                )
+            )
     return models
 
 

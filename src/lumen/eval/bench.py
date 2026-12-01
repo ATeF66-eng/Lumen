@@ -198,8 +198,15 @@ def _bench_config(
     if device is not None:
         detector = config.perception.detector.model_copy(update={"device": device})
         pose = config.perception.pose.model_copy(update={"device": device})
+        phone_detection = config.perception.phone_detection
+        if phone_detection.model is not None:
+            phone_detection = phone_detection.model_copy(update={"device": device})
         perception = config.perception.model_copy(
-            update={"detector": detector, "pose": pose}
+            update={
+                "detector": detector,
+                "pose": pose,
+                "phone_detection": phone_detection,
+            }
         )
         config = config.model_copy(update={"perception": perception})
     output = config.output.model_copy(

@@ -289,6 +289,11 @@ person crop is written to disk.
 perception:
   phone_detection:
     mode: full_frame           # full_frame | tiled | hand_roi | auto
+    model: null                # optional dedicated phone-only checkpoint (e.g. models/fpi_phone_yolo11s.pt)
+    backend: null              # optional override (yolo | fake); defaults to detector.backend
+    imgsz: null                # optional inference size override for the dedicated phone model
+    device: null               # optional device override; defaults to detector.device
+    half: null                 # optional half-precision override; defaults to detector.half
     class_names: ["cell phone", "phone"]
     tile_size: 640             # native pixels
     overlap: 0.2
@@ -302,6 +307,9 @@ perception:
     nms_iou: 0.5
 ```
 
+- `full_frame` keeps the existing main-detector path when `model` is `null`; when a dedicated
+  `phone_detection.model` is set, it runs an additional full-frame pass with that model and merges
+  any main-pass phones with NMS.
 - `tiled` covers the native frame with overlapping tiles, maps every box back to native pixels, and
   merges duplicates with cross-tile NMS. `every_n_frames` controls the cadence.
 - `hand_roi` crops a square around each visible wrist sized `roi_factor` times the person bbox
@@ -321,10 +329,12 @@ perception:
   phones unconfirmed. Keep `every_n_frames: 1` when phone-use persistence must accumulate on every
   frame.
 
-At least one `class_names` entry must also be in `perception.detector.classes` for a phone-only
-mode. COCO `cell phone` does not cover tablets; custom weights may expose a `phone` class.
-Full-frame mode is the conservative default. Tiled and hand-ROI modes cost extra inference calls,
-so benchmark them on the target clip before choosing a default.
+When `phone_detection.model` is `null`, at least one `class_names` entry must also be in
+`perception.detector.classes` for a phone-only mode. When a dedicated `phone_detection.model` is
+configured, `perception.detector.classes` can stay `["person"]` while the phone model handles
+`phone` or `cell phone` detections. COCO `cell phone` does not cover tablets; custom weights may
+expose a `phone` class. Full-frame mode is the conservative default. Tiled and hand-ROI modes cost
+extra inference calls, so benchmark them on the target clip before choosing a default.
 
 ### Detector edge-confidence filter
 
@@ -505,6 +515,10 @@ events:
     wrist_distance_person_heights: 0.35
     min_wrist_visibility: 0.5
     cooldown_s: 30.0
+    hysteresis_frames: 1
+    debounce_gap_frames: 0
+    upper_body_min_fraction: 0.15
+    upper_body_max_fraction: 0.75
   unexpected_absence:
     enabled: true
     threshold_s: 30.0

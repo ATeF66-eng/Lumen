@@ -91,6 +91,29 @@ def model_content_version(path: Path | None) -> str | None:
     return f"sha256:{digest.hexdigest()[:12]}"
 
 
+def supports_quantize_arg() -> bool:
+    """Return true when the installed Ultralytics release uses ``quantize`` instead of ``half``."""
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+    except ImportError:
+        return False
+    return "quantize" in DEFAULT_CFG_DICT
+
+
+def apply_precision_args(
+    predict_args: dict[str, Any],
+    *,
+    half: bool,
+    use_quantize: bool,
+) -> None:
+    """Populate half-precision arguments without triggering Ultralytics ``half`` deprecation."""
+    if half:
+        if use_quantize:
+            predict_args["quantize"] = 16
+        else:
+            predict_args["half"] = True
+
+
 def _class_map(names: Any) -> dict[str, int]:
     if isinstance(names, dict):
         return {str(name): int(index) for index, name in names.items()}
@@ -102,10 +125,16 @@ def _class_map(names: Any) -> dict[str, int]:
 class YoloDetector:
     """Ultralytics YOLO detector for person and cell-phone classes."""
 
-    def __init__(self, config: DetectorConfig) -> None:
+    def __init__(
+        self,
+        config: DetectorConfig,
+        *,
+        require_all_classes: bool = True,
+    ) -> None:
         """Load the configured checkpoint lazily through Ultralytics."""
         self._device = resolve_device(config.device)
         self._half = resolve_half(config.half, self._device)
+        self._use_quantize = supports_quantize_arg()
         # Run at the lowest class threshold so a lower person/phone override can recover boxes;
         # the pipeline then applies the exact per-class threshold before tracking.
         self._confidence = minimum_detection_confidence(config)
@@ -127,13 +156,23 @@ class YoloDetector:
             raise PerceptionError(f"could not load detector model {config.model!r}: {exc}") from exc
 
         names = _class_map(self._model.names)
-        missing = [name for name in self._classes if name not in names]
-        if missing:
-            available = ", ".join(sorted(names)) or "none"
-            raise PerceptionError(
-                f"detector model {config.model!r} does not expose configured classes "
-                f"{missing}; available classes: {available}"
-            )
+        if require_all_classes:
+            missing = [name for name in self._classes if name not in names]
+            if missing:
+                available = ", ".join(sorted(names)) or "none"
+                raise PerceptionError(
+                    f"detector model {config.model!r} does not expose configured classes "
+                    f"{missing}; available classes: {available}"
+                )
+        else:
+            matched = [name for name in self._classes if name in names]
+            if not matched:
+                available = ", ".join(sorted(names)) or "none"
+                raise PerceptionError(
+                    f"detector model {config.model!r} exposes none of configured classes "
+                    f"{self._classes}; available classes: {available}"
+                )
+            self._classes = matched
         self._class_ids = [names[name] for name in self._classes]
         self._name_to_class_id = {name: names[name] for name in self._classes}
         self._id_to_name = {index: name for name, index in names.items()}
@@ -161,6 +200,11 @@ class YoloDetector:
     def model_info(self) -> ModelInfo:
         """Identity of the loaded YOLO checkpoint."""
         return self._model_info
+
+    @property
+    def classes(self) -> tuple[str, ...]:
+        """Configured class names matched in this checkpoint."""
+        return tuple(self._classes)
 
     def detect(
         self,
@@ -225,8 +269,11 @@ class YoloDetector:
             "classes": list(class_ids),
             "verbose": False,
         }
-        if self._half:
-            predict_args["half"] = True
+        apply_precision_args(
+            predict_args,
+            half=self._half,
+            use_quantize=self._use_quantize,
+        )
         results = self._model.predict(**predict_args)
         if not results:
             return []

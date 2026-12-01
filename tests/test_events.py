@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from lumen.events import EventEngine, EventKey, LifecyclePolicy, Observation
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper
 from lumen.schemas import EventStatus, EventType, ReviewStatus, TimestampSource
@@ -205,3 +207,33 @@ def test_open_at_end_and_schema_round_trip() -> None:
     assert event.event_status is EventStatus.OPEN_AT_END
     restored = event.__class__.model_validate_json(event.model_dump_json())
     assert restored == event
+
+
+def test_debounce_gap_frames_tolerates_brief_flicker_before_resetting() -> None:
+    event_engine = engine()
+    active = observation(
+        lifecycle=LifecyclePolicy(
+            debounce_frames=3,
+            hysteresis_frames=1,
+            cooldown_s=0.0,
+            debounce_gap_frames=1,
+        )
+    )
+
+    assert event_engine.update([active], 0.0).opened == ()
+    assert event_engine.update([], 0.2).opened == ()  # 1-frame gap tolerated
+    assert event_engine.update([active], 0.4).opened == ()
+    opened = event_engine.update([active], 0.6).opened
+    assert len(opened) == 1
+    assert opened[0].start_video_time_s == pytest.approx(0.0)
+
+    closed = event_engine.update([], 0.8).closed
+    assert len(closed) == 1
+
+    # A 2-frame gap exceeds debounce_gap_frames=1 and resets the streak.
+    assert event_engine.update([active], 1.0).opened == ()
+    assert event_engine.update([], 1.2).opened == ()
+    assert event_engine.update([], 1.4).opened == ()
+    assert event_engine.update([active], 1.6).opened == ()
+    assert event_engine.update([active], 1.8).opened == ()
+    assert len(event_engine.update([active], 2.0).opened) == 1

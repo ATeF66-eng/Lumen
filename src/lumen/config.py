@@ -47,6 +47,14 @@ class ConfigError(ValueError):
 HalfPrecision = bool | Literal["auto"]
 
 
+def _validate_device_str(value: str) -> str:
+    if value == "auto":
+        return value
+    if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
+        raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
+    return value
+
+
 def _normalize_half(value: Any) -> Any:
     """Normalize the tri-state ``half`` setting to ``auto``, ``True``, or ``False``.
 
@@ -145,11 +153,7 @@ class DetectorConfig(_ConfigModel):
     @field_validator("device")
     @classmethod
     def _valid_device(cls, value: str) -> str:
-        if value == "auto":
-            return value
-        if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
-            raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
-        return value
+        return _validate_device_str(value)
 
     @field_validator("half", mode="before")
     @classmethod
@@ -160,13 +164,19 @@ class DetectorConfig(_ConfigModel):
 class PhoneDetectionConfig(_ConfigModel):
     """Phone-only detection passes, confirmation, and plausibility settings.
 
-    ``full_frame`` keeps the existing detector path. ``tiled`` and ``hand_roi`` run after person
-    tracking; hand ROI additionally requires pose so wrist locations are available. ``auto``
-    resolves to hand ROI when pose is enabled and tiled otherwise. Crops are memory-only and are
-    never written to disk. ``every_n_frames`` applies to the phone-only passes, not full-frame.
+    ``full_frame`` keeps the existing detector path unless ``model`` is set to a dedicated
+    phone-only checkpoint. ``tiled`` and ``hand_roi`` run after person tracking; hand ROI
+    additionally requires pose so wrist locations are available. ``auto`` resolves to hand ROI
+    when pose is enabled and tiled otherwise. Crops are memory-only and are never written to disk.
+    ``every_n_frames`` applies to the phone-only passes, not full-frame on the main detector.
     """
 
     mode: Literal["full_frame", "tiled", "hand_roi", "auto"] = "full_frame"
+    model: str | None = None
+    backend: Literal["yolo", "fake"] | None = None
+    imgsz: int | None = Field(default=None, ge=32)
+    device: str | None = None
+    half: HalfPrecision | None = None
     class_names: list[str] = Field(
         default_factory=lambda: ["cell phone", "phone"],
         min_length=1,
@@ -181,6 +191,16 @@ class PhoneDetectionConfig(_ConfigModel):
     min_phone_height_ratio: float = Field(default=0.02, gt=0.0, le=1.0)
     max_phone_height_ratio: float = Field(default=0.40, gt=0.0, le=1.0)
     nms_iou: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str | None) -> str | None:
+        return _validate_device_str(value) if value is not None else None
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
     @field_validator("class_names")
     @classmethod
@@ -238,6 +258,7 @@ class PoseConfig(_ConfigModel):
     confidence: float = Field(default=0.25, ge=0.0, le=1.0)
     imgsz: int = Field(default=640, ge=32)
     device: str = "auto"
+    half: HalfPrecision = "auto"
     match_iou: float = Field(default=0.3, ge=0.0, le=1.0)
     verify_low_confidence: bool = False
     verify_below_conf: float = Field(default=0.65, ge=0.0, le=1.0)
@@ -247,11 +268,12 @@ class PoseConfig(_ConfigModel):
     @field_validator("device")
     @classmethod
     def _valid_device(cls, value: str) -> str:
-        if value == "auto":
-            return value
-        if not re.fullmatch(r"(cpu|mps|cuda(:\d+)?)", value):
-            raise ValueError("device must be auto, cpu, mps, cuda, or cuda:N")
-        return value
+        return _validate_device_str(value)
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
     @model_validator(mode="after")
     def _verification_requires_pose(self) -> PoseConfig:
@@ -291,7 +313,7 @@ class PerceptionConfig(_ConfigModel):
         mode = self.phone_detection.mode
         if mode == "hand_roi" and not self.pose.enabled:
             raise ValueError("phone_detection.mode hand_roi requires pose.enabled")
-        if mode != "full_frame":
+        if mode != "full_frame" and self.phone_detection.model is None:
             configured = set(self.phone_detection.class_names) & set(self.detector.classes)
             if not configured:
                 raise ValueError(
@@ -318,6 +340,18 @@ class PhoneUseConfig(_ConfigModel):
     wrist_distance_person_heights: float = Field(default=0.35, gt=0.0)
     min_wrist_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
     cooldown_s: float = Field(default=30.0, ge=0.0)
+    hysteresis_frames: int = Field(default=1, ge=1)
+    debounce_gap_frames: int = Field(default=0, ge=0)
+    upper_body_min_fraction: float = Field(default=0.15, ge=0.0, le=1.0)
+    upper_body_max_fraction: float = Field(default=0.75, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _upper_body_bounds(self) -> PhoneUseConfig:
+        if self.upper_body_min_fraction > self.upper_body_max_fraction:
+            raise ValueError(
+                "upper_body_min_fraction must not exceed upper_body_max_fraction"
+            )
+        return self
 
 
 class AbsenceConfig(_ConfigModel):
@@ -529,11 +563,17 @@ class PosePreset(_ConfigModel):
     imgsz: int | None = Field(default=None, ge=32)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     device: str | None = None
+    half: HalfPrecision | None = None
     match_iou: float | None = Field(default=None, ge=0.0, le=1.0)
     verify_low_confidence: bool | None = None
     verify_below_conf: float | None = Field(default=None, ge=0.0, le=1.0)
     min_visible_keypoints: int | None = Field(default=None, ge=0, le=17)
     min_keypoint_visibility: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
 
 class FeaturePreset(_ConfigModel):
@@ -546,6 +586,11 @@ class PhoneDetectionPreset(_ConfigModel):
     """Optional phone-detection overrides in a named preset."""
 
     mode: Literal["full_frame", "tiled", "hand_roi", "auto"] | None = None
+    model: str | None = None
+    backend: Literal["yolo", "fake"] | None = None
+    imgsz: int | None = Field(default=None, ge=32)
+    device: str | None = None
+    half: HalfPrecision | None = None
     class_names: list[str] | None = Field(default=None, min_length=1)
     tile_size: int | None = Field(default=None, ge=32)
     overlap: float | None = Field(default=None, ge=0.0, lt=1.0)
@@ -557,6 +602,16 @@ class PhoneDetectionPreset(_ConfigModel):
     min_phone_height_ratio: float | None = Field(default=None, gt=0.0, le=1.0)
     max_phone_height_ratio: float | None = Field(default=None, gt=0.0, le=1.0)
     nms_iou: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str | None) -> str | None:
+        return _validate_device_str(value) if value is not None else None
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
 
 
 class PerceptionPreset(_ConfigModel):

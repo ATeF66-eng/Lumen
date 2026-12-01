@@ -12,6 +12,7 @@ import yaml
 from lumen.config import (
     ConfigError,
     DetectorConfig,
+    PoseConfig,
     PresetConfig,
     apply_preset,
     get_settings,
@@ -337,6 +338,19 @@ def test_phone_detection_config_is_loaded_and_validated(
     with pytest.raises(ConfigError, match="phone_detection.class_names"):
         load_config(config_path)
 
+    payload["perception"]["pose"] = {"enabled": True, "backend": "fake", "model": "fake-pose"}
+    payload["perception"]["phone_detection"] = {
+        "mode": "hand_roi",
+        "model": "models/fpi_phone.pt",
+        "imgsz": 512,
+        "half": "auto",
+    }
+    write_config(config_path.parent, payload)
+    dedicated = load_config(config_path)
+    assert dedicated.config.perception.phone_detection.model == "models/fpi_phone.pt"
+    assert dedicated.config.perception.phone_detection.imgsz == 512
+    assert dedicated.config.perception.phone_detection.half == "auto"
+
 
 def test_config_accepts_current_schema_version(
     config_path: Path, config_payload: dict[str, Any]
@@ -386,6 +400,21 @@ def test_invalid_phone_detection_preset_is_rejected(config_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="confirmation_hits"):
         apply_preset(base.config, preset)
+
+
+def test_phone_use_config_rejects_inverted_upper_body_bounds(
+    config_path: Path, config_payload: dict[str, Any]
+) -> None:
+    payload = copy.deepcopy(config_payload)
+    payload["events"] = {
+        "possible_phone_use": {
+            "upper_body_min_fraction": 0.8,
+            "upper_body_max_fraction": 0.2,
+        }
+    }
+    write_config(config_path.parent, payload)
+    with pytest.raises(ConfigError, match="upper_body_min_fraction"):
+        load_config(config_path)
 
 
 def test_tracker_and_stitching_preset_overrides(config_path: Path) -> None:
@@ -450,6 +479,10 @@ def test_half_preset_override_is_optional() -> None:
     )
     assert preset.perception.detector.half is False
     assert PresetConfig().perception.detector.half is None
+
+    pose_preset = PresetConfig.model_validate({"perception": {"pose": {"half": "false"}}})
+    assert pose_preset.perception.pose.half is False
+    assert PoseConfig().half == "auto"
 
 
 def test_camera_motion_defaults_and_preprocessing_are_off(config_path: Path) -> None:

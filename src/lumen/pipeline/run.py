@@ -27,9 +27,14 @@ from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoReader, resize_for_inference
-from lumen.perception.base import Detector, PoseEstimator, Tracker
+from lumen.perception.base import Detector, PhoneDetector, PoseEstimator, Tracker
 from lumen.perception.edge import filter_edge_persons
-from lumen.perception.factory import build_detector, build_pose_estimator, build_tracker
+from lumen.perception.factory import (
+    build_detector,
+    build_phone_detector,
+    build_pose_estimator,
+    build_tracker,
+)
 from lumen.perception.filters import (
     PersonFilter,
     filter_class_confidences,
@@ -148,6 +153,7 @@ def run_ingestion(
     detector: Detector | None = None,
     tracker: Tracker | None = None,
     pose_estimator: PoseEstimator | None = None,
+    phone_detector: Detector | PhoneDetector | None = None,
     repository: Repository | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
@@ -330,6 +336,21 @@ def run_ingestion(
                 models.append(pose_estimator.model_info)
             else:
                 pose_estimator = None
+            if phone_detector is None:
+                phone_detector = build_phone_detector(
+                    config.perception.phone_detection, config.perception.detector
+                )
+            if phone_detector is not None:
+                phone_model_info = getattr(phone_detector, "model_info", None)
+                if isinstance(phone_model_info, ModelInfo) and phone_model_info not in models:
+                    models.append(phone_model_info)
+                dedicated_classes = getattr(phone_detector, "classes", None)
+                if dedicated_classes:
+                    phone_classes = tuple(
+                        dict.fromkeys([*phone_classes, *dedicated_classes])
+                    )
+                else:
+                    phone_classes = tuple(config.perception.phone_detection.class_names)
             if phone_classes:
                 phone_stage = PhoneDetectionStage(
                     config=config.perception.phone_detection,
@@ -343,6 +364,7 @@ def run_ingestion(
                     min_wrist_visibility=(
                         config.events.possible_phone_use.min_wrist_visibility
                     ),
+                    phone_detector=phone_detector,
                 )
             if features_path is not None:
                 feature_extractor = FeatureExtractor(

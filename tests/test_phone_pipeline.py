@@ -316,3 +316,58 @@ def test_phone_pass_cadence_keeps_main_path_phones_unconfirmed_on_skipped_frames
     assert phones(frames[0])[0].phone_confirmation is None
     confirmation = phones(frames[4])[0].phone_confirmation
     assert confirmation is not None
+
+
+def test_dedicated_phone_detector_works_with_person_only_main_detector(
+    synthetic_video: Path,
+    config_payload: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    payload = phone_payload(
+        config_payload,
+        mode="full_frame",
+        pose_enabled=True,
+    )
+    payload["perception"]["detector"]["classes"] = ["person"]
+    payload["perception"]["phone_detection"]["model"] = "fake-phone.pt"
+    payload["perception"]["phone_detection"]["backend"] = "fake"
+    payload["perception"]["phone_detection"]["class_names"] = ["phone"]
+    config_path = tmp_path / "dedicated-phone.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    loaded = load_config(config_path)
+
+    custom_phone = Detection(
+        class_id=0,
+        class_name="phone",
+        bbox=PHONE_BBOX,
+        confidence=0.85,
+        model=FAKE_DETECTOR_MODEL,
+    )
+    script = {index: [person_detection()] for index in range(5)}
+    phone_targets = {index: [custom_phone] for index in range(5)}
+    result = run_ingestion(
+        video_path=synthetic_video,
+        camera_id="cam01",
+        loaded_config=loaded,
+        output_dir=tmp_path / "run-dedicated-phone",
+        max_frames=5,
+        probe_container=False,
+        detector=FakeDetector(script),
+        tracker=FakeTracker(),
+        pose_estimator=FakePose(),
+        phone_detector=FakeDetector({}, phone_targets=phone_targets),
+    )
+    frames_read = [
+        FrameResult.model_validate_json(line)
+        for line in result.frames_path.read_text(encoding="utf-8").splitlines()  # type: ignore[union-attr]
+        if line
+    ]
+    found = [
+        [d for d in frame.detections if d.class_name == "phone"]
+        for frame in frames_read
+    ]
+    assert [len(items) for items in found] == [1] * 5
+    assert found[0][0].phone_confirmation is None
+    assert found[2][0].phone_confirmation is not None
+    assert found[2][0].phone_confirmation.mode == "full_frame"
+    assert all("phone" in frame.stage_timings_ms for frame in frames_read)

@@ -20,6 +20,7 @@ htmlcov/
 # Local data, labels, weights, and run artifacts
 data/raw/*
 !data/raw/.gitkeep
+data/external/
 data/labels/*
 !data/labels/.gitkeep
 data/annotations/*
@@ -28,6 +29,7 @@ models/*
 !models/.gitkeep
 outputs/*
 !outputs/.gitkeep
+runs/
 
 # Video and model artifacts must never be committed
 *.mp4

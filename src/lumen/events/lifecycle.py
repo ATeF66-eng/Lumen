@@ -39,6 +39,7 @@ class LifecyclePolicy:
     debounce_frames: int = 3
     hysteresis_frames: int = 3
     cooldown_s: float = 10.0
+    debounce_gap_frames: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,7 @@ class _State:
     streak_confidence_sum: float = 0.0
     streak_confidence_count: int = 0
     streak_bbox: tuple[float, float, float, float] | None = None
+    streak_inactive_frames: int = 0
     inactive_streak: int = 0
     cooldown_until_s: float | None = None
     open_event: _OpenEvent | None = None
@@ -121,6 +123,7 @@ class _State:
         self.streak_confidence_sum = 0.0
         self.streak_confidence_count = 0
         self.streak_bbox = None
+        self.streak_inactive_frames = 0
 
 
 class EventEngine:
@@ -166,6 +169,7 @@ class EventEngine:
                 state.refresh(observation)
 
             state.inactive_streak = 0
+            state.streak_inactive_frames = 0
             if state.open_event is not None:
                 self._extend_open(state, video_time_s, observation)
                 active_event_ids.append(state.open_event.event_id)
@@ -225,10 +229,20 @@ class EventEngine:
                     state.reset_streak()
                 continue
 
-            state.reset_streak()
+            if (
+                state.active_streak > 0
+                and state.streak_inactive_frames < state.policy.debounce_gap_frames
+            ):
+                state.streak_inactive_frames += 1
+            else:
+                state.reset_streak()
             if state.cooldown_until_s is not None and video_time_s >= state.cooldown_until_s:
                 state.cooldown_until_s = None
-            if state.open_event is None and state.cooldown_until_s is None:
+            if (
+                state.open_event is None
+                and state.active_streak == 0
+                and state.cooldown_until_s is None
+            ):
                 del self._states[key]
 
         return EngineUpdate(
