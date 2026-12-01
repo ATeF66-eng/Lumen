@@ -113,6 +113,14 @@ def _element_with_key(elements: Any, key: str) -> Any:
     return next(element for element in elements if element.key == key)
 
 
+def _review_note_element(at: AppTest, event_id: str) -> Any:
+    return next(
+        element
+        for element in at.text_area
+        if element.key.startswith(f"review_note_{event_id}_")
+    )
+
+
 def _open_demo_dashboard(
     tmp_path: Path,
     repository: Repository,
@@ -150,7 +158,7 @@ def test_dashboard_smoke_and_human_review(
         assert not at.exception
 
         note = "Person remained inside the zone."
-        _element_with_key(at.text_area, f"review_note_{event_id}").set_value(note).run(
+        _review_note_element(at, event_id).set_value(note).run(
             timeout=60
         )
         assert not at.exception
@@ -194,7 +202,7 @@ def test_review_rationale_is_required_and_recorded(
         at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
 
-        _element_with_key(at.text_area, f"review_note_{event_id}").set_value(note).run(
+        _review_note_element(at, event_id).set_value(note).run(
             timeout=60
         )
         assert not at.exception
@@ -220,35 +228,150 @@ def test_review_rationale_is_required_and_recorded(
 
 
 @pytest.mark.parametrize(
+    ("button_key", "status"),
+    [
+        pytest.param("review_confirmed", ReviewStatus.CONFIRMED, id="confirm"),
+        pytest.param("review_dismissed", ReviewStatus.DISMISSED, id="dismiss"),
+        pytest.param("review_uncertain", ReviewStatus.UNCERTAIN, id="uncertain"),
+    ],
+)
+@pytest.mark.parametrize(
     "note",
     [
         pytest.param("", id="empty"),
-        pytest.param(" \n\t ", id="whitespace-spaces-newline-tab"),
+        pytest.param("   ", id="spaces"),
+        pytest.param("\t\n", id="tabs-newlines"),
+        pytest.param(" \t\n\r ", id="whitespace-combination"),
     ],
 )
 def test_blank_rationale_does_not_record_a_decision(
     tmp_path: Path,
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
+    button_key: str,
+    status: ReviewStatus,
     note: str,
+) -> None:
+    del status
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        assert not at.exception
+
+        note_area = _review_note_element(at, event_id)
+        note_area.set_value(note).run(timeout=60)
+        assert not at.exception
+        assert note_area.value == note
+
+        _element_with_key(at.button, button_key).click().run(timeout=60)
+        assert not at.exception
+    finally:
+        get_settings.cache_clear()
+
+    assert any(
+        "submission rejected" in error.value.lower()
+        and "non-empty rationale" in error.value.lower()
+        for error in at.error
+    )
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_status is ReviewStatus.PENDING
+    assert reviewed.review_note is None
+    assert repository.list_audit(event_id) == []
+
+
+def test_existing_review_is_unchanged_when_correction_has_blank_rationale(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     try:
         at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
 
-        note_area = _element_with_key(at.text_area, f"review_note_{event_id}")
-        note_area.set_value(note).run(timeout=60)
+        previous_note = "Original reviewed rationale."
+        repository.review_event(
+            event_id,
+            ReviewStatus.CONFIRMED,
+            note=previous_note,
+            actor="local",
+        )
+        at.run(timeout=60)
         assert not at.exception
-        assert note_area.value == note
+
+        previous = repository.get_event(event_id)
+        assert previous is not None
+        previous_audit = repository.list_audit(event_id)
+        assert len(previous_audit) == 1
+
+        _review_note_element(at, event_id).set_value(" \n\t ").run(timeout=60)
+        assert not at.exception
+        _element_with_key(at.button, "review_dismissed").click().run(timeout=60)
+        assert not at.exception
+    finally:
+        get_settings.cache_clear()
+
+    assert any("existing review remains unchanged" in error.value.lower() for error in at.error)
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_status is previous.review_status
+    assert reviewed.review_note == previous.review_note
+    assert reviewed.reviewed_at == previous.reviewed_at
+    assert repository.list_audit(event_id) == previous_audit
+
+
+def test_padded_rationale_is_trimmed_and_widget_displays_stored_value(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    padded_note = "  Person remained inside the zone.  "
+    trimmed_note = padded_note.strip()
+
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        assert not at.exception
+
+        note_area = _review_note_element(at, event_id)
+        assert note_area.max_chars == 2000
+        note_area.set_value(padded_note).run(timeout=60)
+        assert not at.exception
+        _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
+        assert not at.exception
+
+        authoritative_area = _review_note_element(at, event_id)
+        assert authoritative_area.value == trimmed_note
+    finally:
+        get_settings.cache_clear()
+
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_note == trimmed_note
+    audit = repository.list_audit(event_id)
+    assert len(audit) == 1
+    assert audit[0].note == trimmed_note
+    assert audit[0].new_value is not None
+    assert audit[0].new_value["review_note"] == trimmed_note
+
+
+def test_dashboard_review_note_respects_api_character_limit(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        note_area = _review_note_element(at, event_id)
+        assert note_area.max_chars == 2000
+
+        note_area.set_value("x" * 2000).run(timeout=60)
+        assert not at.exception
+        assert len(note_area.value) == 2000
 
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
     finally:
         get_settings.cache_clear()
 
-    assert any("review note is required" in error.value for error in at.error)
     reviewed = repository.get_event(event_id)
     assert reviewed is not None
-    assert reviewed.review_status is ReviewStatus.PENDING
-    assert reviewed.review_note is None
-    assert repository.list_audit(event_id) == []
+    assert reviewed.review_note == "x" * 2000

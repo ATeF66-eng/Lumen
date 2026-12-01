@@ -192,10 +192,15 @@ def _render_review(repository: Repository, event: Event) -> None:
         "Reviews are explicit human decisions recorded in the audit log. "
         "A non-empty review note is required for every decision."
     )
+    reviewed_at_key = event.reviewed_at.isoformat() if event.reviewed_at is not None else "none"
+    note_key = (
+        f"review_note_{event.event_id}_{event.review_status.value}_{reviewed_at_key}"
+    )
     note = st.text_area(
         "Review note (required)",
         value=event.review_note or "",
-        key=f"review_note_{event.event_id}",
+        key=note_key,
+        max_chars=2000,
         help="Required before recording Confirm, Dismiss, or Uncertain.",
     )
     actions = (
@@ -207,10 +212,15 @@ def _render_review(repository: Repository, event: Event) -> None:
     for column, (status, label, key) in zip(columns, actions, strict=True):
         if column.button(label, key=key):
             if not note.strip():
-                st.error(
-                    "A non-empty review note is required before recording a decision; "
-                    "no review was saved."
-                )
+                if event.review_status is ReviewStatus.PENDING:
+                    st.error(
+                        "Submission rejected. Enter a non-empty rationale; no review was saved."
+                    )
+                else:
+                    st.error(
+                        "Submission rejected. Enter a non-empty rationale; "
+                        "the existing review remains unchanged."
+                    )
                 continue
             try:
                 repository.review_event(
