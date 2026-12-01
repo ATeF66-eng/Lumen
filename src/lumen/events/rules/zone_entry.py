@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from lumen.config import ZoneEntryConfig
-from lumen.context.zones import ZoneIndex
+from lumen.context.zones import ZoneIndex, foot_point
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
 from lumen.schemas import EventType, FrameResult
 
@@ -37,9 +37,7 @@ class ZoneEntryRule:
         for detection in frame_result.detections:
             if detection.class_name != "person" or detection.track_id is None:
                 continue
-            x1, y1, x2, y2 = detection.bbox
-            foot_x = (x1 + x2) / 2.0
-            foot_y = y2
+            foot_x, foot_y = foot_point(detection.bbox)
             for zone in self._zones.containing(foot_x, foot_y):
                 if not zone.emit_entry:
                     continue

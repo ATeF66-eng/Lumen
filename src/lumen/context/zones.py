@@ -36,6 +36,12 @@ def validate_zones_file(zones: ZonesFile) -> None:
         zone_polygon(zone)
 
 
+def foot_point(bbox: tuple[float, float, float, float]) -> tuple[float, float]:
+    """Return the bottom-center foot point ``((x1 + x2) / 2, y2)`` of a bounding box."""
+    x1, _, x2, y2 = bbox
+    return (float(x1) + float(x2)) / 2.0, float(y2)
+
+
 class ZoneIndex:
     """Prepared polygons for fast foot-point containment checks."""
 

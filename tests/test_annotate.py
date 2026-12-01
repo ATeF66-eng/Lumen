@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from lumen.config import HeadBlurConfig
+from lumen.context.zones import ZoneIndex
 from lumen.perception import fake_keypoints
 from lumen.pipeline.annotate import AnnotationWriter, _hud_lines, annotate_frame, blur_heads
-from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource
+from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource, Zone, ZonesFile
 
 MODEL = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
 
@@ -146,3 +147,67 @@ def test_annotation_writer_rejects_a_different_frame_size(tmp_path: Path) -> Non
         pytest.raises(ValueError, match="does not match"),
     ):
         writer.write(np.zeros((100, 100, 3), dtype=np.uint8))
+
+
+def _zone_index() -> ZoneIndex:
+    return ZoneIndex(
+        ZonesFile(
+            camera_id="cam01",
+            resolution=(320, 240),
+            zones=[
+                Zone(
+                    id="zone_1",
+                    name="Zone 1",
+                    camera_id="cam01",
+                    resolution=(320, 240),
+                    polygon=[(160.0, 120.0), (300.0, 120.0), (300.0, 220.0), (160.0, 220.0)],
+                ),
+            ],
+        )
+    )
+
+
+def test_annotate_frame_colors_zone_and_person_green_when_inside_red_when_outside() -> None:
+    zones = _zone_index()
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+
+    # Person foot point at (60, 180) is outside zone_1 ([160..300, 120..220]).
+    outside = annotate_frame(
+        frame,
+        frame_result([person((40.0, 80.0, 80.0, 180.0))]),
+        HeadBlurConfig(enabled=False),
+        zones=zones,
+    )
+    assert outside[80, 60].tolist() == [0, 0, 220]
+    assert outside[120, 230].tolist() == [0, 0, 220]
+    assert not np.any(np.all(outside == np.array([0, 200, 0], dtype=np.uint8), axis=2))
+
+    # Person foot point at (230, 180) is inside zone_1 -> both box and zone turn green.
+    inside = annotate_frame(
+        frame,
+        frame_result([person((210.0, 80.0, 250.0, 180.0))]),
+        HeadBlurConfig(enabled=False),
+        zones=zones,
+    )
+    assert inside[80, 230].tolist() == [0, 200, 0]
+    assert inside[120, 230].tolist() == [0, 200, 0]
+    assert not np.any(np.all(inside == np.array([0, 0, 220], dtype=np.uint8), axis=2))
+
+
+def test_annotate_frame_colors_mixed_inside_and_outside_people_independently() -> None:
+    zones = _zone_index()
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    rendered = annotate_frame(
+        frame,
+        frame_result(
+            [
+                person((40.0, 80.0, 80.0, 180.0)),   # outside -> red
+                person((210.0, 80.0, 250.0, 180.0)),  # inside -> green
+            ]
+        ),
+        HeadBlurConfig(enabled=False),
+        zones=zones,
+    )
+    assert rendered[80, 60].tolist() == [0, 0, 220]
+    assert rendered[80, 230].tolist() == [0, 200, 0]
+    assert rendered[120, 230].tolist() == [0, 200, 0]

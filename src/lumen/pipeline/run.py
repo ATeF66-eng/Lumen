@@ -419,6 +419,7 @@ def run_ingestion(
                         result,
                         config.evidence.head_blur,
                         apply_blur=config.evidence.head_blur.apply_to_evidence,
+                        zones=zone_index,
                     ),
                     codec=config.output.codec,
                     crf=config.output.crf,
@@ -599,6 +600,7 @@ def run_ingestion(
                             sample.original,
                             frame_result,
                             config.evidence.head_blur,
+                            zones=zone_index,
                         )
                     )
 
