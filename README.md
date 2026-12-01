@@ -160,8 +160,10 @@ detections.jsonl  one flat DetectionRecord per detection with frame/timestamp co
 features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
 annotated.mp4     H.264 boxes, track IDs, confidence, time, and per-frame person count
-                  (head blur on by default)
-clips/            one H.264 evidence clip per event (pre-roll + event + post-roll)
+                  (head blur on by default; when zones are configured, zone polygons and
+                  person boxes render green while inside a zone and red when outside)
+clips/            one H.264 evidence clip per event (pre-roll + event + post-roll;
+                  uses the same box/zone overlays)
 keyframes/        first, peak-confidence, and last active frame per event
 manifest.json     git commit/dirty, config hash, models, FPS, start/end, device, timestamp source,
                   and sampled peak process RSS
