@@ -105,8 +105,9 @@ lumen dashboard --port 8501
 ```
 
 Both surfaces read the same local database. Open a candidate, inspect its clip and keyframes, then
-choose Confirm, Dismiss, or Uncertain. Reviews are append-only audit transitions; the event starts
-`pending` and is never auto-confirmed.
+choose Confirm, Dismiss, or Uncertain. Dashboard reviews require a non-empty rationale for all three
+actions; the API note remains optional under the existing API contract. Reviews are append-only audit
+transitions; the event starts `pending` and is never auto-confirmed.
 
 Run a real recording with zones:
 
@@ -592,7 +593,7 @@ Open `http://127.0.0.1:8501`. The dashboard reads the same SQLite or PostgreSQL 
 - a run selector and filters for event type, review status, and zone;
 - a candidate event table and a detail view with the rule explanation, effective parameters,
   confidence basis, evidence clip, annotated run video, and keyframes;
-- explicit Confirm, Dismiss, and Uncertain actions with an optional note; each action appends an
+- explicit Confirm, Dismiss, and Uncertain actions with a required non-empty note; each action appends an
   audit row and updates the same review state the API exposes;
 - audit history for the selected event;
 - system health with database status, latest-run throughput, p50/p95 frame-processing latency from
