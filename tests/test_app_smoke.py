@@ -3,7 +3,7 @@
 Covers:
 - The app executes in Streamlit's AppTest runtime without exceptions.
 - The required Foundation Preview notice is rendered verbatim.
-- Design tokens are available and match the approved Dark Industrial palette.
+- Design tokens are available and match the approved Lumen Brand Kit palette.
 - `.streamlit/config.toml` is valid and consistent with the design tokens.
 - Shared styling is generated from tokens and stays free of Streamlit internals.
 - Settings validation catches incomplete configuration.
@@ -22,15 +22,14 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
+from kai_dashboard.components.mockdata import MOCK_DATA_LABEL, MOCK_DATA_STATUS_LABEL
 from kai_dashboard.config.settings import (
     DEFAULT_SETTINGS,
     Settings,
     get_settings,
     validate_settings,
 )
-from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
-from kai_dashboard.components.mockdata import MOCK_DATA_LABEL, MOCK_DATA_STATUS_LABEL
-from kai_dashboard.data.mock_dataset import build_mock_dataset
 from kai_dashboard.config.theme import (
     COLOR_TOKENS,
     DESIGN_TOKENS,
@@ -38,6 +37,7 @@ from kai_dashboard.config.theme import (
     css_custom_properties,
     status_color,
 )
+from kai_dashboard.data.mock_dataset import build_mock_dataset
 from kai_dashboard.utils.styling import (
     build_stylesheet,
     render_brand_header_html,
@@ -51,17 +51,17 @@ APP_ENTRYPOINT = PROJECT_ROOT / "app.py"
 THEME_CONFIG = PROJECT_ROOT / ".streamlit" / "config.toml"
 
 APPROVED_PALETTE = {
-    "background": "#070B12",
-    "surface": "#0E1520",
-    "surface_elevated": "#121B28",
-    "border": "#1E2A3A",
-    "text_primary": "#E6EDF7",
-    "text_muted": "#7C8CA3",
-    "accent_cyan": "#22D3EE",
-    "accent_blue": "#3B82F6",
-    "success": "#34D399",
-    "warning": "#FBBF24",
-    "critical": "#F87171",
+    "background": "#FAFCFF",
+    "surface": "#FFFFFF",
+    "surface_elevated": "#F2F7FF",
+    "border": "#E8EFFA",
+    "text_primary": "#33415F",
+    "text_muted": "#66728F",
+    "accent_cyan": "#3F7FE6",
+    "accent_blue": "#5E9CFF",
+    "success": "#0F6B58",
+    "warning": "#8A5A00",
+    "critical": "#A63A26",
 }
 
 HEX_COLOR = re.compile(r"^#[0-9A-F]{6}$")
@@ -248,13 +248,13 @@ def test_theme_config_file_exists_and_parses() -> None:
     assert isinstance(_theme_config().get("theme"), dict)
 
 
-def test_theme_config_uses_approved_dark_palette() -> None:
+def test_theme_config_uses_approved_lumen_palette() -> None:
     theme = _theme_config()["theme"]
     assert isinstance(theme, dict)
 
-    assert theme["base"] == "dark"
+    assert theme["base"] == "light"
     assert theme["backgroundColor"] == COLOR_TOKENS.background
-    assert theme["secondaryBackgroundColor"] == COLOR_TOKENS.surface
+    assert theme["secondaryBackgroundColor"] == COLOR_TOKENS.sky
     assert theme["textColor"] == COLOR_TOKENS.text_primary
     assert theme["borderColor"] == COLOR_TOKENS.border
     assert theme["primaryColor"] == COLOR_TOKENS.accent_blue
@@ -266,42 +266,40 @@ def test_theme_config_uses_approved_dark_palette() -> None:
     assert theme["grayColor"] == COLOR_TOKENS.text_muted
 
 
-def test_theme_config_chart_palettes_are_valid() -> None:
+def test_theme_config_chart_palette_is_valid() -> None:
     theme = _theme_config()["theme"]
     assert isinstance(theme, dict)
 
     categorical = theme["chartCategoricalColors"]
-    sequential = theme["chartSequentialColors"]
-    diverging = theme["chartDivergingColors"]
-
-    for palette in (categorical, sequential, diverging):
-        assert isinstance(palette, list)
-        for color in palette:
-            assert HEX_COLOR.match(str(color))
-
-    # Streamlit requires exactly ten colors for sequential and diverging ramps.
-    assert len(sequential) == 10
-    assert len(diverging) == 10
-    assert set(categorical) <= set(COLOR_TOKENS.as_mapping().values())
+    assert isinstance(categorical, list)
+    assert categorical, "chart palette must not be empty"
+    for color in categorical:
+        assert HEX_COLOR.match(str(color))
+        assert color in COLOR_TOKENS.as_mapping().values()
 
 
-def test_theme_config_does_not_enable_light_mode_toggle() -> None:
-    """Dark Industrial is a locked appearance for KAI."""
+def test_theme_config_uses_lumen_light_mode() -> None:
+    """Lumen is a locked light appearance for KAI."""
 
     config = _theme_config()
     theme = config["theme"]
     assert isinstance(theme, dict)
 
-    assert "light" not in theme
-    assert "theme.light" not in config
+    assert theme["base"] == "light"
+    assert "theme.dark" not in config
 
 
 def test_theme_config_mirrors_design_token_fonts() -> None:
     theme = _theme_config()["theme"]
     assert isinstance(theme, dict)
 
-    assert "Inter" in str(theme["font"])
-    assert "JetBrains Mono" in str(theme["codeFont"])
+    assert "Nunito" in str(theme["font"])
+    assert "Nunito" in str(theme["headingFont"])
+
+    # Both Brand Kit faces are loaded by the injected stylesheet.
+    design_css = (PROJECT_ROOT / "design" / "tokens.css").read_text(encoding="utf-8")
+    assert "family=Cairo" in design_css
+    assert "family=Nunito" in design_css
 
 
 # --------------------------------------------------------------------------- #
@@ -324,8 +322,7 @@ def test_stylesheet_styles_only_kai_owned_classes() -> None:
     assert "stApp" not in selectors
     assert selectors, "stylesheet must define KAI classes"
     assert all(
-        selector.startswith("kai-") or selector.startswith("st-key-kai")
-        for selector in selectors
+        selector.startswith(("kai-", "st-key-kai")) for selector in selectors
     )
 
 

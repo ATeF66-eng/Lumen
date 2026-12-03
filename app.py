@@ -64,7 +64,7 @@ def _render_foundation_sections(settings: Settings) -> None:
     with tokens_column:
         st.subheader("Design tokens")
         st.caption(
-            "Approved Dark Industrial palette. The Streamlit theme and every page "
+            "Approved Lumen Brand Kit palette. The Streamlit theme and every page "
             "read from this single source of truth."
         )
         st.html(render_token_grid_html())

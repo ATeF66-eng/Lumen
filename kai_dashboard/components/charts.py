@@ -1,8 +1,8 @@
 """Reusable chart rendering with the KAI chart theme.
 
-Charts render prepared Plotly figures. The component applies the Dark
-Industrial chart tokens and shows an explicit empty state when no figure or no
-data exists. It never generates synthetic series.
+Charts render prepared Plotly figures. The component applies the Lumen Brand
+Kit chart tokens and shows an explicit empty state when no figure or no data
+exists. It never generates synthetic series.
 """
 
 from __future__ import annotations
@@ -17,15 +17,15 @@ from kai_dashboard.config.theme import COLOR_TOKENS, DESIGN_TOKENS
 
 __all__ = ["CHART_COLORWAY", "apply_kai_layout", "plotly_chart"]
 
-#: Approved categorical sequence for KAI charts.
+#: Approved Lumen categorical sequence for KAI charts.
 CHART_COLORWAY: tuple[str, ...] = (
-    COLOR_TOKENS.accent_cyan,
-    COLOR_TOKENS.accent_blue,
-    COLOR_TOKENS.success,
-    COLOR_TOKENS.warning,
-    COLOR_TOKENS.critical,
-    COLOR_TOKENS.text_muted,
-    COLOR_TOKENS.text_primary,
+    COLOR_TOKENS.blue,
+    COLOR_TOKENS.amber,
+    COLOR_TOKENS.mint,
+    COLOR_TOKENS.coral,
+    COLOR_TOKENS.ink,
+    COLOR_TOKENS.blue_dark,
+    COLOR_TOKENS.muted,
 )
 
 _FONT_FAMILY = DESIGN_TOKENS.typography.font_family

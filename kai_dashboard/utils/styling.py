@@ -1,30 +1,42 @@
 """Global KAI styling and presentation helpers.
 
-Two responsibilities, deliberately kept in one presentation module:
+Three responsibilities, deliberately kept in one presentation module:
 
-1. ``build_stylesheet`` turns the centralized design tokens into CSS (pure,
-   testable, no Streamlit import side effects).
-2. Small HTML builders for branded chrome that has no native Streamlit
+1. ``inject_design_tokens`` loads the single Brand Kit stylesheet
+   (``design/tokens.css``) once per script run through ``st.markdown``. That
+   file imports Nunito (Latin) and Cairo (Arabic) and styles the Streamlit
+   shell and Lumen components.
+2. ``build_stylesheet`` turns the centralized design tokens into the small CSS
+   bridge for KAI-owned classes (pure, testable, no Streamlit side effects).
+3. Small HTML builders for branded chrome that has no native Streamlit
    equivalent (hero header, token swatches, scope lists, footer).
 
 Everything else is composed with native Streamlit elements in ``app.py``.
-No rule in this module targets Streamlit's private class names or
-``data-testid`` attributes; only ``kai-*`` classes defined here are styled.
-Native theme colors, fonts, radii, and padding live in
-``.streamlit/config.toml`` and are mirrored from ``config/theme.py``.
+The KAI-owned rules in this module reference only ``--kai-*`` custom properties
+generated from ``design/tokens.json``; no page adds its own hex values. Native
+theme colors, fonts, radii, and padding live in ``.streamlit/config.toml`` and
+are mirrored from the same token document.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 from html import escape
+from pathlib import Path
 
 import streamlit as st
 
 from kai_dashboard.config.settings import Settings
-from kai_dashboard.config.theme import COLOR_TOKENS, DESIGN_TOKENS, DesignTokens, css_custom_properties
+from kai_dashboard.config.theme import (
+    COLOR_TOKENS,
+    DESIGN_TOKENS,
+    DesignTokens,
+    css_custom_properties,
+)
 
 __all__ = [
     "build_stylesheet",
+    "inject_design_tokens",
     "inject_global_styles",
     "render_brand_header_html",
     "render_footer_html",
@@ -32,19 +44,24 @@ __all__ = [
     "render_token_grid_html",
 ]
 
+#: Single Brand Kit stylesheet. Loaded from the repository checkout.
+_DESIGN_CSS_PATH: Path = (
+    Path(__file__).resolve().parents[2] / "design" / "tokens.css"
+)
+
 #: Human-readable labels for palette tokens. Order controls display order.
 _COLOR_LABELS: tuple[tuple[str, str], ...] = (
-    ("background", "Background"),
-    ("surface", "Surface"),
-    ("surface_elevated", "Elevated surface"),
-    ("border", "Border"),
-    ("text_primary", "Primary text"),
-    ("text_muted", "Muted text"),
-    ("accent_cyan", "Cyan accent"),
-    ("accent_blue", "Blue accent"),
-    ("success", "Success"),
-    ("warning", "Warning"),
-    ("critical", "Critical"),
+    ("background", "Cloud · page background"),
+    ("surface", "Surface · cards"),
+    ("surface_elevated", "Sky soft · inset panels"),
+    ("border", "Line · borders"),
+    ("text_primary", "Soft Ink · text"),
+    ("text_muted", "Muted · secondary text"),
+    ("accent_blue", "Lumen Blue · primary"),
+    ("accent_cyan", "Blue dark · links"),
+    ("success", "Mint ink · success"),
+    ("warning", "Amber ink · pending"),
+    ("critical", "Coral ink · alert"),
 )
 
 _BASE_STYLES: str = """
@@ -54,23 +71,23 @@ _BASE_STYLES: str = """
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--kai-space-lg);
-  margin: 0 0 var(--kai-space-lg) 0;
-  padding: var(--kai-space-lg) var(--kai-space-xl);
+  gap: var(--kai-space-grid);
+  margin: 0 0 var(--kai-space-card) 0;
+  padding: var(--kai-space-card);
   background: var(--kai-color-surface);
   border: 1px solid var(--kai-color-border);
-  border-top: 2px solid var(--kai-color-accent-cyan);
-  border-radius: var(--kai-radius-lg);
+  border-radius: var(--kai-radius-card);
 }
 
 .kai-hero__identity {
   display: flex;
   align-items: flex-start;
-  gap: var(--kai-space-md);
+  gap: var(--kai-space-grid);
   min-width: 0;
   flex: 1 1 28rem;
 }
 
+/* Text mark only: no image asset is stretched, rotated, or shadowed. */
 .kai-mark {
   display: flex;
   align-items: center;
@@ -78,13 +95,13 @@ _BASE_STYLES: str = """
   flex: 0 0 2.75rem;
   width: 2.75rem;
   height: 2.75rem;
-  border: 1px solid var(--kai-color-border);
-  border-radius: var(--kai-radius-md);
-  background: var(--kai-color-surface-elevated);
-  color: var(--kai-color-accent-cyan);
-  font-family: var(--kai-font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
+  border: 1px solid var(--kai-color-line);
+  border-radius: var(--kai-radius-button);
+  background: var(--kai-color-sky);
+  color: var(--kai-color-blue-ink);
+  font-family: var(--kai-font-sans);
+  font-size: var(--kai-font-size-eyebrow);
+  font-weight: var(--kai-font-weight-extrabold);
   letter-spacing: 0.08em;
 }
 
@@ -92,16 +109,16 @@ _BASE_STYLES: str = """
   margin: 0;
   color: var(--kai-color-text-muted);
   font-size: var(--kai-font-size-eyebrow);
-  font-weight: 600;
+  font-weight: var(--kai-font-weight-semibold);
   letter-spacing: var(--kai-letter-spacing-eyebrow);
   text-transform: uppercase;
 }
 
 .kai-title {
-  margin: var(--kai-space-xs) 0 var(--kai-space-xs) 0;
+  margin: var(--kai-space-tight) 0 var(--kai-space-tight) 0;
   color: var(--kai-color-text);
-  font-size: var(--kai-font-size-title);
-  font-weight: 600;
+  font-size: var(--kai-font-size-heading);
+  font-weight: var(--kai-font-weight-extrabold);
   line-height: var(--kai-line-height-title);
 }
 
@@ -115,56 +132,58 @@ _BASE_STYLES: str = """
 
 .kai-hero__meta {
   display: flex;
+  flex: 0 1 20rem;
   flex-wrap: wrap;
-  gap: var(--kai-space-xs);
+  gap: var(--kai-space-tight);
   align-items: flex-start;
+  justify-content: flex-end;
 }
 
 .kai-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
+  gap: var(--kai-space-tight);
+  padding: var(--kai-space-tag-y) var(--kai-space-tag-x);
   border: 1px solid var(--kai-color-border);
-  border-radius: 999px;
-  background: var(--kai-color-surface-elevated);
-  color: var(--kai-color-text-muted);
-  font-size: var(--kai-font-size-eyebrow);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  border-radius: var(--kai-radius-chip);
+  background: var(--kai-color-sky-soft);
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-chip);
+  font-weight: var(--kai-font-weight-semibold);
+  line-height: 1.6;
   white-space: nowrap;
 }
 
 .kai-chip--foundation {
-  color: var(--kai-color-accent-cyan);
+  color: var(--kai-color-blue-ink);
 }
 
 .kai-chip__dot {
-  width: 0.4rem;
-  height: 0.4rem;
+  width: var(--kai-space-tight);
+  height: var(--kai-space-tight);
   border-radius: 50%;
-  background: var(--kai-color-accent-cyan);
+  background: var(--kai-color-blue);
 }
 
 /* ---------- Page header ---------- */
 .kai-page-header {
-  margin: 0 0 var(--kai-space-sm) 0;
+  margin: 0 0 var(--kai-space-grid) 0;
 }
 
 .kai-page-header__eyebrow {
   margin: 0;
   color: var(--kai-color-text-muted);
   font-size: var(--kai-font-size-eyebrow);
-  font-weight: 600;
+  font-weight: var(--kai-font-weight-semibold);
   letter-spacing: var(--kai-letter-spacing-eyebrow);
   text-transform: uppercase;
 }
 
 .kai-page-header__title {
-  margin: var(--kai-space-xs) 0;
+  margin: var(--kai-space-tight) 0;
   color: var(--kai-color-text);
-  font-size: var(--kai-font-size-title);
-  font-weight: 600;
+  font-size: var(--kai-font-size-subheading);
+  font-weight: var(--kai-font-weight-extrabold);
   line-height: var(--kai-line-height-title);
 }
 
@@ -180,17 +199,17 @@ _BASE_STYLES: str = """
 .kai-token-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: var(--kai-space-xs);
-  margin-top: var(--kai-space-sm);
+  gap: var(--kai-space-inline);
+  margin-top: var(--kai-space-grid);
 }
 
 .kai-token {
   display: flex;
   align-items: center;
-  gap: var(--kai-space-xs);
-  padding: 0.5rem 0.625rem;
+  gap: var(--kai-space-inline);
+  padding: var(--kai-space-inline) var(--kai-space-tag-x);
   border: 1px solid var(--kai-color-border);
-  border-radius: var(--kai-radius-sm);
+  border-radius: var(--kai-radius-button);
   background: var(--kai-color-surface);
 }
 
@@ -199,7 +218,7 @@ _BASE_STYLES: str = """
   width: 1.25rem;
   height: 1.25rem;
   border: 1px solid var(--kai-color-border);
-  border-radius: 4px;
+  border-radius: var(--kai-radius-swatch);
 }
 
 .kai-token__text {
@@ -210,14 +229,15 @@ _BASE_STYLES: str = """
 
 .kai-token__name {
   color: var(--kai-color-text);
-  font-size: var(--kai-font-size-caption);
+  font-size: var(--kai-font-size-chip);
+  font-weight: var(--kai-font-weight-semibold);
   line-height: 1.3;
 }
 
 .kai-token__hex {
   color: var(--kai-color-text-muted);
   font-family: var(--kai-font-mono);
-  font-size: 0.68rem;
+  font-size: var(--kai-font-size-eyebrow);
   line-height: 1.3;
 }
 
@@ -225,18 +245,18 @@ _BASE_STYLES: str = """
 .kai-scope {
   display: flex;
   flex-direction: column;
-  gap: 0.55rem;
-  margin: var(--kai-space-sm) 0 0 0;
+  gap: var(--kai-space-tight);
+  margin: var(--kai-space-inline) 0 0 0;
   padding: 0;
   list-style: none;
 }
 
 .kai-scope li {
   display: flex;
-  gap: 0.6rem;
+  gap: var(--kai-space-tight);
   color: var(--kai-color-text);
   font-size: var(--kai-font-size-body);
-  line-height: 1.5;
+  line-height: 1.6;
 }
 
 .kai-scope__marker {
@@ -244,22 +264,22 @@ _BASE_STYLES: str = """
   width: 0.4rem;
   height: 0.4rem;
   margin-top: 0.5rem;
-  border-radius: 1px;
+  border-radius: 50%;
 }
 
 .kai-scope--included .kai-scope__marker {
-  background: var(--kai-color-success);
+  background: var(--kai-color-mint);
 }
 
 .kai-scope--deferred .kai-scope__marker {
-  background: var(--kai-color-text-muted);
+  background: var(--kai-color-muted);
 }
 
 .kai-scope__heading {
-  margin: var(--kai-space-md) 0 0 0;
+  margin: var(--kai-space-grid) 0 0 0;
   color: var(--kai-color-text-muted);
   font-size: var(--kai-font-size-eyebrow);
-  font-weight: 600;
+  font-weight: var(--kai-font-weight-semibold);
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -273,24 +293,24 @@ _BASE_STYLES: str = """
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--kai-space-xs) var(--kai-space-md);
-  margin-top: var(--kai-space-xl);
-  padding-top: var(--kai-space-sm);
+  gap: var(--kai-space-tight) var(--kai-space-grid);
+  margin-top: var(--kai-space-section);
+  padding-top: var(--kai-space-grid);
   border-top: 1px solid var(--kai-color-border);
   color: var(--kai-color-text-muted);
-  font-size: var(--kai-font-size-caption);
+  font-size: var(--kai-font-size-chip);
 }
 
 .kai-footer__item {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: var(--kai-space-tight);
 }
 
 .kai-footer__value {
   color: var(--kai-color-text);
   font-family: var(--kai-font-mono);
-  font-size: 0.72rem;
+  font-size: var(--kai-font-size-eyebrow);
 }
 
 /* ---------- Empty states ---------- */
@@ -298,17 +318,17 @@ _BASE_STYLES: str = """
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--kai-space-xs);
-  padding: var(--kai-space-lg) var(--kai-space-md);
-  border: 1px dashed var(--kai-color-border);
-  border-radius: var(--kai-radius-md);
-  background: var(--kai-color-surface);
+  gap: var(--kai-space-tight);
+  padding: var(--kai-space-card) var(--kai-space-grid);
+  border: 2px dashed var(--kai-color-accent-blue);
+  border-radius: var(--kai-radius-color-box);
+  background: var(--kai-color-sky-soft);
   text-align: center;
 }
 
 .kai-empty__marker {
-  width: 0.625rem;
-  height: 0.625rem;
+  width: var(--kai-space-tight);
+  height: var(--kai-space-tight);
   border-radius: 50%;
   background: var(--kai-color-text-muted);
 }
@@ -321,48 +341,85 @@ _BASE_STYLES: str = """
 .kai-empty__title {
   color: var(--kai-color-text);
   font-size: var(--kai-font-size-body);
-  font-weight: 600;
+  font-weight: var(--kai-font-weight-extrabold);
   line-height: 1.4;
 }
 
 .kai-empty__description {
   max-width: 52ch;
-  color: var(--kai-color-text-muted);
-  font-size: 0.8125rem;
-  line-height: 1.55;
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-chip);
+  line-height: 1.7;
 }
 
 .kai-empty--info .kai-empty__marker,
 .kai-empty--foundation .kai-empty__marker {
-  background: var(--kai-color-accent-cyan);
+  background: var(--kai-color-blue);
 }
 
 .kai-empty--accent .kai-empty__marker {
-  background: var(--kai-color-accent-blue);
+  background: var(--kai-color-blue-dark);
 }
 
 .kai-empty--success .kai-empty__marker {
-  background: var(--kai-color-success);
+  background: var(--kai-color-mint);
 }
 
 .kai-empty--warning .kai-empty__marker {
-  background: var(--kai-color-warning);
+  background: var(--kai-color-amber);
 }
 
 .kai-empty--critical .kai-empty__marker {
-  background: var(--kai-color-critical);
+  background: var(--kai-color-coral);
 }
 
 @media (max-width: 40rem) {
   .kai-hero {
-    padding: var(--kai-space-md);
+    padding: var(--kai-space-grid);
   }
 
   .kai-hero__meta {
     flex-basis: 100%;
+    max-width: none;
+    justify-content: flex-start;
   }
 }
 """
+
+
+#: Streamlit chrome that needs a KAI-side bridge but is deliberately kept out of
+#: ``build_stylesheet`` (which is limited to KAI-owned class selectors).
+_STREAMLIT_BRIDGE_STYLES: str = """
+/* Bordered Streamlit containers that hold a metric or a data table are cards:
+   the Cloud page shows through around a white, rounded surface. */
+[data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stMetric"]),
+[data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stDataFrame"]) {
+  background: var(--lumen-surface);
+  border-radius: var(--lumen-radius-card);
+}
+"""
+
+
+@lru_cache(maxsize=1)
+def _design_stylesheet(path: str, modified_ns: int) -> str:
+    """Return the Brand Kit stylesheet, cached until the file changes."""
+
+    _ = modified_ns
+    return Path(path).read_text(encoding="utf-8")
+
+
+def inject_design_tokens() -> None:
+    """Inject ``design/tokens.css`` once for the current script run.
+
+    The stylesheet is the single source for the Lumen palette, Nunito/Cairo
+    typography, radii, spacing, and Streamlit widget chrome. Streamlit rebuilds
+    the element tree on every rerun, so the stylesheet is re-emitted per run
+    rather than stored in session state.
+    """
+
+    path = _DESIGN_CSS_PATH
+    stylesheet = _design_stylesheet(str(path), path.stat().st_mtime_ns)
+    st.markdown(f"<style>{stylesheet}</style>", unsafe_allow_html=True)
 
 
 def _css_variable_block(tokens: DesignTokens) -> str:
@@ -384,13 +441,15 @@ def build_stylesheet(tokens: DesignTokens = DESIGN_TOKENS) -> str:
 
 
 def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
-    """Inject the global stylesheet once per script run.
+    """Inject the Brand Kit stylesheet and the KAI class bridge.
 
-    Streamlit re-renders the script on every rerun, so the call is
-    intentionally cheap and deterministic rather than cached in session state.
+    The Brand Kit stylesheet is loaded first so the smaller ``.kai-*`` bridge
+    can reference the ``--lumen-*`` custom properties and Streamlit widget
+    rules it defines.
     """
 
-    st.html(f"<style>{build_stylesheet(tokens)}</style>")
+    inject_design_tokens()
+    st.html(f"<style>{build_stylesheet(tokens)}\n{_STREAMLIT_BRIDGE_STYLES}</style>")
 
 
 def render_brand_header_html(settings: Settings) -> str:

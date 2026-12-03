@@ -1,101 +1,80 @@
-# KAI Human Intelligence Engine — Streamlit configuration
-# Dark Industrial design system (M1.1 design foundation).
-# Color and typography values mirror kai_dashboard/config/theme.py.
-# `tests/test_app_smoke.py` asserts that both sources stay in sync.
+# Lumen — Streamlit theme
+#
+# Applies the Lumen Brand Kit v1.0 (light, bright, rounded) to the review
+# dashboard. Color, shape, and type values mirror `design/tokens.json`; the
+# injected stylesheet `design/tokens.css` styles the HTML fragments that the
+# Streamlit theme cannot reach. Keep this file and the tokens in sync.
 
 [browser]
 gatherUsageStats = false
 
+[client]
+toolbarMode = "minimal"
+
 [theme]
-base = "dark"
+base = "light"
 
-# Primary is the approved blue: it is the only approved accent that keeps
-# primary-button labels legible. Cyan is reserved for accents and links.
-primaryColor = "#3B82F6"
-backgroundColor = "#070B12"
-secondaryBackgroundColor = "#0E1520"
-textColor = "#E6EDF7"
-linkColor = "#22D3EE"
-borderColor = "#1E2A3A"
-codeBackgroundColor = "#121B28"
-codeTextColor = "#E6EDF7"
+# Brand accents. Lumen Blue is the primary action color; Sun Amber is reserved
+# for emphasis and pending states.
+primaryColor = "#5E9CFF"
+backgroundColor = "#FAFCFF"
+secondaryBackgroundColor = "#E4EEFF"
+textColor = "#33415F"
+linkColor = "#3F7FE6"
+borderColor = "#E8EFFA"
+codeBackgroundColor = "#F2F7FF"
+codeTextColor = "#33415F"
 
-# Typography
-font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&display=swap"
-codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
-baseFontSize = 15
+# Typography — Nunito for the rounded, friendly brand voice.
+font = "'Nunito':https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap"
+headingFont = "'Nunito':https://fonts.googleapis.com/css2?family=Nunito:wght@700;800&display=swap"
+baseFontSize = 16
 baseFontWeight = 400
-codeFontSize = "13px"
-headingFontSizes = ["30px", "22px", "18px", "16px", "15px", "13px"]
-headingFontWeights = [600, 600, 600, 600, 500, 500]
-metricValueFontSize = "2rem"
-metricValueFontWeight = 600
+headingFontSizes = ["30px", "28px", "28px", "16px", "16px", "16px"]
+headingFontWeights = [800, 800, 700, 700, 700, 600]
+metricValueFontSize = "30px"
+metricValueFontWeight = 800
 linkUnderline = false
 
-# Surfaces and shape
-baseRadius = "8px"
-buttonRadius = "8px"
+# Shape — soft corners everywhere, consistent with the brand kit.
+baseRadius = "12px"
+buttonRadius = "12px"
 showWidgetBorder = true
 showSidebarBorder = true
-paddingTop = "1.5rem"
-paddingBottom = "2.5rem"
+paddingTop = "24px"
+paddingBottom = "56px"
 
-# Semantic palette mapped to approved tokens
-redColor = "#F87171"
-yellowColor = "#FBBF24"
-greenColor = "#34D399"
-blueColor = "#3B82F6"
-grayColor = "#7C8CA3"
+# Semantic palette (brand tones, darkened where readable text is required).
+redColor = "#A63A26"
+yellowColor = "#8A5A00"
+greenColor = "#0F6B58"
+blueColor = "#3F7FE6"
+grayColor = "#66728F"
 
-# Data visualization palette (dark-mode legible, token derived)
+# Data visualization palette.
 chartCategoricalColors = [
-    "#22D3EE",
-    "#3B82F6",
-    "#34D399",
-    "#FBBF24",
-    "#F87171",
-    "#7C8CA3",
-    "#E6EDF7",
-]
-chartSequentialColors = [
-    "#0B1220",
-    "#0E1B2C",
-    "#102A3F",
-    "#123B54",
-    "#124E6B",
-    "#146383",
-    "#1A7C9D",
-    "#22A7BE",
-    "#22D3EE",
-    "#A5F3FC",
-]
-chartDivergingColors = [
-    "#7F1D1D",
-    "#B91C1C",
-    "#DC2626",
-    "#F87171",
-    "#FCA5A5",
-    "#BFDBFE",
-    "#93C5FD",
-    "#60A5FA",
-    "#3B82F6",
-    "#1D4ED8",
+    "#5E9CFF",
+    "#FFC857",
+    "#8FE3D0",
+    "#FFA894",
+    "#33415F",
+    "#A9CBFF",
+    "#66728F",
 ]
 
-# Dataframe chrome
-dataframeBorderColor = "#1E2A3A"
-dataframeHeaderBackgroundColor = "#121B28"
-dataframeHeaderTextColor = "#E6EDF7"
+# Dataframe chrome.
+dataframeBorderColor = "#E8EFFA"
+dataframeHeaderBackgroundColor = "#F2F7FF"
+dataframeHeaderTextColor = "#33415F"
 
 [theme.sidebar]
-backgroundColor = "#0E1520"
-secondaryBackgroundColor = "#121B28"
-textColor = "#E6EDF7"
-borderColor = "#1E2A3A"
-primaryColor = "#3B82F6"
-linkColor = "#22D3EE"
-codeBackgroundColor = "#121B28"
-codeTextColor = "#E6EDF7"
-paddingTop = "1rem"
-paddingBottom = "1.5rem"
+backgroundColor = "#E4EEFF"
+secondaryBackgroundColor = "#E4EEFF"
+textColor = "#33415F"
+borderColor = "#E8EFFA"
+primaryColor = "#5E9CFF"
+linkColor = "#3F7FE6"
+codeBackgroundColor = "#FFFFFF"
+codeTextColor = "#33415F"
+paddingTop = "20px"
+paddingBottom = "24px"

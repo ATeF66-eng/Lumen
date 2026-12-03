@@ -1,0 +1,918 @@
+/*
+ * Lumen design system — the single stylesheet injected by the Streamlit
+ * dashboard. Every color, font, radius, spacing, and shadow value comes from
+ * design/tokens.json (the Brand Kit v1.0). Components reference the tokens
+ * below; no page adds its own hex values.
+ */
+
+@import url("https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Nunito:wght@400;600;700;800&display=swap");
+
+:root {
+  color-scheme: light;
+
+  /* Brand Kit v1.0 palette. */
+  --lumen-blue: #5E9CFF;
+  --lumen-blue-dark: #3F7FE6;
+  --lumen-blue-ink: #14254D;
+  --lumen-sky: #E4EEFF;
+  --lumen-sky-soft: #F2F7FF;
+  --lumen-amber: #FFC857;
+  --lumen-amber-soft: #FFF4D9;
+  --lumen-amber-ink: #8A5A00;
+  --lumen-amber-deep: #4A3200;
+  --lumen-mint: #8FE3D0;
+  --lumen-mint-soft: #E6F9F4;
+  --lumen-mint-ink: #0F6B58;
+  --lumen-coral: #FFA894;
+  --lumen-coral-soft: #FFE6E0;
+  --lumen-coral-ink: #A63A26;
+  --lumen-ink: #33415F;
+  --lumen-muted: #66728F;
+  --lumen-line: #E8EFFA;
+  --lumen-bg: #FAFCFF;
+  --lumen-surface: #FFFFFF;
+  --lumen-sky-gradient-start: #A9CBFF;
+  --lumen-glow-gradient-start: #FFDF9C;
+
+  /* Type. */
+  --lumen-font-latin: "Nunito", "Cairo", sans-serif;
+  --lumen-font-arabic: "Cairo", "Nunito", sans-serif;
+  --lumen-weight-regular: 400;
+  --lumen-weight-semibold: 600;
+  --lumen-weight-bold: 700;
+  --lumen-weight-extrabold: 800;
+  --lumen-text-body: 16px;
+  --lumen-leading-body: 1.8;
+  --lumen-text-chip: 14px;
+  --lumen-text-eyebrow: 12px;
+  --lumen-text-button: 15px;
+  --lumen-text-heading: 30px;
+  --lumen-text-subheading: 28px;
+  --lumen-text-display: 54px;
+
+  /* Shape. */
+  --lumen-radius-card: 20px;
+  --lumen-radius-button: 12px;
+  --lumen-radius-chip: 99px;
+  --lumen-radius-swatch: 18px;
+  --lumen-radius-app: 24px;
+  --lumen-radius-color-box: 16px;
+  --lumen-radius-business-card: 14px;
+
+  /* Spacing. */
+  --lumen-space-tag-y: 3px;
+  --lumen-space-tag-x: 14px;
+  --lumen-space-tight: 6px;
+  --lumen-space-inline: 12px;
+  --lumen-space-grid: 16px;
+  --lumen-space-container: 20px;
+  --lumen-space-card: 24px;
+  --lumen-space-button-y: 11px;
+  --lumen-space-button-x: 24px;
+  --lumen-space-section: 56px;
+
+  /* The kit contains one elevation example (the business-card mock). */
+  --lumen-shadow-card: 0 10px 30px -12px rgba(59, 123, 245, 0.35);
+}
+
+/* ---------- Foundation ---------- */
+html,
+body,
+.stApp,
+[data-testid="stAppViewContainer"] {
+  background-color: var(--lumen-bg);
+  color: var(--lumen-ink);
+  font-family: var(--lumen-font-latin);
+  font-size: var(--lumen-text-body);
+  line-height: var(--lumen-leading-body);
+}
+
+[data-testid="stHeader"] {
+  background: transparent;
+}
+
+/* The branded top bar is the app header; Streamlit's collapsed-sidebar
+   wordmark would otherwise overlap it on narrow screens. */
+[data-testid="stHeaderLogo"] {
+  display: none;
+}
+
+.block-container {
+  max-width: 1440px;
+  padding: var(--lumen-space-card) var(--lumen-space-card) var(--lumen-space-section);
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  color: var(--lumen-ink);
+  font-family: var(--lumen-font-latin);
+  line-height: 1.25;
+}
+
+h1 {
+  margin: 0 0 var(--lumen-space-tight);
+  font-size: var(--lumen-text-heading);
+  font-weight: var(--lumen-weight-extrabold);
+}
+
+h2 {
+  font-size: var(--lumen-text-subheading);
+  font-weight: var(--lumen-weight-extrabold);
+}
+
+h3 {
+  font-size: var(--lumen-text-subheading);
+  font-weight: var(--lumen-weight-bold);
+}
+
+p,
+li {
+  line-height: var(--lumen-leading-body);
+}
+
+input,
+textarea,
+button,
+select {
+  font-family: var(--lumen-font-latin);
+}
+
+::selection {
+  background: var(--lumen-amber);
+  color: var(--lumen-blue-ink);
+}
+
+/* ---------- Sidebar ---------- */
+[data-testid="stSidebar"] {
+  background: var(--lumen-sky);
+  border-right: 1px solid var(--lumen-line);
+}
+
+[data-testid="stSidebar"] .block-container {
+  padding-top: var(--lumen-space-grid);
+}
+
+[data-testid="stSidebar"] h2 {
+  margin: 0 0 var(--lumen-space-tight);
+  font-size: var(--lumen-text-body);
+  font-weight: var(--lumen-weight-extrabold);
+}
+
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-bold);
+}
+
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.6;
+}
+
+.lumen-side-label {
+  margin: var(--lumen-space-grid) 0 var(--lumen-space-tight);
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lumen-side-caption {
+  margin: var(--lumen-space-tight) 0 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.6;
+}
+
+/* ---------- Brand top bar ---------- */
+.lumen-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lumen-space-grid);
+  margin: 0 0 var(--lumen-space-card);
+  padding: var(--lumen-space-grid) var(--lumen-space-card);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-card);
+}
+
+.lumen-topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--lumen-space-inline);
+  min-width: 0;
+}
+
+/* The app mark is used at its native aspect ratio. It gets no shadow, no
+   rotation, and no added corner radius; the amber dot is part of the asset. */
+.lumen-topbar__mark {
+  display: block;
+  width: auto;
+  height: 32px;
+}
+
+.lumen-topbar__divider {
+  width: 1px;
+  height: 32px;
+  background: var(--lumen-line);
+}
+
+.lumen-topbar__product {
+  margin: 0;
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.lumen-topbar__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lumen-space-inline);
+  align-items: center;
+}
+
+/* ---------- Tags and chips ---------- */
+.lumen-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lumen-space-tight);
+  padding: var(--lumen-space-tag-y) var(--lumen-space-tag-x);
+  border: 0;
+  border-radius: var(--lumen-radius-chip);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-semibold);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.lumen-tag__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.lumen-tag--blue {
+  background: var(--lumen-sky);
+  color: var(--lumen-blue-ink);
+}
+
+.lumen-tag--amber {
+  background: var(--lumen-amber-soft);
+  color: var(--lumen-amber-ink);
+}
+
+.lumen-tag--mint {
+  background: var(--lumen-mint-soft);
+  color: var(--lumen-mint-ink);
+}
+
+.lumen-tag--coral {
+  background: var(--lumen-coral-soft);
+  color: var(--lumen-coral-ink);
+}
+
+.lumen-tag--neutral {
+  background: var(--lumen-sky-soft);
+  color: var(--lumen-ink);
+}
+
+/* ---------- Review status summary ---------- */
+.lumen-summary {
+  margin: 0 0 var(--lumen-space-card);
+  padding: var(--lumen-space-card);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-card);
+}
+
+.lumen-summary__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lumen-space-tight) var(--lumen-space-grid);
+  margin-bottom: var(--lumen-space-grid);
+}
+
+.lumen-eyebrow {
+  margin: 0 0 var(--lumen-space-tight);
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lumen-summary__title {
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-subheading);
+  font-weight: var(--lumen-weight-extrabold);
+  line-height: 1.25;
+}
+
+.lumen-summary__hint {
+  margin: 0;
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.6;
+}
+
+.lumen-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--lumen-space-grid);
+}
+
+.lumen-stat {
+  padding: var(--lumen-space-grid);
+  background: var(--lumen-sky-soft);
+  border: 1px solid var(--lumen-line);
+  border-top: 5px solid var(--tone, var(--lumen-blue));
+  border-radius: var(--lumen-radius-button);
+}
+
+.lumen-stat__label {
+  display: flex;
+  align-items: center;
+  gap: var(--lumen-space-tight);
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.lumen-stat__value {
+  display: block;
+  margin: var(--lumen-space-tight) 0 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-heading);
+  font-weight: var(--lumen-weight-extrabold);
+  line-height: 1.2;
+}
+
+.lumen-stat__detail {
+  display: block;
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.5;
+}
+
+.lumen-stat--total {
+  --tone: var(--lumen-blue);
+}
+
+.lumen-stat--amber {
+  --tone: var(--lumen-amber);
+}
+
+.lumen-stat--mint {
+  --tone: var(--lumen-mint);
+}
+
+.lumen-stat--coral {
+  --tone: var(--lumen-coral);
+}
+
+.lumen-stat--blue {
+  --tone: var(--lumen-blue-dark);
+}
+
+.lumen-stat--neutral {
+  --tone: var(--lumen-line);
+}
+
+.lumen-progress {
+  display: flex;
+  height: 8px;
+  margin-top: var(--lumen-space-grid);
+  overflow: hidden;
+  background: var(--lumen-sky);
+  border-radius: var(--lumen-radius-chip);
+}
+
+.lumen-progress__seg {
+  height: 100%;
+  min-width: 0;
+}
+
+.lumen-progress__seg--amber {
+  background: var(--lumen-amber);
+}
+
+.lumen-progress__seg--mint {
+  background: var(--lumen-mint);
+}
+
+.lumen-progress__seg--coral {
+  background: var(--lumen-coral);
+}
+
+.lumen-progress__seg--blue {
+  background: var(--lumen-blue-dark);
+}
+
+.lumen-progress__seg--neutral {
+  background: var(--lumen-line);
+}
+
+.lumen-progress--empty {
+  background: var(--lumen-sky-soft);
+}
+
+.lumen-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lumen-space-tight) var(--lumen-space-grid);
+  margin-top: var(--lumen-space-inline);
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-regular);
+  line-height: 1.6;
+}
+
+.lumen-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lumen-space-tight);
+}
+
+.lumen-legend__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.lumen-legend__dot--amber {
+  background: var(--lumen-amber);
+}
+
+.lumen-legend__dot--mint {
+  background: var(--lumen-mint);
+}
+
+.lumen-legend__dot--coral {
+  background: var(--lumen-coral);
+}
+
+.lumen-legend__dot--blue {
+  background: var(--lumen-blue-dark);
+}
+
+.lumen-legend__dot--neutral {
+  background: var(--lumen-line);
+}
+
+/* ---------- Cards and section headers ---------- */
+.st-key-events-card,
+.st-key-detail-card,
+.st-key-review-card,
+.st-key-evidence-card,
+.st-key-audit-card,
+.st-key-rule-card {
+  padding: var(--lumen-space-card);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-card);
+}
+
+.lumen-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--lumen-space-tight) var(--lumen-space-grid);
+  margin: 0 0 var(--lumen-space-grid);
+}
+
+.lumen-section-head h3 {
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-subheading);
+  font-weight: var(--lumen-weight-extrabold);
+  line-height: 1.25;
+}
+
+.lumen-section-head p {
+  max-width: 72ch;
+  margin: var(--lumen-space-tight) 0 0;
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-body);
+  line-height: 1.7;
+}
+
+.lumen-section-head__meta {
+  flex: 0 0 auto;
+}
+
+/* ---------- Candidate fact grid ---------- */
+.lumen-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--lumen-space-inline);
+  margin: var(--lumen-space-grid) 0;
+}
+
+.lumen-metric {
+  padding: var(--lumen-space-inline) var(--lumen-space-tag-x);
+  background: var(--lumen-sky-soft);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+.lumen-metric__label {
+  display: block;
+  margin: 0 0 var(--lumen-space-tight);
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.lumen-metric__value {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+  font-weight: var(--lumen-weight-bold);
+  line-height: 1.5;
+}
+
+/* ---------- Empty states ---------- */
+.lumen-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--lumen-space-tight);
+  margin: 0;
+  padding: var(--lumen-space-card);
+  background: var(--lumen-sky-soft);
+  border: 2px dashed var(--lumen-blue);
+  border-radius: var(--lumen-radius-color-box);
+  text-align: center;
+}
+
+.lumen-empty__mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: var(--lumen-space-tight);
+  background: var(--lumen-sky);
+  border-radius: var(--lumen-radius-color-box);
+  color: var(--lumen-blue-dark);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-bold);
+  letter-spacing: 0.04em;
+}
+
+.lumen-empty__title {
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+  font-weight: var(--lumen-weight-extrabold);
+}
+
+.lumen-empty__text {
+  max-width: 60ch;
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.7;
+}
+
+.lumen-empty__hint {
+  display: inline-block;
+  margin-top: var(--lumen-space-tight);
+  padding: var(--lumen-space-tag-y) var(--lumen-space-tag-x);
+  background: var(--lumen-amber-soft);
+  border-radius: var(--lumen-radius-chip);
+  color: var(--lumen-amber-ink);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-semibold);
+}
+
+.lumen-empty--inline {
+  align-items: flex-start;
+  padding: var(--lumen-space-grid);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  text-align: left;
+}
+
+.lumen-empty--inline .lumen-empty__mark {
+  display: none;
+}
+
+/* ---------- Sidebar health ---------- */
+.lumen-health {
+  padding: var(--lumen-space-grid);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-card);
+}
+
+.lumen-health__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lumen-space-tight);
+  padding-bottom: var(--lumen-space-inline);
+  border-bottom: 1px solid var(--lumen-line);
+}
+
+.lumen-health__title {
+  margin: 0;
+  color: var(--lumen-muted);
+  white-space: nowrap;
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lumen-health__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--lumen-space-inline);
+  margin-top: var(--lumen-space-inline);
+}
+
+.lumen-health__item {
+  min-width: 0;
+}
+
+.lumen-health__value {
+  display: block;
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+  font-weight: var(--lumen-weight-extrabold);
+  line-height: 1.4;
+}
+
+.lumen-health__label {
+  display: block;
+  margin-top: 0;
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-regular);
+  line-height: 1.4;
+}
+
+.lumen-health__note {
+  margin: var(--lumen-space-inline) 0 0;
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-eyebrow);
+  line-height: 1.6;
+}
+
+/* ---------- Active filters ---------- */
+.lumen-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lumen-space-tight);
+  margin: 0 0 var(--lumen-space-grid);
+}
+
+.lumen-active-filters__label {
+  margin-right: var(--lumen-space-tight);
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-eyebrow);
+  font-weight: var(--lumen-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---------- Streamlit widgets ---------- */
+[data-testid="stWidgetLabel"] p {
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-bold);
+}
+
+[data-testid="stSelectbox"] [role="group"] {
+  min-height: 44px;
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+[data-testid="stSelectbox"] [role="group"]:hover {
+  border-color: var(--lumen-blue);
+}
+
+[data-testid="stSelectbox"] [role="group"]:focus-within {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+[data-testid="stSelectbox"] input[role="combobox"] {
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+}
+
+[data-testid="stSelectbox"] button {
+  background: transparent;
+  color: var(--lumen-ink);
+}
+
+[data-testid="stTextArea"] textarea,
+textarea {
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+}
+
+[data-testid="stTextArea"] textarea:focus {
+  border-color: var(--lumen-blue);
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.stButton button {
+  min-height: 44px;
+  padding: var(--lumen-space-button-y) var(--lumen-space-button-x);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-button);
+  font-weight: var(--lumen-weight-bold);
+  box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.stButton button:hover {
+  background: var(--lumen-sky-soft);
+  border-color: var(--lumen-blue);
+  color: var(--lumen-blue-dark);
+}
+
+.stButton button:focus-visible {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+.stButton button[kind="primary"] {
+  background: var(--lumen-blue);
+  border-color: var(--lumen-blue);
+  color: var(--lumen-blue-ink);
+}
+
+.stButton button[kind="primary"]:hover {
+  background: var(--lumen-blue-dark);
+  border-color: var(--lumen-blue-dark);
+  color: var(--lumen-blue-ink);
+}
+
+.st-key-review_dismissed button {
+  background: var(--lumen-coral-soft);
+  border-color: transparent;
+  color: var(--lumen-coral-ink);
+}
+
+.st-key-review_dismissed button:hover {
+  background: var(--lumen-coral-soft);
+  border-color: var(--lumen-coral);
+  color: var(--lumen-coral-ink);
+}
+
+.st-key-review_uncertain button {
+  background: var(--lumen-amber-soft);
+  border-color: transparent;
+  color: var(--lumen-amber-ink);
+}
+
+.st-key-review_uncertain button:hover {
+  background: var(--lumen-amber-soft);
+  border-color: var(--lumen-amber);
+  color: var(--lumen-amber-ink);
+}
+
+[data-testid="stDataFrame"] {
+  overflow: hidden;
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+[data-testid="stAlert"] {
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+[data-testid="stExpander"] details {
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+[data-testid="stExpander"] summary {
+  color: var(--lumen-ink);
+  font-size: var(--lumen-text-body);
+  font-weight: var(--lumen-weight-bold);
+}
+
+[data-testid="stJson"],
+[data-testid="stJSON"] {
+  background: var(--lumen-sky-soft);
+  border-radius: var(--lumen-radius-button);
+}
+
+video {
+  border-radius: var(--lumen-radius-business-card);
+}
+
+[data-testid="stImage"] img {
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-business-card);
+}
+
+[data-testid="stCaptionContainer"] p {
+  color: var(--lumen-muted);
+  font-size: var(--lumen-text-chip);
+  line-height: 1.6;
+}
+
+hr {
+  border-color: var(--lumen-line);
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 900px) {
+  .block-container {
+    padding-left: var(--lumen-space-container);
+    padding-right: var(--lumen-space-container);
+  }
+
+  .lumen-topbar {
+    align-items: flex-start;
+  }
+
+  .lumen-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .block-container {
+    padding: var(--lumen-space-grid) var(--lumen-space-grid) var(--lumen-space-section);
+  }
+
+  /* Keep the sidebar expand control clear of the brand mark. */
+  .lumen-topbar {
+    gap: var(--lumen-space-inline);
+    padding: var(--lumen-space-inline) var(--lumen-space-grid) var(--lumen-space-inline)
+      calc(var(--lumen-space-grid) + 36px);
+    border-radius: var(--lumen-radius-color-box);
+  }
+
+  .lumen-topbar__divider,
+  .lumen-topbar__product {
+    display: none;
+  }
+
+  .lumen-topbar__mark {
+    height: 28px;
+  }
+
+  .lumen-topbar__meta {
+    gap: var(--lumen-space-tight);
+  }
+
+  .lumen-summary,
+  .st-key-events-card,
+  .st-key-detail-card,
+  .st-key-review-card,
+  .st-key-evidence-card,
+  .st-key-audit-card,
+  .st-key-rule-card {
+    padding: var(--lumen-space-grid);
+  }
+
+  .lumen-metrics {
+    grid-template-columns: 1fr;
+  }
+}

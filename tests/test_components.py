@@ -23,12 +23,12 @@ from streamlit.testing.v1 import AppTest
 from kai_dashboard.components import (
     CANDIDATE_TABLE_COLUMNS,
     CHART_COLORWAY,
-    KpiCard,
     MOCK_DATA_LABEL,
     MOCK_DATA_STATUS_LABEL,
     SHOWCASE_KPI_CARDS,
     SHOWCASE_LABEL,
     UNAVAILABLE_VALUE,
+    KpiCard,
     apply_kai_layout,
     badge_color_for_tone,
     build_candidate_frame,
@@ -46,17 +46,17 @@ APP_ENTRYPOINT = PROJECT_ROOT / "app.py"
 COMPONENTS_DIR = PROJECT_ROOT / "kai_dashboard" / "components"
 
 APPROVED_PALETTE = {
-    "background": "#070B12",
-    "surface": "#0E1520",
-    "surface_elevated": "#121B28",
-    "border": "#1E2A3A",
-    "text_primary": "#E6EDF7",
-    "text_muted": "#7C8CA3",
-    "accent_cyan": "#22D3EE",
-    "accent_blue": "#3B82F6",
-    "success": "#34D399",
-    "warning": "#FBBF24",
-    "critical": "#F87171",
+    "background": "#FAFCFF",
+    "surface": "#FFFFFF",
+    "surface_elevated": "#F2F7FF",
+    "border": "#E8EFFA",
+    "text_primary": "#33415F",
+    "text_muted": "#66728F",
+    "accent_cyan": "#3F7FE6",
+    "accent_blue": "#5E9CFF",
+    "success": "#0F6B58",
+    "warning": "#8A5A00",
+    "critical": "#A63A26",
 }
 
 FORBIDDEN_IMPORTS = {
@@ -240,9 +240,7 @@ def _arithmetic_nodes(source: str) -> list[ast.AST]:
     tree = ast.parse(source)
     found: list[ast.AST] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, _ARITHMETIC_OPERATORS):
-            found.append(node)
-        elif isinstance(node, ast.AugAssign) and isinstance(node.op, _ARITHMETIC_OPERATORS):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, _ARITHMETIC_OPERATORS) or isinstance(node, ast.AugAssign) and isinstance(node.op, _ARITHMETIC_OPERATORS):
             found.append(node)
     return found
 
@@ -352,9 +350,8 @@ def test_panel_renders_title_eyebrow_and_description() -> None:
 
 
 def test_panel_requires_non_empty_title() -> None:
-    with pytest.raises(ValueError, match="non-empty title"):
-        with panel("   "):
-            pass
+    with pytest.raises(ValueError, match="non-empty title"), panel("   "):
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -497,7 +494,7 @@ def test_apply_kai_layout_uses_approved_tokens() -> None:
 
 
 def test_chart_colorway_uses_only_approved_colors() -> None:
-    assert set(CHART_COLORWAY) <= set(APPROVED_PALETTE.values())
+    assert set(CHART_COLORWAY) <= set(COLOR_TOKENS.as_mapping().values())
 
 
 def test_plotly_chart_renders_valid_figure() -> None:

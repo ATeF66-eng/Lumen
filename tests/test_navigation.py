@@ -19,19 +19,20 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
-from kai_dashboard.components.page import PAGE_UNAVAILABLE_LABEL, render_page_header
+from kai_dashboard.components.page import PAGE_UNAVAILABLE_LABEL
 from kai_dashboard.components.showcase import SHOWCASE_LABEL
 from kai_dashboard.config.pages import (
     DEFAULT_PAGE_SLUG,
     EXPECTED_PAGE_COUNT,
     PAGES,
-    PageDefinition,
     validate_pages,
 )
 from kai_dashboard.config.settings import DEFAULT_SETTINGS
 from kai_dashboard.pages import RENDERERS
 from kai_dashboard.pages.events_review import (
     HUMAN_CONFIRMATION_NOTE as CANDIDATE_CONFIRMATION_NOTE,
+)
+from kai_dashboard.pages.events_review import (
     REVIEW_RECORD_NOTE as REVIEW_CONFIRMATION_NOTE,
 )
 from kai_dashboard.utils.styling import (
@@ -435,7 +436,7 @@ def test_polish_typography_and_hero_wrapping_are_bounded() -> None:
     stylesheet = build_stylesheet()
 
     assert ".kai-empty__description" in stylesheet
-    assert "font-size: 0.8125rem" in stylesheet
+    assert "font-size: var(--kai-font-size-chip)" in stylesheet
     assert ".kai-subtitle" in stylesheet
     assert "max-width: 88ch" in stylesheet
     # At the 88ch measure a 152-character description occupies at most two

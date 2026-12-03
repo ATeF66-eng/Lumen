@@ -80,7 +80,7 @@ DEFAULT_SETTINGS: Final[Settings] = Settings(
         # Only capabilities that exist in this repository right now. Do not add
         # an entry until the corresponding file exists and is verified.
         "Application shell with KAI brand identity",
-        "Centralized Dark Industrial design tokens",
+        "Centralized Lumen Brand Kit design tokens",
         "Eight-page callable navigation over the registered page set",
         "Operational page shells that name the missing data source instead of "
         "showing a value",
