@@ -33,6 +33,7 @@ Rules are built by `lumen.events.factory.build_rules`. A rule whose prerequisite
 omitted, so a run does not create empty evidence directories for it:
 
 - `zone_entry` requires zones with `emit_entry: true`.
+- `restricted_zone_entry` requires at least one enabled zone with `kind: restricted`.
 - `possible_phone_use` requires pose keypoints and at least one configured phone class.
 - `unexpected_absence` requires zones plus a workstation profile with `expected_occupancy`.
 - `inactivity_candidate` requires zones, an eligible workstation profile, and pose unless
@@ -48,6 +49,11 @@ events:
     enabled: true
     debounce_frames: 3
     hysteresis_frames: 3
+    cooldown_s: 10.0
+  restricted_zone_entry:
+    enabled: true
+    debounce_frames: 2
+    hysteresis_frames: 2
     cooldown_s: 10.0
   possible_phone_use:
     enabled: true
@@ -106,6 +112,22 @@ only when pose is enabled.
 Use it for entry into a station or walkway. It is informational: being in a zone is not a
 violation. Perspective, occlusion, and foot-point ambiguity can still produce a candidate. Draw
 zones in native pixels on the actual camera view; never rescale a zone silently.
+
+## 3a. `restricted_zone_entry`
+
+**Observes:** a tracked person whose bbox bottom-center foot point is inside an enabled zone with
+`kind: restricted` (even if `emit_entry: false`). When `restricted_zone_entry.enabled` is `true`,
+`zone_entry` automatically omits `kind: restricted` zones so entry produces a single event.
+
+- Scope: one event per temporary track and restricted zone.
+- Confidence: mean person-detection confidence, basis
+  `mean_person_detection_confidence`.
+- Defaults: 2-frame debounce, 2-frame hysteresis, 10 s cooldown.
+- Visual overlay: idle restricted polygons draw in amber and occupied ones in red with a
+  `[RESTRICTED]` suffix.
+
+Like all Lumen rules, this produces a reviewable candidate only and never triggers automated
+machine control or safety interlocks.
 
 ## 4. `possible_phone_use`
 

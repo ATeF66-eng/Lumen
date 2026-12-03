@@ -375,6 +375,15 @@ class ZoneEntryConfig(_ConfigModel):
     cooldown_s: float = Field(default=10.0, ge=0.0)
 
 
+class RestrictedZoneEntryConfig(_ConfigModel):
+    """Restricted-zone entry rule parameters. Produces reviewable candidates only."""
+
+    enabled: bool = True
+    debounce_frames: int = Field(default=2, ge=1)
+    hysteresis_frames: int = Field(default=2, ge=0)
+    cooldown_s: float = Field(default=10.0, ge=0.0)
+
+
 class PhoneUseConfig(_ConfigModel):
     """Possible-phone-use rule parameters. This is a candidate, not a conclusion."""
 
@@ -447,6 +456,9 @@ class EventsConfig(_ConfigModel):
     """All rule parameters."""
 
     zone_entry: ZoneEntryConfig = Field(default_factory=ZoneEntryConfig)
+    restricted_zone_entry: RestrictedZoneEntryConfig = Field(
+        default_factory=RestrictedZoneEntryConfig
+    )
     possible_phone_use: PhoneUseConfig = Field(default_factory=PhoneUseConfig)
     unexpected_absence: AbsenceConfig = Field(default_factory=AbsenceConfig)
     inactivity_candidate: InactivityConfig = Field(default_factory=InactivityConfig)

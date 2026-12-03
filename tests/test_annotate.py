@@ -20,6 +20,7 @@ from lumen.schemas import (
     PhoneConfirmation,
     TimestampSource,
     Zone,
+    ZoneKind,
     ZonesFile,
 )
 
@@ -264,3 +265,42 @@ def test_annotate_frame_hides_unconfirmed_phones_when_disabled() -> None:
     )
     assert shown[80, 55].tolist() == [0, 165, 255]
     assert shown[80, 195].tolist() == [0, 165, 255]
+
+
+def test_annotate_frame_highlights_restricted_zones_distinctly() -> None:
+    zones = ZoneIndex(
+        ZonesFile(
+            camera_id="cam01",
+            resolution=(320, 240),
+            zones=[
+                Zone(
+                    id="danger",
+                    name="Danger Bay",
+                    camera_id="cam01",
+                    resolution=(320, 240),
+                    polygon=[(180.0, 40.0), (300.0, 40.0), (300.0, 220.0), (180.0, 220.0)],
+                    kind=ZoneKind.RESTRICTED,
+                )
+            ],
+        )
+    )
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+
+    empty = annotate_frame(
+        frame,
+        frame_result([]),
+        HeadBlurConfig(enabled=False),
+        zones=zones,
+    )
+    # Idle restricted zone outline is amber (BGR: 0, 140, 255).
+    assert empty[40, 240].tolist() == [0, 140, 255]
+
+    violated = annotate_frame(
+        frame,
+        frame_result([person((210.0, 80.0, 250.0, 180.0))]),
+        HeadBlurConfig(enabled=False),
+        zones=zones,
+    )
+    # Occupied restricted zone polygon and person box render red alert (BGR: 0, 0, 255).
+    assert violated[40, 240].tolist() == [0, 0, 255]
+    assert violated[80, 230].tolist() == [0, 0, 255]

@@ -14,6 +14,7 @@ from lumen.events.rules import (
     InactivityRule,
     MissingPpeRule,
     PhoneUseRule,
+    RestrictedZoneEntryRule,
     Rule,
     ZoneEntryRule,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "Observation",
     "OpenedEvent",
     "PhoneUseRule",
+    "RestrictedZoneEntryRule",
     "Rule",
     "ZoneEntryRule",
     "build_rules",

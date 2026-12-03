@@ -44,6 +44,7 @@ COCO_KEYPOINT_NAMES: tuple[str, ...] = (
 RULE_IDS: frozenset[str] = frozenset(
     {
         "zone_entry",
+        "restricted_zone_entry",
         "possible_phone_use",
         "unexpected_absence",
         "inactivity_candidate",
@@ -124,6 +125,7 @@ class EventType(StrEnum):
     """Candidate event names used in Phase 1."""
 
     ZONE_ENTRY = "zone_entry"
+    RESTRICTED_ZONE_ENTRY = "restricted_zone_entry"
     POSSIBLE_PHONE_USE = "possible_phone_use"
     UNEXPECTED_ABSENCE = "unexpected_absence"
     INACTIVITY_CANDIDATE = "inactivity_candidate"

@@ -801,6 +801,7 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 
 - [PLAN.md](PLAN.md) - milestone plan and acceptance criteria
 - [DECISIONS.md](DECISIONS.md) - architecture decisions and assumptions
+- [docs/PROJECT_BLUEPRINT.md](docs/PROJECT_BLUEPRINT.md) - aligned KAI Human Intelligence Engine blueprint, datasets, and DoD status
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
 - [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits

@@ -114,6 +114,7 @@
       "description": "Candidate event names used in Phase 1.",
       "enum": [
         "zone_entry",
+        "restricted_zone_entry",
         "possible_phone_use",
         "unexpected_absence",
         "inactivity_candidate",
