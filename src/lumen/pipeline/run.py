@@ -33,6 +33,7 @@ from lumen.perception.factory import (
     build_detector,
     build_phone_detector,
     build_pose_estimator,
+    build_ppe_detector,
     build_tracker,
 )
 from lumen.perception.filters import (
@@ -41,6 +42,7 @@ from lumen.perception.filters import (
     verify_low_confidence_persons,
 )
 from lumen.perception.phone import PhoneDetectionStage
+from lumen.perception.ppe import PPE_CLASSES, PpeDetectionStage
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import build_manifest, write_manifest
 from lumen.pipeline.writers import JsonlWriter
@@ -154,6 +156,7 @@ def run_ingestion(
     tracker: Tracker | None = None,
     pose_estimator: PoseEstimator | None = None,
     phone_detector: Detector | PhoneDetector | None = None,
+    ppe_detector: Detector | PhoneDetector | None = None,
     repository: Repository | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
@@ -278,6 +281,7 @@ def run_ingestion(
         detection_count = 0
         tracked_person_ids: set[int] = set()
         phone_detections = 0
+        ppe_detections = 0
         pose_count = 0
         feature_count = 0
         last_video_time_s = 0.0
@@ -295,6 +299,7 @@ def run_ingestion(
         rules: list[Rule] = []
         feature_extractor: FeatureExtractor | None = None
         phone_stage: PhoneDetectionStage | None = None
+        ppe_stage: PpeDetectionStage | None = None
         closed_events: list[Event] = []
         evidence_map: dict[str, EventEvidence] = {}
 
@@ -313,6 +318,7 @@ def run_ingestion(
                     if config.perception.pose.enabled
                     else None,
                     "phone_detection": config.perception.phone_detection.mode,
+                    "ppe": config.perception.ppe.enabled,
                     "features": config.perception.features.enabled,
                     "zones": len(zone_index.zones) if zone_index is not None else 0,
                 }
@@ -366,6 +372,18 @@ def run_ingestion(
                     ),
                     phone_detector=phone_detector,
                 )
+            if ppe_detector is None and config.perception.ppe.enabled:
+                ppe_detector = build_ppe_detector(
+                    config.perception.ppe, config.perception.detector
+                )
+            if ppe_detector is not None and config.perception.ppe.enabled:
+                ppe_model_info = getattr(ppe_detector, "model_info", None)
+                if isinstance(ppe_model_info, ModelInfo) and ppe_model_info not in models:
+                    models.append(ppe_model_info)
+                ppe_stage = PpeDetectionStage(
+                    config=config.perception.ppe,
+                    ppe_detector=ppe_detector,
+                )
             if features_path is not None:
                 feature_extractor = FeatureExtractor(
                     run_id=run_id,
@@ -395,6 +413,7 @@ def run_ingestion(
                 fps=effective_fps,
                 pose_enabled=pose_estimator is not None,
                 phone_classes=phone_classes,
+                ppe_enabled=ppe_stage is not None,
             )
             if rules:
                 event_engine = EventEngine(
@@ -420,6 +439,9 @@ def run_ingestion(
                         config.evidence.head_blur,
                         apply_blur=config.evidence.head_blur.apply_to_evidence,
                         zones=zone_index,
+                        draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
+                        draw_ppe_boxes=config.output.draw_ppe_boxes,
+                        compact_overlay=config.output.compact_overlay,
                     ),
                     codec=config.output.codec,
                     crf=config.output.crf,
@@ -527,6 +549,14 @@ def run_ingestion(
                         frame_index=sample.frame_index,
                         camera_id=camera_id,
                     )
+                ppe_ms: float | None = None
+                if ppe_stage is not None:
+                    tracked, ppe_ms = ppe_stage.process(
+                        frame=sample.original,
+                        detections=tracked,
+                        frame_index=sample.frame_index,
+                        camera_id=camera_id,
+                    )
                 processing_ms = (perf_counter() - started_frame) * 1000.0
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
                 if preprocess_ms is not None:
@@ -535,6 +565,8 @@ def run_ingestion(
                     stage_timings_ms["pose"] = pose_ms
                 if phone_ms is not None:
                     stage_timings_ms["phone"] = phone_ms
+                if ppe_ms is not None:
+                    stage_timings_ms["ppe"] = ppe_ms
 
                 frame_result = FrameResult(
                     run_id=run_id,
@@ -601,6 +633,9 @@ def run_ingestion(
                             frame_result,
                             config.evidence.head_blur,
                             zones=zone_index,
+                            draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
+                            draw_ppe_boxes=config.output.draw_ppe_boxes,
+                            compact_overlay=config.output.compact_overlay,
                         )
                     )
 
@@ -614,6 +649,9 @@ def run_ingestion(
                 )
                 phone_detections += sum(
                     1 for detection in tracked if detection.class_name in phone_classes
+                )
+                ppe_detections += sum(
+                    1 for detection in tracked if detection.class_name in PPE_CLASSES
                 )
                 last_video_time_s = sample.video_time_s
                 current_rss_mb = _process_rss_mb()
@@ -678,6 +716,7 @@ def run_ingestion(
             "detections": detection_count,
             "tracked_persons": len(tracked_person_ids),
             "phones": phone_detections,
+            "ppe": ppe_detections,
             "poses": pose_count,
             "feature_windows": feature_count,
             "events": len(closed_events),

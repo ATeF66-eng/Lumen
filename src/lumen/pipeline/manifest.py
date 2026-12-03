@@ -127,6 +127,22 @@ def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
                     device=phone_cfg.device or device,
                 )
             )
+    ppe_cfg = config.perception.ppe
+    if ppe_cfg.enabled:
+        ppe_backend = ppe_cfg.backend or detector.backend
+        if ppe_backend == "fake":
+            models.append(
+                ModelInfo(name="fake-ppe-detector", version="1.0", backend="fake", device="cpu")
+            )
+        elif ppe_cfg.model is not None:
+            models.append(
+                ModelInfo(
+                    name=Path(ppe_cfg.model).name,
+                    version=None,
+                    backend="ultralytics",
+                    device=ppe_cfg.device or device,
+                )
+            )
     return models
 
 

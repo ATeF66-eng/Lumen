@@ -12,6 +12,7 @@ from lumen.events.lifecycle import (
 from lumen.events.rules import (
     AbsenceRule,
     InactivityRule,
+    MissingPpeRule,
     PhoneUseRule,
     Rule,
     ZoneEntryRule,
@@ -24,6 +25,7 @@ __all__ = [
     "EventKey",
     "InactivityRule",
     "LifecyclePolicy",
+    "MissingPpeRule",
     "Observation",
     "OpenedEvent",
     "PhoneUseRule",

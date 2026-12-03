@@ -124,8 +124,9 @@ lumen run `
   --start-time 2026-01-01T08:00:00Z
 ```
 
-Zones are camera-specific native-pixel polygons. Draw them on the first video frame and save a
-YAML file, then reference it from the run config:
+Zones are camera-specific native-pixel polygons. Draw them on the first video frame (the interactive
+window automatically scales oversized frames to fit your display while saving coordinates in true
+native pixels) and save a YAML file, then reference it from the run config:
 
 ```powershell
 lumen zones draw --video data/raw/pilot.mp4 --camera-id cam01 --out configs/zones/cam01.yaml
@@ -159,9 +160,10 @@ frames.jsonl      one FrameResult per processed frame, with detections, keypoint
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
 features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
-annotated.mp4     H.264 boxes, track IDs, confidence, time, and per-frame person count
-                  (head blur on by default; when zones are configured, zone polygons and
-                  person boxes render green while inside a zone and red when outside)
+annotated.mp4     H.264 boxes, track IDs, time, and per-frame person count (head blur on by
+                  default; uses compact 1-line HUD and clean zone/person colors when configured:
+                  green inside zone, red outside; unconfirmed phone flickers and inner PPE sub-boxes
+                  are hidden by default via output.draw_unconfirmed_phones / output.draw_ppe_boxes)
 clips/            one H.264 evidence clip per event (pre-roll + event + post-roll;
                   uses the same box/zone overlays)
 keyframes/        first, peak-confidence, and last active frame per event
@@ -338,6 +340,31 @@ configured, `perception.detector.classes` can stay `["person"]` while the phone 
 expose a `phone` class. Full-frame mode is the conservative default. Tiled and hand-ROI modes cost
 extra inference calls, so benchmark them on the target clip before choosing a default.
 
+### PPE detection (helmet and safety vest)
+
+`perception.ppe` is opt-in (`enabled: false` by default) and runs on in-memory padded crops around
+each tracked person (`never written to disk`), translating detections back to native pixels and
+keeping the best head (`helmet` / `no_helmet`) and torso (`vest` / `no_vest`) observation per track:
+
+```yaml
+perception:
+  ppe:
+    enabled: false
+    model: null                # e.g. models/ppe_yolo11s.pt
+    confidence: 0.30
+    imgsz: 512
+    class_names: ["helmet", "no_helmet", "vest", "no_vest"]
+    every_n_frames: 1
+    pad_x: 0.15
+    pad_top: 0.18
+    pad_bottom: 0.05
+    min_person_height_px: 48.0
+```
+
+When `output.draw_ppe_boxes` is `false` (the default), annotated videos keep faces unobstructed and
+summarize detected status on each person label (for example `H:OK V:NO`) instead of drawing inner
+helmet/vest sub-boxes.
+
 ### Detector edge-confidence filter
 
 Partial people at a frame border often produce truncated, low-confidence person boxes. The edge
@@ -502,7 +529,7 @@ instead of falling back silently. CI stays CPU-only and does not need CUDA.
 
 ### Event rules
 
-`events` configures the four Phase 1 candidate rules:
+`events` configures the candidate rules:
 
 ```yaml
 events:
@@ -530,6 +557,16 @@ events:
     movement_threshold: 0.01
     cooldown_s: 60.0
     require_pose: true
+  possible_missing_ppe:
+    enabled: false
+    required_items: ["helmet", "vest"]
+    require_explicit_negative: true
+    min_confidence: 0.35
+    persistence_s: 2.0
+    debounce_gap_frames: 2
+    hysteresis_frames: 3
+    cooldown_s: 30.0
+    zones_only: false
 ```
 
 - `possible_phone_use` requires a tracked person, a visible wrist, and a temporally confirmed phone
@@ -547,6 +584,10 @@ events:
   station, normalized centroid speed below `movement_threshold`, and, when `require_pose` is true,
   pose visibility in at least half the window. Detection gaps and leaving the station reset the
   window. Confidence is null with basis `not_applicable`.
+- `possible_missing_ppe` is off by default and requires `perception.ppe.enabled: true`. When
+  `require_explicit_negative` is `true` (default), a candidate opens only after explicit `no_helmet`
+  or `no_vest` detections persist for `persistence_s` so occluded workers are not flagged on absence
+  alone. Set `zones_only: true` to evaluate only persons standing inside an enabled zone.
 
 A profile can disable a rule for its own station with `rule_overrides`, for example
 `rule_overrides: {inactivity_candidate: {enabled: false}}`. Rules without their prerequisites (no

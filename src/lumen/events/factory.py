@@ -6,7 +6,14 @@ from collections.abc import Sequence
 
 from lumen.config import EventsConfig
 from lumen.context.zones import ZoneIndex
-from lumen.events.rules import AbsenceRule, InactivityRule, PhoneUseRule, Rule, ZoneEntryRule
+from lumen.events.rules import (
+    AbsenceRule,
+    InactivityRule,
+    MissingPpeRule,
+    PhoneUseRule,
+    Rule,
+    ZoneEntryRule,
+)
 from lumen.schemas import WorkstationProfile
 
 
@@ -18,6 +25,7 @@ def build_rules(
     fps: float,
     pose_enabled: bool,
     phone_classes: Sequence[str] = ("cell phone",),
+    ppe_enabled: bool = False,
 ) -> list[Rule]:
     """Return rules that are enabled and have the context they need.
 
@@ -74,5 +82,17 @@ def build_rules(
     ):
         rules.append(
             InactivityRule(config.inactivity_candidate, zones, inactivity_profiles, fps=fps)
+        )
+    if (
+        config.possible_missing_ppe.enabled
+        and ppe_enabled
+        and (zones is not None or not config.possible_missing_ppe.zones_only)
+    ):
+        rules.append(
+            MissingPpeRule(
+                config.possible_missing_ppe,
+                fps=fps,
+                zones=zones,
+            )
         )
     return rules

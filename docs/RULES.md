@@ -189,7 +189,25 @@ Standing still is not evidence of not working. This rule is off by default and i
 stations whose profile explicitly says that low movement is meaningful. Even then, the output is a
 candidate for review, never a productivity measure.
 
-## 7. Workstation profiles
+## 7. `possible_missing_ppe`
+
+**Observes:** a tracked person whose in-memory person-crop PPE detections indicate a missing
+required `helmet` or `vest` continuously for `persistence_s`.
+
+- Scope: one event per temporary person track.
+- Confidence: mean confidence of detected negative PPE items (`mean_negative_ppe_confidence`), or
+  person detection confidence when `require_explicit_negative: false` and no negative item box is
+  present.
+- Defaults: disabled, `required_items: ["helmet", "vest"]`, `require_explicit_negative: true`,
+  `min_confidence: 0.35`, `persistence_s: 2.0`, `debounce_gap_frames: 2`, `hysteresis_frames: 3`,
+  `cooldown_s: 30.0`, `zones_only: false`.
+- Prerequisites: `perception.ppe.enabled: true` (and an enabled zones file when `zones_only: true`).
+
+With `require_explicit_negative: true`, the rule requires an explicit `no_helmet` or `no_vest`
+detection rather than flagging an occluded worker whose head or torso is hidden. This event is a
+reviewable candidate only and never triggers automated enforcement or safety interlocks.
+
+## 8. Workstation profiles
 
 A workstation profile supplies task context for absence and inactivity:
 
@@ -231,7 +249,7 @@ context:
 A profile is not a performance target or a worker score. It describes the station's expected
 occupancy and whether stillness is allowed.
 
-## 8. Adding a rule
+## 9. Adding a rule
 
 1. Add a config model in `src/lumen/config.py` with explicit defaults and validation.
 2. Implement the `Rule` Protocol in `src/lumen/events/rules/`: set `rule_id` and `rule_version`,
@@ -251,7 +269,7 @@ Rules must be observation-only. If a proposed rule needs identity, face recognit
 cross-camera re-identification, worker scores, or machine/safety integration, it is out of scope
 for Phase 1.
 
-## 9. Evaluation and tuning
+## 10. Evaluation and tuning
 
 Event evaluation matches labeled intervals by temporal IoU and optional zone/workstation scope.
 Thresholds in this document are untuned starting points; changing them changes which candidates

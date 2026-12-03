@@ -54,6 +54,17 @@ perception:
     min_frames: 3
     min_visibility: 0.5
     posture_min_visibility: 0.5
+  ppe:
+    enabled: false
+    model: null
+    confidence: 0.30
+    imgsz: 512
+    class_names:
+    - helmet
+    - no_helmet
+    - vest
+    - no_vest
+    every_n_frames: 1
 
 events:
   zone_entry:
@@ -79,6 +90,18 @@ events:
     movement_threshold: 0.01
     cooldown_s: 60.0
     require_pose: true
+  possible_missing_ppe:
+    enabled: false
+    required_items:
+    - helmet
+    - vest
+    require_explicit_negative: true
+    min_confidence: 0.35
+    persistence_s: 2.0
+    debounce_gap_frames: 2
+    hysteresis_frames: 3
+    cooldown_s: 30.0
+    zones_only: false
 
 evidence:
   pre_roll_s: 5.0
@@ -96,6 +119,9 @@ evidence:
 output:
   # Annotated video is encoded at the effective processing FPS (target_fps, capped by source).
   annotated_video: true
+  draw_unconfirmed_phones: false
+  draw_ppe_boxes: false
+  compact_overlay: true
   write_jsonl: true
   write_db: true
   codec: libx264

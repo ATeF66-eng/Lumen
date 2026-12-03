@@ -116,7 +116,8 @@
         "zone_entry",
         "possible_phone_use",
         "unexpected_absence",
-        "inactivity_candidate"
+        "inactivity_candidate",
+        "possible_missing_ppe"
       ],
       "title": "EventType",
       "type": "string"

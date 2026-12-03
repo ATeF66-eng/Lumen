@@ -47,6 +47,7 @@ RULE_IDS: frozenset[str] = frozenset(
         "possible_phone_use",
         "unexpected_absence",
         "inactivity_candidate",
+        "possible_missing_ppe",
     }
 )
 
@@ -126,6 +127,7 @@ class EventType(StrEnum):
     POSSIBLE_PHONE_USE = "possible_phone_use"
     UNEXPECTED_ABSENCE = "unexpected_absence"
     INACTIVITY_CANDIDATE = "inactivity_candidate"
+    POSSIBLE_MISSING_PPE = "possible_missing_ppe"
 
 
 class Posture(StrEnum):

@@ -13,7 +13,15 @@ from lumen.config import HeadBlurConfig
 from lumen.context.zones import ZoneIndex
 from lumen.perception import fake_keypoints
 from lumen.pipeline.annotate import AnnotationWriter, _hud_lines, annotate_frame, blur_heads
-from lumen.schemas import Detection, FrameResult, ModelInfo, TimestampSource, Zone, ZonesFile
+from lumen.schemas import (
+    Detection,
+    FrameResult,
+    ModelInfo,
+    PhoneConfirmation,
+    TimestampSource,
+    Zone,
+    ZonesFile,
+)
 
 MODEL = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
 
@@ -211,3 +219,48 @@ def test_annotate_frame_colors_mixed_inside_and_outside_people_independently() -
     assert rendered[80, 60].tolist() == [0, 0, 220]
     assert rendered[80, 230].tolist() == [0, 200, 0]
     assert rendered[120, 230].tolist() == [0, 200, 0]
+
+
+def test_annotate_frame_hides_unconfirmed_phones_when_disabled() -> None:
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    raw_phone = Detection(
+        class_id=67,
+        class_name="phone",
+        bbox=(40.0, 80.0, 70.0, 120.0),
+        confidence=0.39,
+        track_id=None,
+        model=MODEL,
+    )
+    confirmed_phone = Detection(
+        class_id=67,
+        class_name="phone",
+        bbox=(180.0, 80.0, 210.0, 120.0),
+        confidence=0.65,
+        track_id=None,
+        model=MODEL,
+        phone_confirmation=PhoneConfirmation(
+            mode="hand_roi",
+            person_track_id=1,
+            wrist="right",
+            hits=3,
+            window=5,
+        ),
+    )
+
+    hidden = annotate_frame(
+        frame,
+        frame_result([raw_phone, confirmed_phone]),
+        HeadBlurConfig(enabled=False),
+        draw_unconfirmed_phones=False,
+    )
+    assert hidden[80, 55].tolist() == [0, 0, 0]
+    assert hidden[80, 195].tolist() == [0, 165, 255]
+
+    shown = annotate_frame(
+        frame,
+        frame_result([raw_phone, confirmed_phone]),
+        HeadBlurConfig(enabled=False),
+        draw_unconfirmed_phones=True,
+    )
+    assert shown[80, 55].tolist() == [0, 165, 255]
+    assert shown[80, 195].tolist() == [0, 165, 255]

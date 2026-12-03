@@ -14,17 +14,54 @@ from lumen.schemas import Detection, FrameResult
 _PERSON_COLOR = (0, 200, 0)
 _OUTSIDE_ZONE_COLOR = (0, 0, 220)
 _PHONE_COLOR = (0, 165, 255)
+_PPE_PRESENT_COLOR = (0, 200, 120)
+_PPE_MISSING_COLOR = (0, 0, 220)
 _OTHER_COLOR = (255, 200, 0)
-_ZONE_FILL_ALPHA = 0.18
+_ZONE_FILL_ALPHA = 0.08
+_PPE_POSITIVE_CLASSES = frozenset({"helmet", "vest"})
+_PPE_NEGATIVE_CLASSES = frozenset({"no_helmet", "no_vest"})
+_PPE_ALL_CLASSES = _PPE_POSITIVE_CLASSES | _PPE_NEGATIVE_CLASSES
 
 __all__ = ["AnnotationWriter", "annotate_frame", "blur_heads"]
 
 
-def _label(detection: Detection) -> str:
+def _label(detection: Detection, ppe_tag: str = "", *, compact: bool = False) -> str:
     class_name = "phone" if detection.class_name == "cell phone" else detection.class_name
-    if detection.track_id is None:
-        return f"{class_name} {detection.confidence:.2f}"
-    return f"#{detection.track_id} {class_name} {detection.confidence:.2f}"
+    if detection.class_name in _PPE_ALL_CLASSES:
+        return class_name if compact else f"{class_name} {detection.confidence:.2f}"
+    if compact and detection.class_name == "person" and detection.track_id is not None:
+        return f"#{detection.track_id} {ppe_tag}".strip() if ppe_tag else f"#{detection.track_id}"
+    base = (
+        f"{class_name} {detection.confidence:.2f}"
+        if detection.track_id is None
+        else f"#{detection.track_id} {class_name} {detection.confidence:.2f}"
+    )
+    return f"{base} [{ppe_tag}]" if ppe_tag else base
+
+
+def _ppe_tags_by_track(detections: list[Detection]) -> dict[int, str]:
+    """Summarize helmet/vest presence per tracked person as e.g. 'H:OK V:NO'."""
+    per_track: dict[int, dict[str, Detection]] = {}
+    for det in detections:
+        if det.track_id is None or det.class_name not in _PPE_ALL_CLASSES:
+            continue
+        track_map = per_track.setdefault(det.track_id, {})
+        prev = track_map.get(det.class_name)
+        if prev is None or det.confidence > prev.confidence:
+            track_map[det.class_name] = det
+    tags: dict[int, str] = {}
+    for tid, by_cls in per_track.items():
+        parts: list[str] = []
+        for short, item in (("H", "helmet"), ("V", "vest")):
+            pos = by_cls.get(item)
+            neg = by_cls.get(f"no_{item}")
+            if pos is not None and (neg is None or pos.confidence > neg.confidence):
+                parts.append(f"{short}:OK")
+            elif neg is not None:
+                parts.append(f"{short}:NO")
+        if parts:
+            tags[tid] = " ".join(parts)
+    return tags
 
 
 def _contrast_text_color(color: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -70,8 +107,15 @@ def _person_count(frame: FrameResult) -> int:
     return sum(1 for detection in frame.detections if detection.class_name == "person")
 
 
-def _hud_lines(frame: FrameResult) -> list[str]:
+def _hud_lines(frame: FrameResult, *, compact: bool = False) -> list[str]:
     """Return deterministic HUD text, including the per-frame person count."""
+    if compact:
+        time_part = (
+            frame.timestamp.strftime("%H:%M:%SZ")
+            if frame.timestamp is not None
+            else f"{frame.video_time_s:.1f}s"
+        )
+        return [f"{frame.camera_id} | {time_part} | People: {_person_count(frame)}"]
     timestamp = (
         frame.timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "Z"
         if frame.timestamp is not None
@@ -84,15 +128,16 @@ def _hud_lines(frame: FrameResult) -> list[str]:
     ]
 
 
-def _draw_hud(frame: FrameResult, rendered: np.ndarray) -> None:
+def _draw_hud(frame: FrameResult, rendered: np.ndarray, *, compact: bool = False) -> None:
     width = rendered.shape[1]
-    scale = max(0.45, min(1.0, width / 1280.0))
+    base_scale = 0.42 if compact else 0.45
+    scale = max(base_scale, min(0.85 if compact else 1.0, width / 1280.0))
     font = cv2.FONT_HERSHEY_SIMPLEX
-    thickness = max(1, int(round(scale * 2)))
-    lines = _hud_lines(frame)
+    thickness = max(1, int(round(scale * 1.8)))
+    lines = _hud_lines(frame, compact=compact)
     sizes = [cv2.getTextSize(line, font, scale, thickness)[0] for line in lines]
     box_width = max(size[0] for size in sizes) + 12
-    box_height = sum(size[1] for size in sizes) + 18
+    box_height = sum(size[1] for size in sizes) + (12 if compact else 18)
     cv2.rectangle(rendered, (6, 6), (6 + box_width, 6 + box_height), (20, 20, 20), cv2.FILLED)
     y = 6 + sizes[0][1] + 6
     for line, size in zip(lines, sizes, strict=True):
@@ -117,7 +162,7 @@ def _draw_zones(
 ) -> None:
     """Draw configured zone polygons: green when occupied by a person foot point, red when empty."""
     height, width = rendered.shape[:2]
-    thickness = max(2, int(round(scale * 2)))
+    thickness = max(1, int(round(scale * 1.5)))
     overlay = rendered.copy()
     polygons: list[tuple[np.ndarray, tuple[int, int, int], str]] = []
     for zone in zones.zones:
@@ -151,6 +196,9 @@ def annotate_frame(
     *,
     apply_blur: bool | None = None,
     zones: ZoneIndex | None = None,
+    draw_unconfirmed_phones: bool = True,
+    draw_ppe_boxes: bool = True,
+    compact_overlay: bool = False,
 ) -> np.ndarray:
     """Render boxes, ids, confidence, zones, and time onto a native frame.
 
@@ -165,7 +213,7 @@ def annotate_frame(
         else frame.copy()
     )
     height, width = rendered.shape[:2]
-    scale = max(0.4, min(1.0, width / 1280.0))
+    scale = max(0.4, min(0.85 if compact_overlay else 1.0, width / 1280.0))
 
     has_zones = zones is not None and bool(zones.zones)
     occupied_zone_ids: set[str] = set()
@@ -181,21 +229,43 @@ def annotate_frame(
                 occupied_zone_ids.add(zone.id)
         _draw_zones(rendered, zones, occupied_zone_ids, scale)
 
+    ppe_tags = _ppe_tags_by_track(list(frame_result.detections))
+    label_scale = scale * 0.85 if compact_overlay else scale
     for index, detection in enumerate(frame_result.detections):
         box = clip_bbox(detection.bbox, width, height)
         if box is None:
             continue
         x1, y1, x2, y2 = box
+        ppe_tag = ""
         if detection.class_name == "person":
             if has_zones:
                 color = _PERSON_COLOR if person_in_zone.get(index, False) else _OUTSIDE_ZONE_COLOR
             else:
                 color = _PERSON_COLOR
+            if detection.track_id is not None:
+                ppe_tag = ppe_tags.get(detection.track_id, "")
         elif detection.class_name in {"cell phone", "phone"}:
+            if not draw_unconfirmed_phones and detection.phone_confirmation is None:
+                continue
             color = _PHONE_COLOR
+        elif detection.class_name in _PPE_POSITIVE_CLASSES:
+            if not draw_ppe_boxes:
+                continue
+            color = _PPE_PRESENT_COLOR
+        elif detection.class_name in _PPE_NEGATIVE_CLASSES:
+            if not draw_ppe_boxes:
+                continue
+            color = _PPE_MISSING_COLOR
         else:
             color = _OTHER_COLOR
         cv2.rectangle(rendered, (x1, y1), (x2, y2), color, max(1, int(round(scale * 2))))
-        _draw_label(rendered, _label(detection), x1, y1, color, scale)
-    _draw_hud(frame_result, rendered)
+        _draw_label(
+            rendered,
+            _label(detection, ppe_tag, compact=compact_overlay),
+            x1,
+            y1,
+            color,
+            label_scale,
+        )
+    _draw_hud(frame_result, rendered, compact=compact_overlay)
     return rendered

@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from lumen.config import DetectorConfig, PhoneDetectionConfig, PoseConfig, TrackerConfig
+from lumen.config import (
+    DetectorConfig,
+    HalfPrecision,
+    PhoneDetectionConfig,
+    PoseConfig,
+    PpeConfig,
+    TrackerConfig,
+)
 from lumen.perception.base import Detector, PerceptionError, PoseEstimator, Tracker
 from lumen.perception.detector import YoloDetector
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
@@ -20,6 +27,39 @@ def build_detector(config: DetectorConfig) -> Detector:
     raise PerceptionError(f"unknown detector backend: {config.backend!r}")
 
 
+def _build_aux_detector(
+    *,
+    role: str,
+    model: str | None,
+    backend_override: str | None,
+    class_names: list[str],
+    imgsz: int | None,
+    device: str | None,
+    half: HalfPrecision | None,
+    detector_config: DetectorConfig,
+) -> Detector | None:
+    if model is None and backend_override != "fake":
+        return None
+    backend = backend_override or detector_config.backend
+    if backend == "fake":
+        return FakeDetector()
+    if backend == "yolo":
+        if model is None:  # pragma: no cover - guarded above
+            raise PerceptionError(f"{role} model is required for yolo backend")
+        derived = detector_config.model_copy(
+            update={
+                "backend": "yolo",
+                "model": model,
+                "classes": list(class_names),
+                "imgsz": imgsz if imgsz is not None else detector_config.imgsz,
+                "device": device if device is not None else detector_config.device,
+                "half": half if half is not None else detector_config.half,
+            }
+        )
+        return YoloDetector(derived, require_all_classes=False)
+    raise PerceptionError(f"unknown {role} detector backend: {backend!r}")
+
+
 def build_phone_detector(
     phone_config: PhoneDetectionConfig,
     detector_config: DetectorConfig,
@@ -27,30 +67,35 @@ def build_phone_detector(
     """Create an optional dedicated phone-only detector backend."""
     if phone_config.model is None:
         return None
-    backend = phone_config.backend or detector_config.backend
-    if backend == "fake":
-        return FakeDetector()
-    if backend == "yolo":
-        derived = detector_config.model_copy(
-            update={
-                "backend": "yolo",
-                "model": phone_config.model,
-                "classes": list(phone_config.class_names),
-                "imgsz": (
-                    phone_config.imgsz if phone_config.imgsz is not None else detector_config.imgsz
-                ),
-                "device": (
-                    phone_config.device
-                    if phone_config.device is not None
-                    else detector_config.device
-                ),
-                "half": (
-                    phone_config.half if phone_config.half is not None else detector_config.half
-                ),
-            }
-        )
-        return YoloDetector(derived, require_all_classes=False)
-    raise PerceptionError(f"unknown phone detector backend: {backend!r}")
+    return _build_aux_detector(
+        role="phone",
+        model=phone_config.model,
+        backend_override=phone_config.backend,
+        class_names=phone_config.class_names,
+        imgsz=phone_config.imgsz,
+        device=phone_config.device,
+        half=phone_config.half,
+        detector_config=detector_config,
+    )
+
+
+def build_ppe_detector(
+    ppe_config: PpeConfig,
+    detector_config: DetectorConfig,
+) -> Detector | None:
+    """Create an optional PPE (helmet/vest) detector backend."""
+    if not ppe_config.enabled:
+        return None
+    return _build_aux_detector(
+        role="ppe",
+        model=ppe_config.model,
+        backend_override=ppe_config.backend,
+        class_names=ppe_config.class_names,
+        imgsz=ppe_config.imgsz,
+        device=ppe_config.device,
+        half=ppe_config.half,
+        detector_config=detector_config,
+    )
 
 
 def build_tracker(config: TrackerConfig) -> Tracker:

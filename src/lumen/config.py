@@ -299,6 +299,44 @@ class FeatureConfig(_ConfigModel):
         return self
 
 
+class PpeConfig(_ConfigModel):
+    """Person-crop PPE (helmet and safety vest) detection settings. Opt-in and memory-only."""
+
+    enabled: bool = False
+    backend: Literal["yolo", "fake"] | None = None
+    model: str | None = None
+    confidence: float = Field(default=0.30, ge=0.0, le=1.0)
+    imgsz: int | None = Field(default=512, ge=32)
+    device: str | None = None
+    half: HalfPrecision | None = None
+    class_names: list[str] = Field(
+        default_factory=lambda: ["helmet", "no_helmet", "vest", "no_vest"],
+        min_length=1,
+    )
+    every_n_frames: int = Field(default=1, ge=1)
+    pad_x: float = Field(default=0.15, ge=0.0, le=1.0)
+    pad_top: float = Field(default=0.18, ge=0.0, le=1.0)
+    pad_bottom: float = Field(default=0.05, ge=0.0, le=1.0)
+    min_person_height_px: float = Field(default=48.0, ge=0.0)
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str | None) -> str | None:
+        return _validate_device_str(value) if value is not None else None
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
+
+    @field_validator("class_names")
+    @classmethod
+    def _unique_class_names(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("class_names must be unique")
+        return value
+
+
 class PerceptionConfig(_ConfigModel):
     """Perception backend configuration."""
 
@@ -306,6 +344,7 @@ class PerceptionConfig(_ConfigModel):
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     pose: PoseConfig = Field(default_factory=PoseConfig)
     phone_detection: PhoneDetectionConfig = Field(default_factory=PhoneDetectionConfig)
+    ppe: PpeConfig = Field(default_factory=PpeConfig)
     features: FeatureConfig = Field(default_factory=FeatureConfig)
 
     @model_validator(mode="after")
@@ -320,6 +359,10 @@ class PerceptionConfig(_ConfigModel):
                     "phone_detection.mode requires at least one phone_detection.class_names "
                     "entry in detector.classes"
                 )
+        if self.ppe.enabled:
+            ppe_backend = self.ppe.backend or self.detector.backend
+            if ppe_backend == "yolo" and self.ppe.model is None:
+                raise ValueError("perception.ppe.model is required when perception.ppe.enabled")
         return self
 
 
@@ -374,13 +417,40 @@ class InactivityConfig(_ConfigModel):
     require_pose: bool = True
 
 
+class MissingPpeConfig(_ConfigModel):
+    """Possible-missing-PPE candidate parameters. Disabled by default."""
+
+    enabled: bool = False
+    required_items: list[Literal["helmet", "vest"]] = Field(
+        default_factory=lambda: ["helmet", "vest"],
+        min_length=1,
+    )
+    require_explicit_negative: bool = True
+    min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
+    persistence_s: float = Field(default=2.0, gt=0.0)
+    debounce_gap_frames: int = Field(default=2, ge=0)
+    hysteresis_frames: int = Field(default=3, ge=0)
+    cooldown_s: float = Field(default=30.0, ge=0.0)
+    zones_only: bool = False
+
+    @field_validator("required_items")
+    @classmethod
+    def _unique_items(
+        cls, value: list[Literal["helmet", "vest"]]
+    ) -> list[Literal["helmet", "vest"]]:
+        if len(value) != len(set(value)):
+            raise ValueError("required_items must be unique")
+        return value
+
+
 class EventsConfig(_ConfigModel):
-    """All Phase 1 rule parameters."""
+    """All rule parameters."""
 
     zone_entry: ZoneEntryConfig = Field(default_factory=ZoneEntryConfig)
     possible_phone_use: PhoneUseConfig = Field(default_factory=PhoneUseConfig)
     unexpected_absence: AbsenceConfig = Field(default_factory=AbsenceConfig)
     inactivity_candidate: InactivityConfig = Field(default_factory=InactivityConfig)
+    possible_missing_ppe: MissingPpeConfig = Field(default_factory=MissingPpeConfig)
 
 
 class HeadBlurConfig(_ConfigModel):
@@ -414,6 +484,9 @@ class OutputConfig(_ConfigModel):
     """Run output settings."""
 
     annotated_video: bool = True
+    draw_unconfirmed_phones: bool = False
+    draw_ppe_boxes: bool = False
+    compact_overlay: bool = True
     write_jsonl: bool = True
     write_db: bool = True
     codec: str = "libx264"

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from lumen.config import ZoneEntryConfig
+from lumen.context.draw import _Draft, _fit_display_size, _render_canvas, _to_native_point
 from lumen.context.zones import (
     ZoneError,
     ZoneIndex,
@@ -216,3 +218,44 @@ def test_read_zones_file_rejects_invalid_geometry(tmp_path: Path) -> None:
     )
     with pytest.raises(ZoneError, match="invalid"):
         read_zones_file(path)
+
+
+def test_zone_draw_display_scaling_fits_budget_and_preserves_native_pixels() -> None:
+    display_size = _fit_display_size(1920, 1080, 1305, 691)
+    assert display_size[0] <= 1305
+    assert display_size[1] <= 691
+    assert display_size == (1228, 691)
+    assert _fit_display_size(640, 480, 1305, 691) == (640, 480)
+
+    assert _to_native_point(0, 0, display_size=display_size, native_size=(1920, 1080)) == (0.0, 0.0)
+    nx, ny = _to_native_point(
+        display_size[0],
+        display_size[1],
+        display_size=display_size,
+        native_size=(1920, 1080),
+    )
+    assert (nx, ny) == (1920.0, 1080.0)
+
+    mid_x, mid_y = _to_native_point(
+        display_size[0] // 2,
+        display_size[1] // 2,
+        display_size=display_size,
+        native_size=(1920, 1080),
+    )
+    assert mid_x == pytest.approx(960.0, abs=2.0)
+    assert mid_y == pytest.approx(540.0, abs=2.0)
+
+
+def test_zone_draw_render_canvas_renders_scaled_view_with_native_zones() -> None:
+    display_base = np.zeros((540, 960, 3), dtype=np.uint8)
+    zone = Zone(
+        id="zone_1",
+        name="Zone 1",
+        camera_id="cam01",
+        resolution=(1920, 1080),
+        polygon=[(200.0, 200.0), (1600.0, 200.0), (1600.0, 900.0), (200.0, 900.0)],
+    )
+    draft = _Draft(zones=[zone], points=[(400.0, 400.0), (800.0, 400.0)])
+    canvas = _render_canvas(display_base, draft, "cam01", native_size=(1920, 1080))
+    assert canvas.shape == (540, 960, 3)
+    assert np.any(canvas > 0)
