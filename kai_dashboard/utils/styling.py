@@ -397,6 +397,61 @@ _STREAMLIT_BRIDGE_STYLES: str = """
   background: var(--lumen-surface);
   border-radius: var(--lumen-radius-card);
 }
+
+/* Every `st.container(border=True)` renders as a stVerticalBlock directly
+   inside a stLayoutWrapper. Give those bordered panels the kit card shape:
+   the white surface token and the 20px card radius. Buttons, inputs, and
+   alerts are separate widgets, so their 12px radius is untouched. */
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+  background: var(--lumen-surface);
+  border-radius: var(--lumen-radius-card);
+}
+
+/* Streamlit dims captions to 60% opacity, which drops the muted token to
+   ~2.29:1. Restore full opacity so the token's own ~4.68:1 contrast applies. */
+[data-testid="stCaptionContainer"] {
+  opacity: 1;
+}
+
+/* Page-header status badges carry long labels; they must wrap on narrow
+   viewports rather than being ellipsed. Target span.stMarkdownBadge (the
+   element Streamlit styles) and force the wrap past its emotion rule. The
+   pill radius comes from the kit chip token. */
+span.stMarkdownBadge {
+  border-radius: var(--lumen-radius-chip) !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: unset !important;
+}
+
+/* st.info text and icon default to #1958BE, which is outside the palette.
+   Map every info-alert descendant to the kit's blue-ink text token. */
+[data-testid="stAlertContentInfo"],
+[data-testid="stAlertContentInfo"] * {
+  color: var(--lumen-blue-ink);
+}
+
+/* Allow horizontal scrolling inside data tables so the rightmost column is
+   never clipped by the container overflow rule in design/tokens.css. */
+[data-testid="stDataFrame"] {
+  overflow-x: auto;
+}
+
+/* Sidebar nav links without aria-current are unselected; Streamlit sets
+   them at lower opacity (~60% icon, ~80% text), which drops contrast below
+   4.5:1 on the sky surface. Restore full-ink for WCAG AA compliance. */
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) {
+  color: var(--lumen-ink);
+}
+
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) span {
+  color: var(--lumen-ink);
+  fill: var(--lumen-ink);
+}
+
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) p {
+  color: var(--lumen-ink);
+}
 """
 
 
@@ -449,7 +504,13 @@ def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
     """
 
     inject_design_tokens()
-    st.html(f"<style>{build_stylesheet(tokens)}\n{_STREAMLIT_BRIDGE_STYLES}</style>")
+    # Use markdown for the style block: Streamlit routes style-only ``st.html``
+    # content to the event container, where it can be dropped on rerun. Markdown
+    # with ``unsafe_allow_html`` keeps the stylesheet in the main document.
+    st.markdown(
+        f"<style>{build_stylesheet(tokens)}\n{_STREAMLIT_BRIDGE_STYLES}</style>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_brand_header_html(settings: Settings) -> str:
