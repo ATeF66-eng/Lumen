@@ -592,7 +592,7 @@ span.stMarkdownBadge {
   }
 }
 
-/* ---------- Entrance animations (disabled under reduced motion) ---------- */
+/* ---------- Entrance and Round 7 safety/monitoring animations ---------- */
 @keyframes kai-fade-up {
   from {
     opacity: 0;
@@ -604,9 +604,142 @@ span.stMarkdownBadge {
   }
 }
 
+@keyframes kai-mint-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-mint) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 12px 2px color-mix(in srgb, var(--lumen-mint) 35%, transparent);
+  }
+}
+
+@keyframes kai-critical-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-coral) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 12px 2px color-mix(in srgb, var(--lumen-coral) 40%, transparent);
+  }
+}
+
+@keyframes kai-critical-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-coral) 0%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 10px 2px color-mix(in srgb, var(--lumen-coral) 40%, transparent);
+  }
+}
+
+@keyframes kai-critical-icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+@keyframes kai-warning-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-amber) 0%, transparent);
+  }
+  50% {
+    opacity: 0.86;
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lumen-amber) 24%, transparent);
+  }
+}
+
+@keyframes kai-warning-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-amber) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lumen-amber) 24%, transparent);
+  }
+}
+
+@keyframes kai-warning-icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.84;
+  }
+}
+
+@keyframes kai-brackets-draw {
+  from {
+    opacity: 0;
+    background-size:
+      0 2px, 2px 0,
+      0 2px, 2px 0,
+      0 2px, 2px 0,
+      0 2px, 2px 0;
+  }
+  to {
+    opacity: 1;
+    background-size:
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px;
+  }
+}
+
+/* Selected candidate detail panel corner brackets (non-layout-shifting overlay). */
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty)) {
+  position: relative;
+}
+
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  z-index: 2;
+  background-image:
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue));
+  background-position:
+    top left, top left,
+    top right, top right,
+    bottom left, bottom left,
+    bottom right, bottom right;
+  background-size:
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px;
+  background-repeat: no-repeat;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
     animation: kai-fade-up 400ms ease-out backwards;
+    box-shadow: 0 0 0 0 transparent;
+    transition: transform 200ms ease, box-shadow 200ms ease;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 34px -10px color-mix(in srgb, var(--lumen-blue-dark) 32%, transparent);
   }
 
   [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2)
@@ -629,11 +762,87 @@ span.stMarkdownBadge {
     > [data-testid="stVerticalBlock"] {
     animation-delay: 180ms;
   }
+
+  span.stMarkdownBadge:has([aria-label="check_circle icon"]),
+  span.stMarkdownBadge[style*="15, 107, 88"],
+  .lumen-tag--mint,
+  .kai-empty--success .kai-empty__marker {
+    animation: kai-mint-breathe 3.2s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="error icon"]),
+  span.stMarkdownBadge[style*="166, 58, 38"],
+  .lumen-tag--coral {
+    animation: kai-critical-glow 2.4s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="error icon"]) [role="img"],
+  span.stMarkdownBadge[style*="166, 58, 38"] [role="img"],
+  .lumen-tag--coral .lumen-tag__dot {
+    animation: kai-critical-icon-pulse 2.4s ease-in-out infinite;
+  }
+
+  .kai-empty--critical .kai-empty__marker {
+    animation: kai-critical-pulse 2.4s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="warning icon"]),
+  span.stMarkdownBadge[style*="138, 90, 0"],
+  .kai-empty--warning .kai-empty__marker {
+    animation: kai-warning-pulse 3.2s ease-in-out infinite;
+  }
+
+  .lumen-tag--amber {
+    animation: kai-warning-glow 3.2s ease-in-out infinite;
+  }
+
+  .lumen-tag--amber .lumen-tag__dot {
+    animation: kai-warning-icon-pulse 3.2s ease-in-out infinite;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
+    animation: kai-brackets-draw 450ms ease-out both;
+  }
+
+  .stButton button {
+    transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+
+  .stButton button:active {
+    transform: scale(0.98);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  span.stMarkdownBadge:has([aria-label="check_circle icon"]),
+  span.stMarkdownBadge[style*="15, 107, 88"],
+  .lumen-tag--mint,
+  .kai-empty--success .kai-empty__marker,
+  span.stMarkdownBadge:has([aria-label="error icon"]),
+  span.stMarkdownBadge[style*="166, 58, 38"],
+  span.stMarkdownBadge:has([aria-label="error icon"]) [role="img"],
+  span.stMarkdownBadge[style*="166, 58, 38"] [role="img"],
+  .lumen-tag--coral,
+  .lumen-tag--coral .lumen-tag__dot,
+  .kai-empty--critical .kai-empty__marker,
+  span.stMarkdownBadge:has([aria-label="warning icon"]),
+  span.stMarkdownBadge[style*="138, 90, 0"],
+  .lumen-tag--amber,
+  .lumen-tag--amber .lumen-tag__dot,
+  .kai-empty--warning .kai-empty__marker,
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
     animation: none;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  .stButton button {
+    transition: none;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:hover,
+  .stButton button:active {
+    transform: none;
   }
 }
 """
