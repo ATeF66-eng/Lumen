@@ -233,7 +233,7 @@ class PhoneConfirmation(LumenModel):
     ``window`` processed phone frames.
     """
 
-    mode: Literal["full_frame", "tiled", "hand_roi"]
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper"]
     person_track_id: int = Field(ge=0)
     wrist: Literal["left", "right"]
     hits: int = Field(ge=1)

@@ -374,6 +374,7 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
         "full_frame",
         "tiled",
         "hand_roi",
+        "person_upper",
     ]
     assert phone_schema["properties"]["wrist"]["enum"] == ["left", "right"]
     assert phone_schema["required"] == [

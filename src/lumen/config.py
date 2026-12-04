@@ -167,13 +167,15 @@ class PhoneDetectionConfig(_ConfigModel):
     """Phone-only detection passes, confirmation, and plausibility settings.
 
     ``full_frame`` keeps the existing detector path unless ``model`` is set to a dedicated
-    phone-only checkpoint. ``tiled`` and ``hand_roi`` run after person tracking; hand ROI
-    additionally requires pose so wrist locations are available. ``auto`` resolves to hand ROI
-    when pose is enabled and tiled otherwise. Crops are memory-only and are never written to disk.
-    ``every_n_frames`` applies to the phone-only passes, not full-frame on the main detector.
+    phone-only checkpoint. ``tiled``, ``hand_roi``, and ``person_upper`` run after person
+    tracking; ``hand_roi`` additionally requires pose so wrist locations are available, while
+    ``person_upper`` crops each tracked person's upper torso, head, and hands for full context.
+    ``auto`` resolves to hand ROI when pose is enabled and tiled otherwise. Crops are memory-only
+    and are never written to disk. ``every_n_frames`` applies to the phone-only passes, not
+    full-frame on the main detector.
     """
 
-    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] = "full_frame"
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper", "auto"] = "full_frame"
     model: str | None = None
     backend: Literal["yolo", "fake"] | None = None
     imgsz: int | None = Field(default=None, ge=32)
@@ -187,6 +189,11 @@ class PhoneDetectionConfig(_ConfigModel):
     overlap: float = Field(default=0.2, ge=0.0, lt=1.0)
     every_n_frames: int = Field(default=1, ge=1)
     roi_factor: float = Field(default=0.35, gt=0.0, le=2.0)
+    min_roi_px: int = Field(default=128, ge=0)
+    upper_body_height_fraction: float = Field(default=0.75, gt=0.0, le=1.0)
+    upper_body_pad_x: float = Field(default=0.15, ge=0.0, le=1.0)
+    merge_overlapping_rois: bool = True
+    confirm_per_track: bool = True
     hand_roi_confidence: float = Field(default=0.20, ge=0.0, le=1.0)
     confirmation_hits: int = Field(default=3, ge=1)
     confirmation_window: int = Field(default=5, ge=1)
@@ -673,7 +680,7 @@ class FeaturePreset(_ConfigModel):
 class PhoneDetectionPreset(_ConfigModel):
     """Optional phone-detection overrides in a named preset."""
 
-    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] | None = None
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper", "auto"] | None = None
     model: str | None = None
     backend: Literal["yolo", "fake"] | None = None
     imgsz: int | None = Field(default=None, ge=32)
@@ -684,6 +691,11 @@ class PhoneDetectionPreset(_ConfigModel):
     overlap: float | None = Field(default=None, ge=0.0, lt=1.0)
     every_n_frames: int | None = Field(default=None, ge=1)
     roi_factor: float | None = Field(default=None, gt=0.0, le=2.0)
+    min_roi_px: int | None = Field(default=None, ge=0)
+    upper_body_height_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
+    upper_body_pad_x: float | None = Field(default=None, ge=0.0, le=1.0)
+    merge_overlapping_rois: bool | None = None
+    confirm_per_track: bool | None = None
     hand_roi_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     confirmation_hits: int | None = Field(default=None, ge=1)
     confirmation_window: int | None = Field(default=None, ge=1)

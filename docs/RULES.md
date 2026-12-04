@@ -156,7 +156,8 @@ The phone pass is selected by `perception.phone_detection.mode`:
 | --- | --- |
 | `full_frame` | Existing detector path; confirmation only. Conservative default. |
 | `tiled` | Overlapping phone-only tiles, native mapping, cross-tile NMS, `every_n_frames`. |
-| `hand_roi` | In-memory wrist crops of `roi_factor * person height`, phone-only pass, lower threshold. |
+| `hand_roi` | In-memory wrist crops of `roi_factor * person height` (merged when overlapping), phone-only pass. |
+| `person_upper` | In-memory upper-body crops (`upper_body_height_fraction` torso + padded arms), phone-only pass. |
 | `auto` | `hand_roi` when pose is enabled, otherwise `tiled`. |
 
 Phone-only passes run after tracking and, for hand ROI, after pose association. `every_n_frames`

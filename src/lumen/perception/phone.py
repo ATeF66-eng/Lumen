@@ -28,7 +28,7 @@ from lumen.perception.filters import PERSON_CLASS
 from lumen.perception.geometry import bbox_iou
 from lumen.schemas import Detection, Keypoint, Keypoints, PhoneConfirmation
 
-ResolvedPhoneMode = Literal["full_frame", "tiled", "hand_roi"]
+ResolvedPhoneMode = Literal["full_frame", "tiled", "hand_roi", "person_upper"]
 Region = tuple[int, int, int, int]
 PhoneKey = tuple[int, str]
 
@@ -43,7 +43,7 @@ def resolve_phone_mode(
     """Resolve ``auto`` to a concrete mode using run-level pose availability."""
     if mode == "auto":
         return "hand_roi" if pose_available else "tiled"
-    if mode in ("full_frame", "tiled", "hand_roi"):
+    if mode in ("full_frame", "tiled", "hand_roi", "person_upper"):
         return mode  # type: ignore[return-value]
     raise ValueError(f"unknown phone detection mode: {mode!r}")
 
@@ -115,6 +115,7 @@ def hand_roi_region(
     *,
     roi_factor: float,
     frame_size: tuple[int, int],
+    min_size_px: int = 0,
 ) -> Region | None:
     """Return the clipped square wrist crop for one person, or ``None`` when degenerate."""
     if wrist.x is None or wrist.y is None:
@@ -122,13 +123,54 @@ def hand_roi_region(
     person_height = person_bbox[3] - person_bbox[1]
     if person_height <= 0.0 or roi_factor <= 0.0:
         return None
-    side = roi_factor * person_height
+    side = max(roi_factor * person_height, float(min_size_px))
     half = side / 2.0
     frame_width, frame_height = frame_size
     left = max(0, int(math.floor(wrist.x - half)))
     top = max(0, int(math.floor(wrist.y - half)))
     right = min(frame_width, int(math.ceil(wrist.x + half)))
     bottom = min(frame_height, int(math.ceil(wrist.y + half)))
+    if right - left < 2 or bottom - top < 2:
+        return None
+    return (left, top, right, bottom)
+
+
+def person_upper_region(
+    person_bbox: tuple[float, float, float, float],
+    *,
+    height_fraction: float = 0.75,
+    pad_x: float = 0.15,
+    frame_size: tuple[int, int],
+    min_size_px: int = 0,
+) -> Region | None:
+    """Return an upper-body crop covering head, torso, and hands in native pixels."""
+    x1, y1, x2, y2 = person_bbox
+    width = x2 - x1
+    height = y2 - y1
+    if width <= 0.0 or height <= 0.0 or height_fraction <= 0.0:
+        return None
+    frame_width, frame_height = frame_size
+    if frame_width < 2 or frame_height < 2:
+        return None
+    crop_left = x1 - pad_x * width
+    crop_right = x2 + pad_x * width
+    crop_top = y1
+    crop_bottom = y1 + height_fraction * height
+    if min_size_px > 0:
+        crop_w = crop_right - crop_left
+        if crop_w < min_size_px:
+            extra = (min_size_px - crop_w) / 2.0
+            crop_left -= extra
+            crop_right += extra
+        crop_h = crop_bottom - crop_top
+        if crop_h < min_size_px:
+            extra = (min_size_px - crop_h) / 2.0
+            crop_top -= extra
+            crop_bottom += extra
+    left = max(0, int(math.floor(crop_left)))
+    top = max(0, int(math.floor(crop_top)))
+    right = min(frame_width, int(math.ceil(crop_right)))
+    bottom = min(frame_height, int(math.ceil(crop_bottom)))
     if right - left < 2 or bottom - top < 2:
         return None
     return (left, top, right, bottom)
@@ -227,6 +269,31 @@ def _point_to_bbox_distance(
     return math.hypot(dx, dy)
 
 
+def _regions_overlap(first: Region, second: Region) -> bool:
+    return (
+        first[0] < second[2]
+        and second[0] < first[2]
+        and first[1] < second[3]
+        and second[1] < first[3]
+    )
+
+
+def _nearest_person_wrist(
+    phone_bbox: tuple[float, float, float, float],
+    wrists: Sequence[tuple[str, Keypoint]],
+    person_height: float,
+) -> tuple[str, float, float] | None:
+    best: tuple[str, float, float] | None = None
+    for side, wrist in wrists:
+        if wrist.x is None or wrist.y is None:  # pragma: no cover - guarded by visible_wrists
+            continue
+        distance = _point_to_bbox_distance(wrist.x, wrist.y, phone_bbox)
+        normalized = distance / person_height
+        if best is None or (normalized, distance, side) < (best[2], best[1], best[0]):
+            best = (side, distance, normalized)
+    return best
+
+
 @dataclass(frozen=True)
 class _Association:
     person: Detection
@@ -255,22 +322,25 @@ def nearest_wrist_association(
         keypoints = keypoints_by_track.get(person.track_id)
         if keypoints is None:
             continue
-        for side, wrist in visible_wrists(keypoints, min_visibility=min_visibility):
-            if wrist.x is None or wrist.y is None:  # pragma: no cover - guarded above
-                continue
-            distance = _point_to_bbox_distance(wrist.x, wrist.y, phone_bbox)
-            normalized = distance / height
-            if normalized > max_distance_person_heights:
-                continue
-            rank = (normalized, distance, person.track_id, side)
-            if best_rank is None or rank < best_rank:
-                best_rank = rank
-                best = _Association(
-                    person=person,
-                    wrist=side,
-                    distance_px=distance,
-                    normalized_distance=normalized,
-                )
+        nearest = _nearest_person_wrist(
+            phone_bbox,
+            visible_wrists(keypoints, min_visibility=min_visibility),
+            height,
+        )
+        if nearest is None:
+            continue
+        side, distance, normalized = nearest
+        if normalized > max_distance_person_heights:
+            continue
+        rank = (normalized, distance, person.track_id, side)
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best = _Association(
+                person=person,
+                wrist=side,
+                distance_px=distance,
+                normalized_distance=normalized,
+            )
     return best
 
 
@@ -410,6 +480,13 @@ class PhoneDetectionStage:
                 frame_index=frame_index,
                 camera_id=camera_id,
             )
+        elif self._mode == "person_upper":
+            pass_candidates = self._person_upper_candidates(
+                frame,
+                persons,
+                frame_index=frame_index,
+                camera_id=camera_id,
+            )
         else:
             pass_candidates = self._hand_roi_candidates(
                 frame,
@@ -477,6 +554,38 @@ class PhoneDetectionStage:
             )
         return candidates
 
+    def _person_upper_candidates(
+        self,
+        frame: np.ndarray,
+        persons: Sequence[Detection],
+        *,
+        frame_index: int,
+        camera_id: str,
+    ) -> list[_PhoneCandidate]:
+        frame_size = (frame.shape[1], frame.shape[0])
+        candidates: list[_PhoneCandidate] = []
+        for person in persons:
+            if person.track_id is None:
+                continue
+            region = person_upper_region(
+                person.bbox,
+                height_fraction=self._config.upper_body_height_fraction,
+                pad_x=self._config.upper_body_pad_x,
+                frame_size=frame_size,
+                min_size_px=self._config.min_roi_px,
+            )
+            if region is None:
+                continue
+            for detection in self._phone_pass(
+                frame,
+                region,
+                confidence=self._config.hand_roi_confidence,
+                frame_index=frame_index,
+                camera_id=camera_id,
+            ):
+                candidates.append(_PhoneCandidate(detection=detection))
+        return candidates
+
     def _hand_roi_candidates(
         self,
         frame: np.ndarray,
@@ -498,6 +607,7 @@ class PhoneDetectionStage:
             if height <= 0.0:
                 continue
             pose = keypoints_by_track.get(person.track_id)
+            wrist_regions: list[tuple[str, Keypoint, Region]] = []
             for side, wrist in visible_wrists(
                 pose, min_visibility=self._wrist_visibility
             ):
@@ -506,9 +616,31 @@ class PhoneDetectionStage:
                     wrist,
                     roi_factor=self._config.roi_factor,
                     frame_size=frame_size,
+                    min_size_px=self._config.min_roi_px,
                 )
-                if region is None:
-                    continue
+                if region is not None:
+                    wrist_regions.append((side, wrist, region))
+            if not wrist_regions:
+                continue
+
+            passes: list[tuple[Region, list[tuple[str, Keypoint]]]]
+            if (
+                self._config.merge_overlapping_rois
+                and len(wrist_regions) == 2
+                and _regions_overlap(wrist_regions[0][2], wrist_regions[1][2])
+            ):
+                first, second = wrist_regions[0][2], wrist_regions[1][2]
+                merged: Region = (
+                    min(first[0], second[0]),
+                    min(first[1], second[1]),
+                    max(first[2], second[2]),
+                    max(first[3], second[3]),
+                )
+                passes = [(merged, [(s, w) for s, w, _ in wrist_regions])]
+            else:
+                passes = [(reg, [(s, w)]) for s, w, reg in wrist_regions]
+
+            for region, pass_wrists in passes:
                 for detection in self._phone_pass(
                     frame,
                     region,
@@ -516,12 +648,10 @@ class PhoneDetectionStage:
                     frame_index=frame_index,
                     camera_id=camera_id,
                 ):
-                    if wrist.x is None or wrist.y is None:  # pragma: no cover
+                    nearest = _nearest_person_wrist(detection.bbox, pass_wrists, height)
+                    if nearest is None:
                         continue
-                    distance = _point_to_bbox_distance(
-                        wrist.x, wrist.y, detection.bbox
-                    )
-                    normalized = distance / height
+                    side, distance, normalized = nearest
                     if normalized > self._wrist_distance:
                         continue
                     candidates.append(
@@ -625,29 +755,46 @@ class PhoneDetectionStage:
                 normalized_distance=normalized,
             )
             enriched.append(value)
-            current = best_by_key.get(key)
+            tracker_key = (person.track_id, "track") if self._config.confirm_per_track else key
+            current = best_by_key.get(tracker_key)
             if current is None or self._candidate_rank(value) < self._candidate_rank(current):
-                best_by_key[key] = value
+                best_by_key[tracker_key] = value
 
-        presence = {key: key in best_by_key for key in active_keys}
+        tracker_active_keys = (
+            {(tid, "track") for tid, _ in active_keys}
+            if self._config.confirm_per_track
+            else active_keys
+        )
+        presence = {key: key in best_by_key for key in tracker_active_keys}
         confirmed = self._tracker.update(presence)
 
         detections: list[Detection] = []
         for candidate in enriched:
-            key: PhoneKey | None = None
-            if candidate.person is not None and candidate.person.track_id is not None:
-                key = (candidate.person.track_id, candidate.wrist or "")
+            tracker_key: PhoneKey | None = None
             if (
-                key is not None
-                and key in best_by_key
-                and best_by_key[key] is candidate
-                and key in confirmed
+                candidate.person is not None
+                and candidate.person.track_id is not None
+                and candidate.wrist is not None
+            ):
+                tracker_key = (
+                    (candidate.person.track_id, "track")
+                    if self._config.confirm_per_track
+                    else (candidate.person.track_id, candidate.wrist)
+                )
+            if (
+                tracker_key is not None
+                and tracker_key in best_by_key
+                and best_by_key[tracker_key] is candidate
+                and tracker_key in confirmed
+                and candidate.person is not None
+                and candidate.person.track_id is not None
+                and candidate.wrist is not None
             ):
                 confirmation = PhoneConfirmation(
                     mode=self._mode,
-                    person_track_id=key[0],
-                    wrist=key[1],
-                    hits=confirmed[key],
+                    person_track_id=candidate.person.track_id,
+                    wrist=candidate.wrist,
+                    hits=confirmed[tracker_key],
                     window=self._config.confirmation_window,
                 )
                 detections.append(
@@ -699,6 +846,7 @@ __all__ = [
     "nearest_wrist_association",
     "nms_candidates",
     "nms_detections",
+    "person_upper_region",
     "phone_size_plausible",
     "resolve_phone_mode",
     "tile_regions",

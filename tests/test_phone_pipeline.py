@@ -371,3 +371,27 @@ def test_dedicated_phone_detector_works_with_person_only_main_detector(
     assert found[2][0].phone_confirmation is not None
     assert found[2][0].phone_confirmation.mode == "full_frame"
     assert all("phone" in frame.stage_timings_ms for frame in frames_read)
+
+
+def test_person_upper_mode_confirms_without_writing_crops(
+    synthetic_video: Path,
+    config_payload: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    output_dir, frames = run_phone_case(
+        tmp_path,
+        synthetic_video,
+        config_payload,
+        mode="person_upper",
+        pose_enabled=True,
+    )
+
+    assert [len(phones(frame)) for frame in frames] == [1] * 5
+    confirmed = phones(frames[2])[0].phone_confirmation
+    assert confirmed is not None
+    assert confirmed.mode == "person_upper"
+    assert confirmed.person_track_id == 1
+    assert confirmed.hits == 3
+    assert all("phone" in frame.stage_timings_ms for frame in frames)
+    assert not list(output_dir.rglob("*.jpg"))
+    assert not (output_dir / "crops").exists()
