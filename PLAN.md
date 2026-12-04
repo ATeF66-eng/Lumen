@@ -830,3 +830,115 @@ weakening privacy or reviewability constraints.
 | Inactivity exceptions, never stillness = not working | M7 |
 | Evaluation with labeled set, error analysis, latency, limitations | M8 |
 | CI green, README/docs for a teammate | M9 |
+
+---
+
+## 16. Demo Mode Plan (D0-D7)
+
+Status: proposed (awaiting user approval before implementation).
+Date: 2026-12-05.
+
+Goal: add a screen-recordable **Demo Mode** layer on top of the existing 8-page dashboard (`src/lumen/dashboard/`) backed by real pipeline outputs (`lumen run` / `lumen demo`) on a shared synthetic wall-clock timeline, with explicit `SIMULATED / DEMO REPLAY` badges on every simulated view/replay and preserving human-only `candidate for review` semantics throughout. Live Monitoring stays honest and continues to mark unconfigured real-time RTSP feeds unavailable.
+
+Constraints:
+
+- No new heavy dependencies without asking (reuse Streamlit `st.components.v1.html`, FastAPI, Pydantic, PyYAML, OpenCV, SQLite/PostgreSQL).
+- Keep the existing 8 core pages (`PAGES` in `src/lumen/dashboard/registry.py`, `EXPECTED_PAGE_COUNT = 8`) intact; register Demo Mode pages under a separate `DEMO_PAGES` group in `st.navigation`.
+- Videos stay gitignored; `demo/demo.yaml` points to local sample clips or runs cleanly with fallback synthetic generator for CI/offline environments.
+- No invented capabilities, worker scores, face recognition, or cross-camera identities.
+- Build order: **D0 -> D4 first**, then **D5 -> D7**. After each step: run `pytest` and `ruff check .`, add a `DECISIONS.md` entry, commit, push, and provide run instructions.
+
+### D0 - Multi-Camera Demo Manifest & Shared-Timeline Seeder
+
+Status: complete on 2026-12-05 (commit/D-044).
+
+Deliverables:
+
+- `demo/demo.yaml` manifest schema (`DemoManifest`, `DemoCameraSpec` in Pydantic):
+  - `demo_id`, `timeline_start` (UTC ISO 8601, explicitly `TimestampSource.SYNTHETIC`), `loop_duration_s`, `shared_database_url` (optional override), `cameras: list[DemoCameraSpec]`.
+  - Per camera: `id`, `display_name`, `area`, `video_path` (gitignored clip), `config_path`, `zones_file`, `loop_length_s`, `offset_s`, `synthetic_fallback: bool` (if a video clip is missing locally, optionally synthesize or fail clearly).
+- New module `src/lumen/demo/seed.py` (`seed_demo_manifest`):
+  - Loads and validates `demo/demo.yaml` (resolves relative paths from manifest root).
+  - Runs the real pipeline (`run_ingestion`) per camera using `TimestampAnchor(wall_clock=timeline_start + timedelta(seconds=offset_s), source=TimestampSource.SYNTHETIC)` so all camera runs share one synchronized wall-clock timeline in `lumen.db` and emit `outputs/demo_seed/<camera_id>/annotated.mp4`, `frames.jsonl`, `detections.jsonl`, `events.jsonl`, `clips/`, and `keyframes/`, plus a `demo_session.json` index linking camera metadata, offsets, and run IDs.
+- CLI support under `lumen demo`:
+  - Keep `lumen demo` backward compatible while adding `lumen demo seed --manifest demo/demo.yaml --output-dir outputs/demo_seed [--force] [--fallback-synthetic]` (Typer subcommand/callback with `invoke_without_command=True`).
+- `.gitignore`: ensure `demo/feed_*.jsonl` / generated demo artifacts under `outputs/` stay gitignored while `demo/demo.yaml` is committed.
+- Tests: unit tests for `DemoManifest` validation, multi-camera timeline offset alignment in DB/manifests, and CLI `lumen demo seed` offline run.
+
+### D1 - Camera Wall Page (`SIMULATED / DEMO REPLAY`)
+
+Deliverables:
+
+- Dashboard registry extension in `src/lumen/dashboard/registry.py`: add `DEMO_PAGES` separately from `PAGES` (8 core pages untouched) and render a `"Demo Mode"` section in `src/lumen/dashboard/app.py` via `st.navigation`.
+- Page `src/lumen/dashboard/app_pages/demo_camera_wall.py`:
+  - Persistent header badge: **`SIMULATED / DEMO REPLAY`** ("Synchronized replay of pre-processed pipeline runs; not live RTSP ingestion").
+  - **2-6 tiles** selector/grid built from `demo_session.json` (or selected real runs from repository) in a self-contained **Streamlit HTML/JS component** (`streamlit.components.v1.html`) featuring:
+    - Shared demo clock bar: Play/Pause, scrubbing slider, Loop toggle, speed (`0.5x`, `1x`, `2x`, `4x`), and shared wall-clock time readout.
+    - Synchronized `<video>` playback across tiles using local run `annotated.mp4` artifacts (respecting each tile's `offset_s` and `loop_length_s`) served safely via a small local media helper / inline base64 or Streamlit static/range URL (verified to work offline in browser without copying files out of `outputs/`). Note: if Streamlit HTML video streaming across 2-6 multi-MB MP4s hits iframe/memory friction, ask the user before switching frameworks.
+    - Per-tile live telemetry synced to the demo clock timestamp from `frames.jsonl` & `events.jsonl`: camera ID/area, **people count** at current frame, status chip (`Normal` / `Zone occupied` / `Alert active`), last candidate event badge, and `"DEMO REPLAY"` pill on every tile.
+- Tests: pure helper tests for clock-to-frame/event index alignment (`demo_wall_timeline`) and `AppTest` smoke test for `demo_camera_wall.py` (with empty state and seeded runs).
+
+### D2 - Alert Center Page (`Candidate for Review` + EN/AR Templates)
+
+Deliverables:
+
+- Page `src/lumen/dashboard/app_pages/demo_alert_center.py` (`DEMO_PAGES`):
+  - Persistent **`DEMO REPLAY — Candidate Alerts Only`** banner.
+  - Shared demo clock integration (`session_state` demo clock / timeline scrubber) so candidate events pop up when the demo clock reaches `event.start_video_time_s` / aligned wall-clock offset:
+    - Instant Streamlit `st.toast` notification for newly crossed threshold events + prioritized live feed cards.
+    - Deterministic severity mapping by `EventType`:
+      - High: `restricted_zone_entry`
+      - Medium: `possible_phone_use`, `possible_missing_ppe`, `unexpected_absence`
+      - Low / Info: `zone_entry`, `inactivity_candidate`
+    - Click/select an alert card to open the real head-blurred evidence clip & keyframes inline with immediate `Confirm` / `Dismiss` / `Uncertain` review actions (rationale required, writing directly to the shared `Repository` audit trail via existing review semantics).
+  - Pure bilingual notification template formatter `src/lumen/demo/templates.py`:
+    - Supports English (`en`) and Arabic (`ar`, RTL-ready) message templates for every `EventType`, explicitly stating **"candidate for review"** / **"تنبيه مرشح للمراجعة البشرية"** (never a verdict or worker score).
+- Tests: unit tests for EN/AR template rendering across all 6 `EventType` values, severity mapping, clock-window event filtering, and `AppTest` review round-trip.
+
+### D3 - Notification Preview & Pluggable Dispatch Interface
+
+Deliverables:
+
+- Clean notification backend interface in `src/lumen/demo/notifications.py`:
+  - `NotificationBackend` protocol (`send(message: AlertNotification) -> DeliveryResult`) and `NotificationDispatcher`.
+  - Built-in implementations:
+    - `ConsoleNotificationBackend` (structured log / stdout preview).
+    - `FileFeedNotificationBackend` (append-only JSONL feed e.g. `outputs/demo_seed/notifications_feed.jsonl` read back by the dashboard).
+    - `TelegramNotificationBackend` (**OFF by default**; enabled only when explicitly toggled and `LUMEN_TELEGRAM_BOT_TOKEN` + `LUMEN_TELEGRAM_CHAT_ID` env vars are set; tests use mocked HTTP transport, zero network calls in CI).
+- Dashboard integration inside `demo_alert_center.py` (or paired `"Dispatch & Mobile Preview"` panel):
+  - Phone-style mobile chat mockup (Brand Kit styled HTML component) previewing the exact English or Arabic candidate alert card with severity pill, timestamp, camera/area, `"Candidate for human review"` disclaimer, and optional keyframe thumbnail.
+  - Explicit channel toggles (Console, Dashboard File Feed, Telegram `[OFF by default - requires env token]`) and live dispatch log.
+- Tests: unit tests for dispatcher routing, default-OFF Telegram guard when env tokens are unset, file-feed persistence/readback, and HTML phone preview rendering.
+
+### D4 - Feature Map Page (`docs/features.yaml`)
+
+Deliverables:
+
+- Canonical capability inventory `docs/features.yaml` covering all Lumen modules/capabilities with exact status enum:
+  - `implemented` (real code + tests), `prototype` (experimental / needs pilot tuning), `simulated` (Demo Mode replay / Stage 2 concept), `planned` (post-pilot Phase 2-4 roadmap).
+  - Every entry records: `id`, `name`, `category`, `status`, `summary`, `evidence_paths` (verified repo files/commands), `limitations`, and `phase`. Strictly zero invented capabilities.
+- Page `src/lumen/dashboard/app_pages/demo_feature_map.py`:
+  - Loads and validates `docs/features.yaml` via Pydantic schema (`FeatureCatalog`), filterable by `status` and `category`.
+  - Displays summary KPIs (`implemented` / `prototype` / `simulated` / `planned` counts), status pills, truthful evidence links/limitations, and clear warning that simulated/planned items are not active production capabilities.
+- Tests: schema validation test proving every `evidence_paths` item in `docs/features.yaml` actually exists in the repository, plus `AppTest` smoke test for `demo_feature_map.py`.
+
+### D5 - Machines Page (`SIMULATED - Stage 2`) + Telemetry Bridge Docs
+
+Deliverables *(after D0-D4)*:
+
+- Persistent **`SIMULATED - Stage 2 concept`** banner on `src/lumen/dashboard/app_pages/demo_machines.py`.
+- Deterministic telemetry generator (`src/lumen/demo/machines.py`) driven by fault profiles from `demo/machines.yaml` (`vibration_rms_mm_s`, `temperature_c`, `current_a`, aligned to the shared demo clock), rendering machine cards (`OK` / `Warning` / `Fault`), live-updating trend chart (Altair/Streamlit native, no `plotly`), and fault alerts with attached keyframe/clip paths.
+- `docs/TELEMETRY.md` documenting payload contracts, safety boundaries, and ESP32/PLC integration steps targeting `POST /telemetry/machine-state` (plus optional numeric sensor endpoint or telemetry extension so an ESP32 vibration node can push data later).
+
+### D6 - Remote Access Docs & Architecture Diagram
+
+Deliverables *(after D5)*:
+
+- `docs/REMOTE_ACCESS.md` (with Mermaid edge-vs-cloud diagram) detailing the privacy-preserving split: raw camera streams and full video remain on site (`on-prem edge node`), while only structured event records, head-blurred evidence clips, and blurred keyframes replicate remotely, protected by RBAC API keys / VPN/TLS.
+
+### D7 - Optional Floor Map Page
+
+Deliverables *(after D6, optional)*:
+
+- Optional `src/lumen/dashboard/app_pages/demo_floor_map.py` rendering a static plant floor image/SVG (`demo/floor_plan.svg` or configurable YAML coordinates) with `SIMULATED / DEMO LAYOUT` badge, clickable camera markers synced to active alerts, and static zone overlays.
+

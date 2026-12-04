@@ -23,7 +23,7 @@ from lumen.camera.check import check_video
 from lumen.config import ConfigError, PresetConfig, get_settings, load_config, load_preset
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
-from lumen.demo import DemoError, run_demo
+from lumen.demo import DemoError, run_demo, seed_demo_manifest
 from lumen.eval import (
     EvalError,
     evaluate_reviews,
@@ -436,8 +436,17 @@ def camera_check(
         typer.echo(f"- {note}")
 
 
-@app.command()
+demo_app = typer.Typer(
+    name="demo",
+    help="Run the offline synthetic demo or seed multi-camera Demo Mode replay runs.",
+    invoke_without_command=True,
+)
+app.add_typer(demo_app, name="demo")
+
+
+@demo_app.callback()
 def demo(
+    ctx: typer.Context,
     config: Annotated[
         Path | None,
         typer.Option(
@@ -453,6 +462,8 @@ def demo(
     force: Annotated[bool, typer.Option("--force", help="Replace a non-empty demo output.")] = False,
 ) -> None:
     """Run the fully synthetic offline demo with fake detector, tracker, and pose backends."""
+    if ctx.invoked_subcommand is not None:
+        return
     configure_logging(level="INFO", fmt="text")
     config_path = _resolve_config_path(config, "configs/demo.yaml")
     try:
@@ -471,6 +482,61 @@ def demo(
     if run.clips_dir is not None:
         typer.echo(f"Evidence clips: {run.clips_dir}")
     typer.echo("Open the clips in a browser or video player; head blur is applied by default.")
+
+
+@demo_app.command("seed")
+def demo_seed(
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            dir_okay=False,
+            help="Demo manifest YAML; defaults to demo/demo.yaml.",
+        ),
+    ] = None,
+    output_dir: Annotated[
+        Path,
+        typer.Option(
+            "--output-dir",
+            help="Output directory for seeded camera runs and demo_session.json.",
+        ),
+    ] = Path("outputs/demo_seed"),
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Replace an existing non-empty seed directory."),
+    ] = False,
+    fallback_synthetic: Annotated[
+        bool,
+        typer.Option(
+            "--fallback-synthetic",
+            help="Render deterministic synthetic clips when a local video or model weight is missing.",
+        ),
+    ] = False,
+) -> None:
+    """Run the pipeline per camera in ``demo/demo.yaml`` onto one shared synthetic clock."""
+    configure_logging(level="INFO", fmt="text")
+    manifest_path = _resolve_config_path(manifest, "demo/demo.yaml")
+    try:
+        session = seed_demo_manifest(
+            manifest_path=manifest_path,
+            output_dir=output_dir,
+            force=force,
+            fallback_synthetic=fallback_synthetic,
+        )
+    except (DemoError, ConfigError, VideoError, PerceptionError, ValueError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    typer.echo(
+        f"Demo session {session.demo_id}: {len(session.cameras)} camera(s) on synthetic clock "
+        f"from {session.timeline_start.isoformat()} (loop {session.loop_duration_s:.1f}s)"
+    )
+    for camera in session.cameras:
+        source_mode = "synthetic fallback" if camera.used_synthetic_fallback else "real pipeline"
+        typer.echo(
+            f"- {camera.camera_id} ({camera.display_name}, {camera.area}): "
+            f"run={camera.run_id}, frames={camera.processed_frames}, "
+            f"events={camera.event_count}, offset=+{camera.offset_s:.1f}s [{source_mode}]"
+        )
+    typer.echo(f"Session index: {Path(output_dir).resolve() / 'demo_session.json'}")
 
 
 @app.command()

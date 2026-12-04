@@ -1,0 +1,46 @@
+schema_version: "1.3"
+demo_id: "demo-site-v1"
+title: "Lumen Multi-Camera Industrial Pilot (Demo Replay)"
+timeline_start: "2026-12-05T08:00:00Z"
+loop_duration_s: 25.0
+
+cameras:
+  - id: cam01
+    display_name: "Assembly Bench 01"
+    area: "Assembly Hall A"
+    video_path: "data/workers/gm3.mp4"
+    config_path: "demo/configs/cam01_phone_ppe.yaml"
+    zones_file: "demo/zones/cam01.yaml"
+    loop_length_s: 20.0
+    offset_s: 0.0
+    max_frames: 200
+
+  - id: cam02
+    display_name: "Work Zone Floor"
+    area: "Machining Bay B"
+    video_path: "data/workingzone/full.mp4"
+    config_path: "demo/configs/cam02_workzone.yaml"
+    zones_file: "demo/zones/cam02.yaml"
+    loop_length_s: 20.0
+    offset_s: 4.0
+    max_frames: 200
+
+  - id: cam03
+    display_name: "Warehouse Aisle"
+    area: "Logistics Corridor"
+    video_path: "data/raw/wh4.mp4"
+    config_path: "demo/configs/cam03_aisle_phone.yaml"
+    zones_file: "demo/zones/cam03.yaml"
+    loop_length_s: 10.1
+    offset_s: 8.0
+    max_frames: 101
+
+  - id: cam04
+    display_name: "Packaging Line 02 (1080p)"
+    area: "Finishing & Packaging"
+    video_path: "data/raw/mendeley/safe/4_tr43.mp4"
+    config_path: "demo/configs/cam04_packaging_1080p.yaml"
+    zones_file: "demo/zones/cam04.yaml"
+    loop_length_s: 13.9
+    offset_s: 11.0
+    max_frames: 139

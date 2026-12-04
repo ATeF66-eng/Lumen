@@ -1,0 +1,22 @@
+schema_version: "1.3"
+camera_id: cam01
+resolution: [1280, 720]
+zones:
+  - schema_version: "1.3"
+    id: assembly_bench_zone
+    name: "Assembly Bench"
+    camera_id: cam01
+    resolution: [1280, 720]
+    polygon:
+      - [198.0, 440.8]
+      - [545.1, 347.0]
+      - [1093.4, 551.2]
+      - [989.2, 700.2]
+      - [869.3, 706.5]
+      - [720.3, 680.4]
+      - [629.6, 715.8]
+      - [199.1, 440.8]
+    kind: work_area
+    emit_entry: true
+    enabled: true
+    notes: "Assembly bench green work floor for data/workers/gm3.mp4."

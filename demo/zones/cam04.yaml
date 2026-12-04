@@ -1,0 +1,18 @@
+schema_version: "1.3"
+camera_id: cam04
+resolution: [1920, 1080]
+zones:
+  - schema_version: "1.3"
+    id: packaging_station
+    name: "Packaging Line 2"
+    camera_id: cam04
+    resolution: [1920, 1080]
+    polygon:
+      - [1100.0, 150.0]
+      - [1850.0, 150.0]
+      - [1850.0, 950.0]
+      - [1100.0, 950.0]
+    kind: work_area
+    emit_entry: true
+    enabled: true
+    notes: "1080p work zone for data/raw/mendeley/safe/4_tr43.mp4."

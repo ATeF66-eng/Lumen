@@ -1,0 +1,32 @@
+schema_version: "1.3"
+camera_id: cam02
+resolution: [1280, 720]
+zones:
+  - schema_version: "1.3"
+    id: work_floor_bay
+    name: "Machining Work Floor"
+    camera_id: cam02
+    resolution: [1280, 720]
+    polygon:
+      - [220.0, 260.0]
+      - [980.0, 260.0]
+      - [1120.0, 700.0]
+      - [160.0, 700.0]
+    kind: work_area
+    emit_entry: true
+    enabled: true
+    notes: "Main operator floor for data/workingzone/full.mp4."
+  - schema_version: "1.3"
+    id: hv_panel_restricted
+    name: "HV Cabinet Restricted"
+    camera_id: cam02
+    resolution: [1280, 720]
+    polygon:
+      - [1010.0, 180.0]
+      - [1250.0, 180.0]
+      - [1250.0, 520.0]
+      - [1010.0, 520.0]
+    kind: restricted
+    emit_entry: false
+    enabled: true
+    notes: "Restricted cabinet apron along right perimeter."

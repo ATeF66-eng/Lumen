@@ -1,0 +1,82 @@
+schema_version: "1.0"
+seed: 42
+camera:
+  id: cam04
+  name: "Packaging Line 02 (1080p)"
+  location: "Finishing & Packaging"
+  resolution: [1920, 1080]
+  timezone: UTC
+ingestion:
+  target_fps: 10.0
+  max_inference_width: 1280
+perception:
+  detector:
+    backend: yolo
+    model: yolo11s.pt
+    classes: [person]
+    confidence: 0.25
+    person_confidence: 0.45
+    min_box_height_px: 100.0
+    iou: 0.5
+    imgsz: 960
+    device: auto
+    half: auto
+  tracker:
+    backend: botsort
+    tracker_yaml: configs/trackers/botsort_lumen.yaml
+    persist: false
+  pose:
+    enabled: true
+    backend: yolo
+    model: yolo11n-pose.pt
+    confidence: 0.25
+    imgsz: 640
+    device: auto
+  features:
+    enabled: true
+    window_s: 2.0
+    stride_s: 1.0
+    min_frames: 3
+  ppe:
+    enabled: true
+    model: models/ppe_yolo11s.pt
+    confidence: 0.30
+    imgsz: 512
+    class_names: [helmet, no_helmet, vest, no_vest]
+    every_n_frames: 1
+events:
+  zone_entry:
+    enabled: true
+    debounce_frames: 3
+    hysteresis_frames: 3
+    cooldown_s: 10.0
+  possible_missing_ppe:
+    enabled: true
+    required_items: [helmet, vest]
+    require_explicit_negative: true
+    min_confidence: 0.35
+    persistence_s: 2.0
+    cooldown_s: 30.0
+evidence:
+  pre_roll_s: 3.0
+  post_roll_s: 5.0
+  keyframes: true
+  head_blur:
+    enabled: true
+    bbox_top_fraction: 0.18
+    pose_keypoint_visibility: 0.5
+    kernel: 31
+    apply_to_annotated_video: true
+    apply_to_evidence: true
+output:
+  annotated_video: true
+  write_jsonl: true
+  write_db: true
+  codec: libx264
+  crf: 23
+  preset: veryfast
+logging:
+  level: INFO
+  format: json
+context:
+  zones_file: ../zones/cam04.yaml

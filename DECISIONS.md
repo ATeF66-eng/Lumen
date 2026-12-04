@@ -602,3 +602,20 @@ never require network, weights, or a GPU.
 `lumen bench --devices` runs each preset once per listed device and adds a Hardware table with
 resolved device, best/median FPS, and the measured CPU-versus-CUDA ratio. An empty `--devices`
 keeps the preset's configured device, so existing benchmark commands and CPU-only CI are unchanged.
+
+
+## D-044 - Multi-camera Demo Mode manifest and shared synthetic timeline (D0)
+
+- Date: 2026-12-05
+- Status: accepted
+
+`demo/demo.yaml` defines multi-camera replay manifests (`DemoManifest` / `DemoCameraSpec`) with
+per-camera display metadata, relative paths to local gitignored clips, run configs, zones files,
+`loop_length_s`, and timeline `offset_s`. `lumen demo seed` (`seed_demo_manifest`) runs the real
+`run_ingestion` pipeline per camera anchored onto one shared `TimestampSource.SYNTHETIC` clock
+(`timeline_start + offset_s`), writes all runs into the shared SQLite/PostgreSQL repository, and
+emits `outputs/demo_seed/demo_session.json`. Existing `lumen demo` remains backward compatible via a
+Typer sub-app callback (`invoke_without_command=True`). When local videos or model weights are
+absent (e.g. CI or fresh checkouts), fallback to deterministic fake synthesis requires explicit
+`--fallback-synthetic` (`used_synthetic_fallback: true`) rather than failing silently or pretending
+synthetic clips are real footage.
