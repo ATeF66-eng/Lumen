@@ -32,11 +32,12 @@ from lumen.eval import (
     write_report,
 )
 from lumen.eval.bench import run_bench, write_bench_report
+from lumen.ingestion.stream import run_stream
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import export_schemas
+from lumen.schemas import ZoneKind, export_schemas
 from lumen.storage import Repository, StorageError
 
 logger = logging.getLogger(__name__)
@@ -257,10 +258,10 @@ def serve(
     settings = get_settings()
     configure_logging(level=settings.log_level, fmt=settings.log_format)
     resolved_host = host or settings.host
-    if not _is_loopback_host(resolved_host) and settings.api_key is None:
+    if not _is_loopback_host(resolved_host) and not settings.has_auth_configured:
         _fail(
-            f"Refusing to bind {resolved_host!r} without LUMEN_API_KEY. "
-            "Set LUMEN_API_KEY or bind a loopback host such as 127.0.0.1."
+            f"Refusing to bind {resolved_host!r} without API key configuration. "
+            "Set LUMEN_API_KEY (or role keys) or bind a loopback host such as 127.0.0.1."
         )
     uvicorn.run(
         "lumen.api.app:create_app",
@@ -320,16 +321,32 @@ def zones_draw(
         Path | None,
         typer.Option("--out", help="Output YAML path; defaults to configs/zones/<camera>.yaml."),
     ] = None,
+    kind: Annotated[
+        ZoneKind,
+        typer.Option("--kind", help="Initial zone kind (e.g. work_area or restricted)."),
+    ] = ZoneKind.WORK_AREA,
+    append: Annotated[
+        bool,
+        typer.Option(
+            "--append",
+            help="Load existing zones from --out so new zones are appended instead of overwritten.",
+        ),
+    ] = False,
 ) -> None:
     """Draw native-pixel zone polygons on the first video frame."""
     safe_camera = "".join(char if char.isalnum() or char in "-_" else "_" for char in camera_id)
     out_path = out or Path("configs/zones") / f"{safe_camera or 'camera'}.yaml"
-    typer.echo("Left-click points, right-click/Enter to finish a zone, s to save, q to cancel.")
+    typer.echo(
+        "Left-click points, right-click/Enter to finish a zone, k to cycle kind, "
+        "s to save, q to cancel."
+    )
     try:
         zones = draw_zones_interactive(
             video_path=video,
             camera_id=camera_id,
             out_path=out_path,
+            initial_kind=kind,
+            append=append,
         )
     except (ZoneError, VideoError, OSError, RuntimeError) as exc:
         _fail(str(exc))
@@ -454,6 +471,91 @@ def demo(
     if run.clips_dir is not None:
         typer.echo(f"Evidence clips: {run.clips_dir}")
     typer.echo("Open the clips in a browser or video player; head blur is applied by default.")
+
+
+@app.command()
+def stream(
+    source: Annotated[
+        str,
+        typer.Option("--source", help="RTSP/HTTP stream URI or bounded local video path."),
+    ],
+    camera_id: Annotated[str, typer.Option("--camera-id", help="Camera id from the config.")],
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            dir_okay=False,
+            help="YAML run configuration; defaults to configs/default.yaml.",
+        ),
+    ] = None,
+    preset: Annotated[
+        str | None,
+        typer.Option(
+            "--preset",
+            help="Named tuning preset from configs/presets (fast, balanced, or accurate).",
+        ),
+    ] = None,
+    max_frames: Annotated[
+        int | None,
+        typer.Option("--max-frames", min=1, help="Stop after N processed frames."),
+    ] = None,
+    max_duration_s: Annotated[
+        float | None,
+        typer.Option("--max-duration-s", min=0.1, help="Stop after S stream seconds."),
+    ] = None,
+    reconnect_attempts: Annotated[
+        int,
+        typer.Option("--reconnect-attempts", min=0, help="Reconnect retries on transient read drops."),
+    ] = 3,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", help="Exact output directory; defaults to outputs/<run_id>."),
+    ] = None,
+    start_time: Annotated[
+        str | None,
+        typer.Option(
+            "--start-time",
+            help="Optional ISO 8601 start time override; live streams default to current UTC.",
+        ),
+    ] = None,
+) -> None:
+    """Process a live RTSP/HTTP stream or bounded video source into events and evidence."""
+    configure_logging(level="INFO", fmt="json")
+    config_path = _resolve_config_path(config, "configs/default.yaml")
+    try:
+        preset_config = _load_preset_by_name(preset) if preset is not None else None
+        loaded = load_config(config_path, preset=preset_config)
+        configure_logging(
+            level=loaded.config.logging.level,
+            fmt=loaded.config.logging.format,
+        )
+        report = run_stream(
+            source=source,
+            camera_id=camera_id,
+            loaded_config=loaded,
+            output_dir=output_dir,
+            max_frames=max_frames,
+            max_duration_s=max_duration_s,
+            reconnect_attempts=reconnect_attempts,
+            start_time=start_time,
+        )
+    except (
+        ConfigError,
+        VideoError,
+        PerceptionError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as exc:
+        logger.error("stream failed", extra={"context": {"error": str(exc)}})
+        _fail(str(exc))
+    result = report.result
+    typer.echo(
+        f"Stream {result.run_id} completed: {result.processed_frames} frames in "
+        f"{report.elapsed_s:.2f}s ({report.processing_fps:.2f} FPS)"
+    )
+    typer.echo(f"Events: {result.event_count}")
+    typer.echo(f"Output: {result.output_dir}")
 
 
 @app.command()

@@ -61,8 +61,10 @@ def get_git_state() -> tuple[str | None, bool]:
     return commit, dirty
 
 
-def relative_display_path(path: Path) -> str:
-    """Prefer a cwd-relative POSIX path for manifests, falling back to an absolute path."""
+def relative_display_path(path: Path | str) -> str:
+    """Prefer a cwd-relative POSIX path for manifests, preserving stream URIs unchanged."""
+    if isinstance(path, str) and "://" in path:
+        return path
     resolved = Path(path).resolve()
     try:
         return resolved.relative_to(Path.cwd().resolve()).as_posix()

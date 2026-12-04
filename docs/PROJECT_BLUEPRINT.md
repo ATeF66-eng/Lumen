@@ -15,8 +15,10 @@ Strategy remains **"Vision wide, MVP narrow"**: validate an explainable, privacy
 | **Phase 1: Context, Rules, Evidence, API, Dashboard** | **Implemented** | Native-pixel zones (`lumen zones draw`), `WorkstationProfile`, `EventEngine` (debounce/hysteresis/cooldown/merge), H.264 clips + keyframes, FastAPI + SQLite/PostgreSQL + Streamlit |
 | **Phase 1+ Extension: PPE Detection (`helmet`, `vest`)** | **Implemented** | Person-crop 4-class `ppe_yolo11s.pt` + `possible_missing_ppe` candidate rule |
 | **Phase 1.5 Bridge: Restricted-Zone Entry** | **Implemented** | `restricted_zone_entry` rule bound to `ZoneKind.RESTRICTED` (`restricted` zones highlighted separately in rendered overlays) |
-| **Phase 1 DoD: Real Target Pilot Eval & Security Ops** | **Open** | Requires site-specific `--events-gt` / pose evaluation, multi-stream/RTSP daemon benchmarks, FastAPI/Dashboard RBAC, automated retention, and license clearance |
-| **Phases 2–4: Action/HOI, 3D/RGB-D, Digital Twin, KAI Sync** | **Post-Pilot Roadmap** | Out of scope for single-camera Phase 1; requires calibrated mounts, NTP/PTP sync, RGB-D/multi-view cameras, and KAI machine telemetry integration |
+| **Phase 1.5 Ops: RBAC, Live RTSP & Multi-Stream** | **Implemented** | Role-scoped API keys (`viewer`/`reviewer`/`admin`), `POST /retention/purge`, reconnect-safe `lumen stream`, and concurrent `run_multi_stream` |
+| **Phase 2 First Bridge: KAI Machine-State Telemetry** | **Implemented** | `MachineStateRecord` / `MachineTelemetryFile`, `MachineStateIndex`, `POST /telemetry/machine-state`, and dynamic `allowed_wait` cycle suppression in `InactivityRule` |
+| **Phase 1 DoD: Target Pilot Eval & Deployment License** | **Open** | Requires site-specific `--events-gt` / pose evaluation on additional violation clips, PostgreSQL Alembic setup, and `LICENSE` / `AGPL-3.0` clearance |
+| **Phases 2–4: Action/HOI, 3D/RGB-D, Digital Twin** | **Post-Pilot Roadmap** | Requires calibrated mounts, NTP/PTP sync, RGB-D/multi-view cameras, and industrial HOI labels (`CarDA`/`OpenMarcie`) |
 
 ---
 
@@ -71,7 +73,7 @@ The original 7-dataset shortlist focuses on multi-camera tracking, 3D pose, and 
 
 Do **not** pull Phases 2–4 into Phase 1 milestones without dedicated hardware and budget:
 
-1. **Phase 1.5 Pilot Hardening (Immediate):** Pilot event/pose ground-truth evaluation (`cam01`), RTSP ingestion prototype, FastAPI RBAC/TLS, repo license clearance, and optional KAI webhook for machine run/wait state (`allowed_wait` sync).
-2. **Phase 2 Human Activity Intelligence:** Workstation action/HOI cues (`CarDA`/site-labeled assembly & tooling clips) and temporal event correlation with machine telemetry.
+1. **Phase 1.5 Pilot Hardening:** Pilot event/pose ground-truth evaluation (`cam01`), live RTSP + multi-stream runner (`lumen stream`), FastAPI RBAC (`viewer`/`reviewer`/`admin`) + `POST /retention/purge`, repo license clearance, and scheduled retention automation.
+2. **Phase 2 Human Activity Intelligence:** Machine-state telemetry bridge (`POST /telemetry/machine-state` + `context.machine_telemetry_file` synced to `InactivityRule` wait cycles) is now live as the first bridge; next step is workstation action/HOI cues (`CarDA`/site-labeled assembly & tooling clips).
 3. **Phase 3 3D Human Intelligence:** Camera extrinsics calibration, optional homography/RGB-D depth, factory-coordinate proximity indicators.
 4. **Phase 4 Industrial Intelligence & Digital Twin:** Short-term uncertainty-aware trajectory cues, ergonomic risk summaries, and synchronized KAI 3D factory state exchange.

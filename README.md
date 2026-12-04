@@ -716,6 +716,7 @@ The dashboard and API read the same repository. You can also review `events.json
 | `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
 | `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
 | `lumen run ... --preset balanced` | Apply a named tuning preset to the base config |
+| `lumen stream --source ... --camera-id ...` | Process a bounded live RTSP/HTTP stream or multi-frame source |
 | `lumen camera check --video ...` | Report camera quality, global motion, and recommendations |
 | `lumen bench --video ... --presets fast,balanced,accurate` | Compare presets and write `reports/bench.md` |
 | `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |

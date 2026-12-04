@@ -30,10 +30,12 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shapely.geometry import Polygon
 
+from lumen.context.telemetry import TelemetryError, read_machine_telemetry_file
 from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
     SCHEMA_VERSION,
     CameraMetadata,
+    MachineTelemetryFile,
     SchemaVersion,
     WorkstationProfile,
     ZonesFile,
@@ -522,10 +524,11 @@ class LoggingConfig(_ConfigModel):
 
 
 class ContextConfig(_ConfigModel):
-    """Optional zone and workstation files referenced by a run configuration."""
+    """Optional zone, workstation, and telemetry files referenced by a run configuration."""
 
     zones_file: Path | None = None
     workstation_files: list[Path] = Field(default_factory=list)
+    machine_telemetry_file: Path | None = None
 
 
 class PreprocessConfig(_ConfigModel):
@@ -737,12 +740,28 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("LUMEN_DATABASE_URL", "DATABASE_URL"),
     )
     api_key: SecretStr | None = None
+    viewer_api_key: SecretStr | None = None
+    reviewer_api_key: SecretStr | None = None
+    admin_api_key: SecretStr | None = None
     output_dir: Path = Path("outputs")
     host: str = "127.0.0.1"
     port: int = 8000
     dashboard_port: int = 8501
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"
+
+    @property
+    def has_auth_configured(self) -> bool:
+        """Return true when at least one API key (single or role-scoped) is set."""
+        return any(
+            key is not None
+            for key in (
+                self.api_key,
+                self.viewer_api_key,
+                self.reviewer_api_key,
+                self.admin_api_key,
+            )
+        )
 
 
 @lru_cache(maxsize=1)
@@ -763,6 +782,8 @@ class LoadedConfig:
     workstations: tuple[WorkstationProfile, ...]
     workstation_paths: tuple[Path, ...]
     config_text: str | None = None
+    machine_telemetry: MachineTelemetryFile | None = None
+    machine_telemetry_path: Path | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -876,25 +897,35 @@ def with_config(
     return LoadedConfig(
         config=config,
         path=loaded.path,
-        config_hash=_config_hash(config, loaded.zones, loaded.workstations),
+        config_hash=_config_hash(
+            config,
+            loaded.zones,
+            loaded.workstations,
+            loaded.machine_telemetry,
+        ),
         zones=loaded.zones,
         zones_path=loaded.zones_path,
         workstations=loaded.workstations,
         workstation_paths=loaded.workstation_paths,
         config_text=render_config_text(config, comment=comment),
+        machine_telemetry=loaded.machine_telemetry,
+        machine_telemetry_path=loaded.machine_telemetry_path,
     )
 
 
 def _config_hash(
     config: AppConfig,
     zones: ZonesFile | None,
-    workstations: list[WorkstationProfile],
+    workstations: list[WorkstationProfile] | tuple[WorkstationProfile, ...],
+    machine_telemetry: MachineTelemetryFile | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "config": config.model_dump(mode="json"),
         "zones": zones.model_dump(mode="json") if zones is not None else None,
         "workstations": [profile.model_dump(mode="json") for profile in workstations],
     }
+    if machine_telemetry is not None:
+        payload["machine_telemetry"] = machine_telemetry.model_dump(mode="json")
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -982,13 +1013,25 @@ def load_config(
     if len(ids) != len(set(ids)):
         raise ConfigError("workstation ids must be unique across configured files")
 
+    machine_telemetry_path = _resolve_path(base_dir, config.context.machine_telemetry_file)
+    machine_telemetry: MachineTelemetryFile | None = None
+    if machine_telemetry_path is not None:
+        if check_files and not machine_telemetry_path.exists():
+            raise ConfigError(
+                f"machine telemetry file does not exist: {machine_telemetry_path}"
+            )
+        try:
+            machine_telemetry = read_machine_telemetry_file(machine_telemetry_path)
+        except TelemetryError as exc:
+            raise ConfigError(str(exc)) from exc
+
     if preset is not None:
         config = apply_preset(config, preset)
 
     return LoadedConfig(
         config=config,
         path=config_path,
-        config_hash=_config_hash(config, zones, workstations),
+        config_hash=_config_hash(config, zones, workstations, machine_telemetry),
         zones=zones,
         zones_path=zones_path,
         workstations=tuple(workstations),
@@ -1004,4 +1047,6 @@ def load_config(
             if preset is not None
             else None
         ),
+        machine_telemetry=machine_telemetry,
+        machine_telemetry_path=machine_telemetry_path,
     )

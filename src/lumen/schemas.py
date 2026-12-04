@@ -165,6 +165,28 @@ class ZoneKind(StrEnum):
     OTHER = "other"
 
 
+class MachineState(StrEnum):
+    """Timestamped machine-cycle state received from KAI or machine telemetry feeds."""
+
+    RUNNING = "running"
+    WAITING = "waiting"
+    IDLE = "idle"
+    MAINTENANCE = "maintenance"
+    FAULT = "fault"
+    OFF = "off"
+
+
+WAIT_MACHINE_STATES: frozenset[MachineState] = frozenset(
+    {
+        MachineState.WAITING,
+        MachineState.IDLE,
+        MachineState.MAINTENANCE,
+        MachineState.FAULT,
+        MachineState.OFF,
+    }
+)
+
+
 class ModelInfo(LumenModel):
     """Model identity and runtime metadata. Unknown values are explicit nulls."""
 
@@ -674,6 +696,34 @@ class WorkstationProfile(LumenModel):
         return value
 
 
+class MachineStateRecord(LumenModel):
+    """One timestamped machine state from KAI telemetry or PLC bridge feeds."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    workstation_id: str = Field(min_length=1)
+    camera_id: str | None = None
+    state: MachineState
+    timestamp: datetime
+    source: str = Field(default="kai", min_length=1)
+    cycle_id: str | None = None
+    notes: str | None = None
+
+    @field_validator("timestamp")
+    @classmethod
+    def _utc_timestamp(cls, value: datetime) -> datetime:
+        result = ensure_utc(value)
+        if result is None:  # pragma: no cover - pydantic prevents null
+            raise ValueError("timestamp is required")
+        return result
+
+
+class MachineTelemetryFile(LumenModel):
+    """Collection of timestamped machine-state records loaded for offline or batch runs."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    states: list[MachineStateRecord] = Field(default_factory=list)
+
+
 class CameraMotionStats(LumenModel):
     """Global camera-motion statistics for one run.
 
@@ -796,6 +846,8 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "event": Event,
     "frame_result": FrameResult,
     "keypoints": Keypoints,
+    "machine_state_record": MachineStateRecord,
+    "machine_telemetry_file": MachineTelemetryFile,
     "model_info": ModelInfo,
     "movement_features": MovementFeatures,
     "phone_confirmation": PhoneConfirmation,

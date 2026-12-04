@@ -133,3 +133,19 @@ class AuditRow(Base):
     created_at: Mapped[str] = mapped_column(String(40), index=True)
 
     event: Mapped[EventRow | None] = relationship(back_populates="audit_entries")
+
+
+class MachineStateRow(Base):
+    """Timestamped machine-state telemetry ingested from KAI or PLC feeds."""
+
+    __tablename__ = "machine_states"
+
+    telemetry_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workstation_id: Mapped[str] = mapped_column(String(128), index=True)
+    camera_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    state: Mapped[str] = mapped_column(String(32), index=True)
+    timestamp: Mapped[str] = mapped_column(String(40), index=True)
+    source: Mapped[str] = mapped_column(String(64))
+    cycle_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    record_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(40), index=True)

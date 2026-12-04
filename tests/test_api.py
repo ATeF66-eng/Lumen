@@ -23,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(autouse=True)
 def _clear_api_key_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LUMEN_API_KEY", raising=False)
+    monkeypatch.delenv("LUMEN_VIEWER_API_KEY", raising=False)
+    monkeypatch.delenv("LUMEN_REVIEWER_API_KEY", raising=False)
+    monkeypatch.delenv("LUMEN_ADMIN_API_KEY", raising=False)
 
 
 def build_client(
@@ -30,10 +33,16 @@ def build_client(
     tmp_path: Path,
     *,
     api_key: str | None = None,
+    viewer_api_key: str | None = None,
+    reviewer_api_key: str | None = None,
+    admin_api_key: str | None = None,
 ) -> TestClient:
     settings = Settings(
         database_url=repository.database_url,
         api_key=api_key,
+        viewer_api_key=viewer_api_key,
+        reviewer_api_key=reviewer_api_key,
+        admin_api_key=admin_api_key,
         output_dir=tmp_path / "outputs",
     )
     return TestClient(create_app(settings=settings, repository=repository))
@@ -337,3 +346,90 @@ def test_pipeline_persistence_is_readable_through_the_api(
     audit = client.get(f"/events/{event_id}/audit").json()
     assert len(audit) == 1
     assert audit[0]["actor"] == "local"
+
+
+def test_rbac_roles_enforced_across_endpoints(
+    repository: Repository, tmp_path: Path
+) -> None:
+    seed_run(repository, tmp_path / "run-rbac", [make_event()])
+    client = build_client(
+        repository,
+        tmp_path,
+        viewer_api_key="view-key",
+        reviewer_api_key="rev-key",
+        admin_api_key="adm-key",
+    )
+
+    assert client.get("/events", headers={"X-API-Key": "view-key"}).status_code == 200
+    assert (
+        client.patch(
+            "/events/event-1/review",
+            json={"review_status": "confirmed"},
+            headers={"X-API-Key": "view-key"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/retention/purge",
+            json={"older_than_days": 30, "dry_run": True},
+            headers={"X-API-Key": "rev-key"},
+        ).status_code
+        == 403
+    )
+
+    reviewed = client.patch(
+        "/events/event-1/review",
+        json={"review_status": "confirmed", "note": "Reviewer role check."},
+        headers={"X-API-Key": "rev-key"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["audit"]["actor"] == "api:reviewer"
+
+    purge_res = client.post(
+        "/retention/purge",
+        json={"older_than_days": 0, "dry_run": True},
+        headers={"X-API-Key": "adm-key"},
+    )
+    assert purge_res.status_code == 200
+    assert purge_res.json()["dry_run"] is True
+
+
+def test_machine_telemetry_api_round_trip(repository: Repository, tmp_path: Path) -> None:
+    client = build_client(
+        repository,
+        tmp_path,
+        viewer_api_key="view-key",
+        admin_api_key="adm-key",
+    )
+    payload = {
+        "workstation_id": "press_1",
+        "camera_id": "cam01",
+        "state": "waiting",
+        "timestamp": "2026-12-03T10:00:00Z",
+        "source": "kai",
+        "cycle_id": "cyc-42",
+    }
+    forbidden = client.post(
+        "/telemetry/machine-state",
+        json=payload,
+        headers={"X-API-Key": "view-key"},
+    )
+    assert forbidden.status_code == 403
+
+    created = client.post(
+        "/telemetry/machine-state",
+        json=payload,
+        headers={"X-API-Key": "adm-key"},
+    )
+    assert created.status_code == 201
+    assert created.json()["state"] == "waiting"
+
+    listed = client.get(
+        "/telemetry/machine-states",
+        params={"workstation_id": "press_1"},
+        headers={"X-API-Key": "view-key"},
+    )
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) == 1
+    assert listed.json()["items"][0]["cycle_id"] == "cyc-42"

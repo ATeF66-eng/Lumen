@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from lumen.config import EventsConfig
+from lumen.context.telemetry import MachineStateIndex
 from lumen.context.zones import ZoneIndex
 from lumen.events.rules import (
     AbsenceRule,
@@ -27,6 +28,7 @@ def build_rules(
     pose_enabled: bool,
     phone_classes: Sequence[str] = ("cell phone",),
     ppe_enabled: bool = False,
+    machine_states: MachineStateIndex | None = None,
 ) -> list[Rule]:
     """Return rules that are enabled and have the context they need.
 
@@ -98,7 +100,13 @@ def build_rules(
         and (pose_enabled or not config.inactivity_candidate.require_pose)
     ):
         rules.append(
-            InactivityRule(config.inactivity_candidate, zones, inactivity_profiles, fps=fps)
+            InactivityRule(
+                config.inactivity_candidate,
+                zones,
+                inactivity_profiles,
+                fps=fps,
+                machine_states=machine_states,
+            )
         )
     if (
         config.possible_missing_ppe.enabled

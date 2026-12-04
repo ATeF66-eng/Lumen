@@ -203,7 +203,9 @@ visible in at least half the window when `require_pose` is true.
 - Confidence: `null`, basis `not_applicable`.
 - Defaults: disabled, 60.0 s threshold, 0.01 person-heights/s, 60 s cooldown, pose required.
 - Exclusions: the profile must not set `stationary_task: true` or `allowed_wait: true`, and must not
-  disable the rule through `rule_overrides`.
+  disable the rule through `rule_overrides`. When `context.machine_telemetry_file` reports a
+  timestamped wait state (`waiting`, `idle`, `maintenance`, `fault`, `off`) for that workstation, the
+  window resets and inactivity is suppressed until telemetry returns to `running`.
 - Reset: a detection gap longer than 1.5 frame intervals or leaving the station restarts the
   window.
 
