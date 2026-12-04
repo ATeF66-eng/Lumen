@@ -20,6 +20,7 @@ are mirrored from the same token document.
 
 from __future__ import annotations
 
+import base64
 from functools import lru_cache
 from html import escape
 from pathlib import Path
@@ -38,53 +39,93 @@ __all__ = [
     "inject_design_tokens",
     "inject_global_styles",
     "render_brand_header_html",
+    "render_brand_logo_html",
     "render_footer_html",
 ]
 
+_PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
+
 #: Single Brand Kit stylesheet. Loaded from the repository checkout.
-_DESIGN_CSS_PATH: Path = (
-    Path(__file__).resolve().parents[2] / "design" / "tokens.css"
-)
+_DESIGN_CSS_PATH: Path = _PROJECT_ROOT / "design" / "tokens.css"
+
+_PRIMARY_LOGO_PATH: Path = _PROJECT_ROOT / "assets" / "logo" / "logo-01.png"
+_ICON_LOGO_PATH: Path = _PROJECT_ROOT / "assets" / "logo" / "logo-07.png"
 
 _BASE_STYLES: str = """
 /* ---------- Branded surfaces (KAI-owned classes only) ---------- */
 .kai-hero {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--kai-space-grid);
+  gap: var(--kai-space-tight);
   margin: 0 0 var(--kai-space-card) 0;
-  padding: var(--kai-space-card);
+  padding: var(--kai-space-container);
   background: var(--kai-color-surface);
   border: 1px solid var(--kai-color-border);
   border-radius: var(--kai-radius-card);
 }
 
+.kai-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.kai-hero::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: color-mix(in srgb, var(--kai-color-blue) 25%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
 .kai-hero__identity {
   display: flex;
   align-items: flex-start;
-  gap: var(--kai-space-grid);
+  gap: var(--kai-space-inline);
   min-width: 0;
   flex: 1 1 28rem;
 }
 
-/* Text mark only: no image asset is stretched, rotated, or shadowed. */
-.kai-mark {
+.kai-brand-logo {
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex: 0 0 2.75rem;
-  width: 2.75rem;
-  height: 2.75rem;
-  border: 1px solid var(--kai-color-line);
-  border-radius: var(--kai-radius-button);
-  background: var(--kai-color-sky);
-  color: var(--kai-color-blue-ink);
-  font-family: var(--kai-font-sans);
-  font-size: var(--kai-font-size-eyebrow);
-  font-weight: var(--kai-font-weight-extrabold);
-  letter-spacing: 0.08em;
+  flex: 0 0 auto;
+}
+
+.kai-brand-logo__full {
+  display: block;
+  height: 40px;
+  width: auto;
+  max-width: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.kai-brand-logo__icon {
+  display: none;
+  height: 40px;
+  width: auto;
+  max-width: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.kai-page-brand {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.kai-page-brand .kai-brand-logo__full,
+.kai-page-brand .kai-brand-logo__icon {
+  height: 36px;
 }
 
 .kai-eyebrow {
@@ -114,7 +155,7 @@ _BASE_STYLES: str = """
 
 .kai-hero__meta {
   display: flex;
-  flex: 0 1 20rem;
+  flex: 0 1 18rem;
   flex-wrap: wrap;
   gap: var(--kai-space-tight);
   align-items: flex-start;
@@ -150,6 +191,18 @@ _BASE_STYLES: str = """
 /* ---------- Page header ---------- */
 .kai-page-header {
   margin: 0 0 var(--kai-space-grid) 0;
+}
+
+.kai-page-header__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--kai-space-inline);
+  margin: var(--kai-space-tight) 0;
+}
+
+.kai-page-header__title-row .kai-page-header__title {
+  margin: 0;
+  min-width: 0;
 }
 
 .kai-page-header__eyebrow {
@@ -198,7 +251,7 @@ _BASE_STYLES: str = """
 
 .kai-footer__value {
   color: var(--kai-color-text);
-  font-family: var(--kai-font-mono);
+  font-family: var(--kai-font-sans);
   font-size: var(--kai-font-size-eyebrow);
 }
 
@@ -267,10 +320,64 @@ _BASE_STYLES: str = """
     padding: var(--kai-space-grid);
   }
 
+  .kai-brand-logo__full {
+    display: none;
+  }
+
+  .kai-brand-logo__icon {
+    display: block;
+  }
+
+  .kai-page-brand .kai-brand-logo__icon {
+    height: 32px;
+  }
+
   .kai-hero__meta {
     flex-basis: 100%;
     max-width: none;
     justify-content: flex-start;
+  }
+}
+
+@keyframes kai-hero-scan {
+  from {
+    left: -2px;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@keyframes kai-pulse-dot {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kai-hero::after {
+    animation: kai-hero-scan 8s linear infinite;
+  }
+
+  .kai-chip__dot {
+    animation: kai-pulse-dot 1.6s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kai-hero::after {
+    display: none;
+    animation: none;
+  }
+
+  .kai-chip__dot {
+    animation: none;
   }
 }
 """
@@ -344,20 +451,6 @@ span.stMarkdownBadge {
 
 [data-testid="stSidebarNavLink"]:not([aria-current="page"]) p {
   color: var(--lumen-ink);
-}
-
-/* Header "Lumen" mark: keep high-contrast ink on sky and size to fit wordmark. */
-.kai-mark {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 2.75rem;
-  padding: 0 var(--lumen-space-inline);
-  white-space: nowrap;
-  border-color: var(--lumen-sky-gradient-start);
-  background: var(--lumen-sky);
-  color: var(--lumen-blue-ink);
-  font-size: var(--lumen-text-body);
-  letter-spacing: 0.05em;
 }
 
 /* Streamlit skip link: hidden until focused, then high-contrast Lumen chip. */
@@ -498,6 +591,51 @@ span.stMarkdownBadge {
     transform: translate(-50%, -50%);
   }
 }
+
+/* ---------- Entrance animations (disabled under reduced motion) ---------- */
+@keyframes kai-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    animation: kai-fade-up 400ms ease-out backwards;
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 60ms;
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 120ms;
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(4)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 180ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    animation: none;
+  }
+}
 """
 
 
@@ -559,6 +697,39 @@ def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
     )
 
 
+@lru_cache(maxsize=2)
+def _logo_data_uri(path: str, modified_ns: int) -> str:
+    """Return a base64 PNG data URI for a static logo asset."""
+
+    _ = modified_ns
+    encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _brand_logo_markup(alt_text: str) -> str:
+    """Return responsive primary/icon Lumen logo markup."""
+
+    primary_src = _logo_data_uri(
+        str(_PRIMARY_LOGO_PATH), _PRIMARY_LOGO_PATH.stat().st_mtime_ns
+    )
+    icon_src = _logo_data_uri(
+        str(_ICON_LOGO_PATH), _ICON_LOGO_PATH.stat().st_mtime_ns
+    )
+    return (
+        '<div class="kai-brand-logo">'
+        f'<img class="kai-brand-logo__full" src="{primary_src}" alt="{alt_text}">'
+        f'<img class="kai-brand-logo__icon" src="{icon_src}" alt="{alt_text}">'
+        "</div>"
+    )
+
+
+def render_brand_logo_html(settings: Settings) -> str:
+    """Return the compact brand logo bar for secondary pages."""
+
+    app_name = escape(settings.app_name)
+    return f'<div class="kai-page-brand">{_brand_logo_markup(app_name)}</div>'
+
+
 def render_brand_header_html(settings: Settings) -> str:
     """Return the KAI brand header markup.
 
@@ -569,10 +740,10 @@ def render_brand_header_html(settings: Settings) -> str:
     app_name = escape(settings.app_name)
     return f"""<header class="kai-hero">
   <div class="kai-hero__identity">
-    <div class="kai-mark" aria-hidden="true">{app_name}</div>
+    {_brand_logo_markup(app_name)}
     <div>
       <p class="kai-eyebrow">{escape(settings.product_name)}</p>
-      <h1 class="kai-title">Industrial operations, reviewed by people</h1>
+      <p class="kai-title">Industrial operations, reviewed by people</p>
       <p class="kai-subtitle">{escape(settings.short_description)}</p>
     </div>
   </div>

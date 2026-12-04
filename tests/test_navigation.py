@@ -285,7 +285,7 @@ def test_default_route_renders_overview() -> None:
     assert not at.exception, [str(exception.value) for exception in at.exception]
     html = " ".join(element.value for element in at.html)
     overview = next(page for page in PAGES if page.slug == DEFAULT_PAGE_SLUG)
-    assert f'class="kai-page-header__title">{escape(overview.title)}</h2>' in html
+    assert f'class="kai-page-header__title">{escape(overview.title)}</h1>' in html
 
 
 # --------------------------------------------------------------------------- #

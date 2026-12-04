@@ -19,8 +19,9 @@ import streamlit as st
 from kai_dashboard.components.emptystate import empty_state
 from kai_dashboard.components.panels import panel
 from kai_dashboard.components.status import status_indicator
-from kai_dashboard.config.pages import PageDefinition
+from kai_dashboard.config.pages import DEFAULT_PAGE_SLUG, PageDefinition
 from kai_dashboard.config.settings import get_settings
+from kai_dashboard.utils.styling import render_brand_logo_html
 
 __all__ = [
     "PAGE_UNAVAILABLE_LABEL",
@@ -59,17 +60,29 @@ def render_page_header(
     if not purpose:
         raise ValueError(f"page {page.slug!r} requires a purpose")
 
+    settings = get_settings()
+    logo_html = (
+        ""
+        if page.slug == DEFAULT_PAGE_SLUG
+        else render_brand_logo_html(settings)
+    )
+    title_html = f'<h1 class="kai-page-header__title">{escape(title)}</h1>'
+    title_row_html = (
+        f'<div class="kai-page-header__title-row">{logo_html}{title_html}</div>'
+        if logo_html
+        else title_html
+    )
     st.html(
         '<div class="kai-page-header">'
         f'<p class="kai-page-header__eyebrow">{escape(page.group)}</p>'
-        f'<h2 class="kai-page-header__title">{escape(title)}</h2>'
+        f"{title_row_html}"
         f'<p class="kai-page-header__purpose">{escape(purpose)}</p>'
         "</div>"
     )
     status_indicator(status_label, tone=status_tone)
 
     # One compact line, shown on every page: no live source is connected.
-    st.caption(get_settings().preview_notice)
+    st.caption(settings.preview_notice)
 
 
 def render_standard_section(
