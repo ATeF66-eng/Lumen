@@ -378,10 +378,15 @@ the streak, event end is the last active frame, and events still open at EOF are
 ### `lumen.events.rules.zone_entry`
 
 Input: a `FrameResult` and a `ZoneIndex`. Output: one `Observation` per person track whose bbox
-foot point is inside an enabled zone with `emit_entry: true`.
+foot point is inside an enabled zone with `emit_entry: true` (excluding `kind: restricted` zones
+when `RestrictedZoneEntryRule` is active).
 
 The rule never tracks phones, never uses the bbox center, and never infers activity. Its
 `params` record the zone id/name/kind and the effective lifecycle settings.
+
+`RestrictedZoneEntryRule` shares the same geometry and produces `restricted_zone_entry`
+observations for any enabled zone with `kind: restricted`. Like all Phase 1 rules, it emits
+reviewable candidates only and never interfaces with safety interlocks.
 
 ### `lumen.events.rules.phone_use`
 

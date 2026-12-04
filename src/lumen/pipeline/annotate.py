@@ -9,10 +9,12 @@ from lumen.config import HeadBlurConfig
 from lumen.context.zones import ZoneIndex, foot_point
 from lumen.evidence.blur import blur_heads, clip_bbox
 from lumen.evidence.writer import AnnotationWriter
-from lumen.schemas import Detection, FrameResult
+from lumen.schemas import Detection, FrameResult, ZoneKind
 
 _PERSON_COLOR = (0, 200, 0)
 _OUTSIDE_ZONE_COLOR = (0, 0, 220)
+_RESTRICTED_IDLE_COLOR = (0, 140, 255)
+_RESTRICTED_ALERT_COLOR = (0, 0, 255)
 _PHONE_COLOR = (0, 165, 255)
 _PPE_PRESENT_COLOR = (0, 200, 120)
 _PPE_MISSING_COLOR = (0, 0, 220)
@@ -166,7 +168,13 @@ def _draw_zones(
     overlay = rendered.copy()
     polygons: list[tuple[np.ndarray, tuple[int, int, int], str]] = []
     for zone in zones.zones:
-        color = _PERSON_COLOR if zone.id in occupied_zone_ids else _OUTSIDE_ZONE_COLOR
+        occupied = zone.id in occupied_zone_ids
+        if zone.kind is ZoneKind.RESTRICTED:
+            color = _RESTRICTED_ALERT_COLOR if occupied else _RESTRICTED_IDLE_COLOR
+            label = f"{zone.name or zone.id} [RESTRICTED]"
+        else:
+            color = _PERSON_COLOR if occupied else _OUTSIDE_ZONE_COLOR
+            label = zone.name or zone.id
         points = np.array(
             [
                 [
@@ -178,7 +186,7 @@ def _draw_zones(
             dtype=np.int32,
         )
         cv2.fillPoly(overlay, [points], color)
-        polygons.append((points, color, zone.name or zone.id))
+        polygons.append((points, color, label))
 
     if polygons:
         cv2.addWeighted(overlay, _ZONE_FILL_ALPHA, rendered, 1.0 - _ZONE_FILL_ALPHA, 0.0, rendered)
@@ -218,6 +226,7 @@ def annotate_frame(
     has_zones = zones is not None and bool(zones.zones)
     occupied_zone_ids: set[str] = set()
     person_in_zone: dict[int, bool] = {}
+    person_in_restricted: dict[int, bool] = {}
     if has_zones and zones is not None:
         for index, detection in enumerate(frame_result.detections):
             if detection.class_name != "person":
@@ -225,6 +234,7 @@ def annotate_frame(
             foot_x, foot_y = foot_point(detection.bbox)
             hits = zones.containing(foot_x, foot_y)
             person_in_zone[index] = bool(hits)
+            person_in_restricted[index] = any(zone.kind is ZoneKind.RESTRICTED for zone in hits)
             for zone in hits:
                 occupied_zone_ids.add(zone.id)
         _draw_zones(rendered, zones, occupied_zone_ids, scale)
@@ -238,7 +248,9 @@ def annotate_frame(
         x1, y1, x2, y2 = box
         ppe_tag = ""
         if detection.class_name == "person":
-            if has_zones:
+            if person_in_restricted.get(index, False):
+                color = _RESTRICTED_ALERT_COLOR
+            elif has_zones:
                 color = _PERSON_COLOR if person_in_zone.get(index, False) else _OUTSIDE_ZONE_COLOR
             else:
                 color = _PERSON_COLOR

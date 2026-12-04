@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import logging
 import shutil
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 from uuid import uuid4
 
 import psutil
@@ -20,6 +22,7 @@ import psutil
 from lumen.camera.motion import MotionMonitor, MotionSummary
 from lumen.camera.preprocess import Preprocessor
 from lumen.config import ConfigError, LoadedConfig, get_settings
+from lumen.context.telemetry import MachineStateIndex
 from lumen.context.zones import ZoneIndex
 from lumen.events import EventEngine, Rule, build_rules
 from lumen.evidence import EvidenceManager
@@ -143,7 +146,7 @@ def _attach_camera_motion_note(event: Event) -> Event:
 
 def run_ingestion(
     *,
-    video_path: Path,
+    video_path: Path | str,
     camera_id: str,
     loaded_config: LoadedConfig,
     start_time: str | None = None,
@@ -152,6 +155,8 @@ def run_ingestion(
     max_frames: int | None = None,
     run_id: str | None = None,
     probe_container: bool = True,
+    reader: Any | None = None,
+    machine_states: MachineStateIndex | None = None,
     detector: Detector | None = None,
     tracker: Tracker | None = None,
     pose_estimator: PoseEstimator | None = None,
@@ -199,7 +204,10 @@ def run_ingestion(
     if start_time is not None and timestamp_anchor is not None:
         raise ValueError("start_time and timestamp_anchor are mutually exclusive")
 
-    video_path = Path(video_path).resolve()
+    source_is_uri = isinstance(video_path, str) and "://" in video_path
+    resolved_video: Path | str = (
+        video_path if source_is_uri else Path(video_path).resolve()
+    )
     started_at = utcnow()
     run_id = run_id or make_run_id(started_at)
     out_dir = _resolve_output_dir(output_dir, run_id)
@@ -213,12 +221,21 @@ def run_ingestion(
     )
     annotated_path = out_dir / "annotated.mp4" if config.output.annotated_video else None
 
-    anchor = timestamp_anchor or resolve_timestamp_anchor(
-        start_time, video_path, probe_container=probe_container
-    )
+    if timestamp_anchor is not None:
+        anchor = timestamp_anchor
+    elif source_is_uri:
+        anchor = resolve_timestamp_anchor(
+            start_time, Path("stream"), probe_container=False
+        )
+    else:
+        anchor = resolve_timestamp_anchor(
+            start_time, Path(resolved_video), probe_container=probe_container
+        )
     mapper = TimestampMapper(anchor)
 
-    with VideoReader(video_path) as reader:
+    reader_ctx = nullcontext(reader) if reader is not None else VideoReader(Path(resolved_video))
+    with reader_ctx as active_reader:
+        reader = active_reader
         if config.camera.resolution is not None and tuple(config.camera.resolution) != (
             reader.metadata.width,
             reader.metadata.height,
@@ -262,6 +279,11 @@ def run_ingestion(
             reader.metadata.fps, config.ingestion.target_fps
         ).effective_fps
         zone_index = ZoneIndex(loaded_config.zones) if loaded_config.zones is not None else None
+        telemetry_index = machine_states or (
+            MachineStateIndex(loaded_config.machine_telemetry)
+            if loaded_config.machine_telemetry is not None
+            else None
+        )
         motion_monitor = MotionMonitor(
             threshold_px=config.camera.motion_threshold_px,
             expected_static=config.camera.expected_static,
@@ -414,6 +436,7 @@ def run_ingestion(
                 pose_enabled=pose_estimator is not None,
                 phone_classes=phone_classes,
                 ppe_enabled=ppe_stage is not None,
+                machine_states=telemetry_index,
             )
             if rules:
                 event_engine = EventEngine(

@@ -14,9 +14,18 @@ from dataclasses import dataclass
 from statistics import median
 
 from lumen.config import InactivityConfig
+from lumen.context.telemetry import MachineStateIndex
 from lumen.context.zones import ZoneIndex
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
-from lumen.schemas import Detection, EventType, FrameResult, Keypoints, WorkstationProfile
+from lumen.schemas import (
+    WAIT_MACHINE_STATES,
+    Detection,
+    EventType,
+    FrameResult,
+    Keypoints,
+    MachineStateRecord,
+    WorkstationProfile,
+)
 
 
 @dataclass(frozen=True)
@@ -40,13 +49,15 @@ class InactivityRule:
         workstations: tuple[WorkstationProfile, ...] | list[WorkstationProfile],
         *,
         fps: float,
+        machine_states: MachineStateIndex | None = None,
     ) -> None:
-        """Store the eligible profiles; profile exclusions are also evaluated per frame."""
+        """Store eligible profiles and optional KAI machine-state telemetry index."""
         if fps <= 0.0:
             raise ValueError("fps must be positive")
         self._config = config
         self._zones = zones
         self._profiles = tuple(workstations)
+        self._machine_states = machine_states
         self._policy = LifecyclePolicy(
             debounce_frames=1,
             hysteresis_frames=1,
@@ -99,7 +110,21 @@ class InactivityRule:
                 continue
 
             for profile in profiles:
-                observation = self._observe_profile(person, profile, sample, now_s)
+                machine_record = (
+                    self._machine_states.state_at(profile.id, frame_result.timestamp)
+                    if self._machine_states is not None
+                    else None
+                )
+                if machine_record is not None and machine_record.state in WAIT_MACHINE_STATES:
+                    self._samples.pop((person.track_id, profile.id), None)
+                    continue
+                observation = self._observe_profile(
+                    person,
+                    profile,
+                    sample,
+                    now_s,
+                    machine_record=machine_record,
+                )
                 if observation is not None:
                     observations.append(observation)
         return observations
@@ -110,6 +135,8 @@ class InactivityRule:
         profile: WorkstationProfile,
         sample: _Sample,
         now_s: float,
+        *,
+        machine_record: MachineStateRecord | None = None,
     ) -> Observation | None:
         track_id = person.track_id
         if track_id is None:  # pragma: no cover - guarded by observe
@@ -148,6 +175,25 @@ class InactivityRule:
         if normalized_speed >= self._config.movement_threshold:
             return None
 
+        params = {
+            "workstation_id": profile.id,
+            "workstation_name": profile.name,
+            "threshold_s": self._config.threshold_s,
+            "movement_threshold": self._config.movement_threshold,
+            "observed_normalized_speed": round(normalized_speed, 6),
+            "window_start_video_time_s": round(window_start, 3),
+            "window_end_video_time_s": round(window_end, 3),
+            "window_duration_s": round(duration, 3),
+            "sample_count": len(window),
+            "pose_visible_samples": pose_visible_samples,
+            "require_pose": self._config.require_pose,
+            "stationary_task": profile.stationary_task,
+            "allowed_wait": profile.allowed_wait,
+        }
+        if machine_record is not None:
+            params["machine_state"] = machine_record.state.value
+            params["machine_state_source"] = machine_record.source
+
         return Observation(
             key=EventKey(
                 rule_id=self.rule_id,
@@ -158,21 +204,7 @@ class InactivityRule:
             policy=self._policy,
             confidence=None,
             confidence_basis="not_applicable",
-            params={
-                "workstation_id": profile.id,
-                "workstation_name": profile.name,
-                "threshold_s": self._config.threshold_s,
-                "movement_threshold": self._config.movement_threshold,
-                "observed_normalized_speed": round(normalized_speed, 6),
-                "window_start_video_time_s": round(window_start, 3),
-                "window_end_video_time_s": round(window_end, 3),
-                "window_duration_s": round(duration, 3),
-                "sample_count": len(window),
-                "pose_visible_samples": pose_visible_samples,
-                "require_pose": self._config.require_pose,
-                "stationary_task": profile.stationary_task,
-                "allowed_wait": profile.allowed_wait,
-            },
+            params=params,
             context_label=(
                 f"Person track {track_id} moved {normalized_speed:.4f} person-heights/s "
                 f"over {duration:.2f}s at workstation {profile.name!r}."

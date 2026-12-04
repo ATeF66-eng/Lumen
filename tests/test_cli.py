@@ -147,7 +147,7 @@ def test_demo_command(
 def test_export_schemas(tmp_path: Path) -> None:
     result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
     assert result.exit_code == 0, result.output
-    assert len(list((tmp_path / "schemas").glob("*.json"))) == 14
+    assert len(list((tmp_path / "schemas").glob("*.json"))) == 16
 
 
 def test_validate_config(config_path: Path) -> None:

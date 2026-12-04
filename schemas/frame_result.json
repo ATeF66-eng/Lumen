@@ -245,7 +245,8 @@
           "enum": [
             "full_frame",
             "tiled",
-            "hand_roi"
+            "hand_roi",
+            "person_upper"
           ],
           "title": "Mode",
           "type": "string"

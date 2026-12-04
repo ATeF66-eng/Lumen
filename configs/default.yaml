@@ -72,6 +72,11 @@ events:
     debounce_frames: 3
     hysteresis_frames: 3
     cooldown_s: 10.0
+  restricted_zone_entry:
+    enabled: true
+    debounce_frames: 2
+    hysteresis_frames: 2
+    cooldown_s: 10.0
   possible_phone_use:
     enabled: true
     # Untuned starting point, raised from 2 s to 3 s to reduce false alerts.

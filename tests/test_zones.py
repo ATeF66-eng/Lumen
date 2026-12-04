@@ -7,8 +7,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from lumen.config import ZoneEntryConfig
-from lumen.context.draw import _Draft, _fit_display_size, _render_canvas, _to_native_point
+from lumen.config import EventsConfig, RestrictedZoneEntryConfig, ZoneEntryConfig
+from lumen.context.draw import (
+    _cycle_kind,
+    _Draft,
+    _finish_polygon,
+    _fit_display_size,
+    _render_canvas,
+    _to_native_point,
+)
 from lumen.context.zones import (
     ZoneError,
     ZoneIndex,
@@ -16,9 +23,10 @@ from lumen.context.zones import (
     write_zones_file,
     zone_polygon,
 )
-from lumen.events import ZoneEntryRule
+from lumen.events import RestrictedZoneEntryRule, ZoneEntryRule, build_rules
 from lumen.schemas import (
     Detection,
+    EventType,
     FrameResult,
     ModelInfo,
     TimestampSource,
@@ -259,3 +267,69 @@ def test_zone_draw_render_canvas_renders_scaled_view_with_native_zones() -> None
     canvas = _render_canvas(display_base, draft, "cam01", native_size=(1920, 1080))
     assert canvas.shape == (540, 960, 3)
     assert np.any(canvas > 0)
+
+
+def test_restricted_zone_entry_rule_observes_restricted_zones_only() -> None:
+    restricted = make_zone(zone_id="press_danger", kind=ZoneKind.RESTRICTED, emit_entry=False)
+    work_area = make_zone(zone_id="bench", kind=ZoneKind.WORK_AREA, emit_entry=True)
+    index = ZoneIndex(ZonesFile(camera_id="cam01", resolution=(320, 240), zones=[restricted, work_area]))
+    rule = RestrictedZoneEntryRule(
+        RestrictedZoneEntryConfig(enabled=True, debounce_frames=1, hysteresis_frames=0, cooldown_s=0.0),
+        index,
+    )
+
+    obs = rule.observe(make_frame([make_detection((40.0, 20.0, 80.0, 90.0))]))
+    assert len(obs) == 1
+    assert obs[0].event_type is EventType.RESTRICTED_ZONE_ENTRY
+    assert obs[0].key.rule_id == "restricted_zone_entry"
+    assert obs[0].key.zone_id == "press_danger"
+    assert obs[0].params["zone_kind"] == "restricted"
+
+
+def test_build_rules_deduplicates_restricted_zones_from_regular_zone_entry() -> None:
+    restricted = make_zone(zone_id="restricted_bay", kind=ZoneKind.RESTRICTED, emit_entry=True)
+    walkway = make_zone(
+        zone_id="walkway",
+        kind=ZoneKind.WALKWAY,
+        emit_entry=True,
+        polygon=[(120, 10), (200, 10), (200, 100), (120, 100)],
+    )
+    index = ZoneIndex(
+        ZonesFile(camera_id="cam01", resolution=(320, 240), zones=[restricted, walkway])
+    )
+    rules = build_rules(
+        config=EventsConfig(),
+        zones=index,
+        workstations=[],
+        fps=10.0,
+        pose_enabled=False,
+    )
+    rule_ids = {rule.rule_id for rule in rules}
+    assert {"zone_entry", "restricted_zone_entry"} <= rule_ids
+
+    frame = make_frame([make_detection((40.0, 20.0, 80.0, 90.0))])
+    emitted = [obs.event_type for rule in rules for obs in rule.observe(frame)]
+    assert emitted == [EventType.RESTRICTED_ZONE_ENTRY]
+
+
+def test_zone_draw_kind_cycling_and_restricted_polygon_creation() -> None:
+    kind = ZoneKind.WORK_AREA
+    kind = _cycle_kind(kind)
+    assert kind is ZoneKind.RESTRICTED
+
+    existing_work = make_zone(zone_id="zone_1", kind=ZoneKind.WORK_AREA)
+    draft = _Draft(
+        zones=[existing_work],
+        points=[(100.0, 100.0), (220.0, 100.0), (220.0, 200.0), (100.0, 200.0)],
+        current_kind=ZoneKind.RESTRICTED,
+    )
+    assert _finish_polygon(draft, "cam01", 320, 240)
+    assert len(draft.zones) == 2
+    created = draft.zones[1]
+    assert created.id == "restricted_1"
+    assert created.name == "Restricted 1"
+    assert created.kind is ZoneKind.RESTRICTED
+
+    canvas = _render_canvas(np.zeros((240, 320, 3), dtype=np.uint8), draft, "cam01")
+    # Restricted outline draws pure red (BGR 0, 0, 255).
+    assert canvas[100, 150].tolist() == [0, 0, 255]

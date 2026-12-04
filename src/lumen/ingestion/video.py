@@ -21,9 +21,9 @@ class VideoError(RuntimeError):
 
 @dataclass(frozen=True)
 class VideoMetadata:
-    """Static properties of a source video."""
+    """Static properties of a source video or bounded stream."""
 
-    path: Path
+    path: Path | str
     width: int
     height: int
     fps: float

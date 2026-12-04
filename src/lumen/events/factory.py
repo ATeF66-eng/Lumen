@@ -5,16 +5,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from lumen.config import EventsConfig
+from lumen.context.telemetry import MachineStateIndex
 from lumen.context.zones import ZoneIndex
 from lumen.events.rules import (
     AbsenceRule,
     InactivityRule,
     MissingPpeRule,
     PhoneUseRule,
+    RestrictedZoneEntryRule,
     Rule,
     ZoneEntryRule,
 )
-from lumen.schemas import WorkstationProfile
+from lumen.schemas import WorkstationProfile, ZoneKind
 
 
 def build_rules(
@@ -26,6 +28,7 @@ def build_rules(
     pose_enabled: bool,
     phone_classes: Sequence[str] = ("cell phone",),
     ppe_enabled: bool = False,
+    machine_states: MachineStateIndex | None = None,
 ) -> list[Rule]:
     """Return rules that are enabled and have the context they need.
 
@@ -34,12 +37,28 @@ def build_rules(
     checks; this factory only handles run-level prerequisites.
     """
     rules: list[Rule] = []
+    restricted_active = (
+        zones is not None
+        and config.restricted_zone_entry.enabled
+        and any(zone.kind is ZoneKind.RESTRICTED for zone in zones.zones)
+    )
     if (
         zones is not None
         and config.zone_entry.enabled
-        and any(zone.emit_entry for zone in zones.zones)
+        and any(
+            zone.emit_entry and (not restricted_active or zone.kind is not ZoneKind.RESTRICTED)
+            for zone in zones.zones
+        )
     ):
-        rules.append(ZoneEntryRule(config.zone_entry, zones))
+        rules.append(
+            ZoneEntryRule(
+                config.zone_entry,
+                zones,
+                include_restricted=not restricted_active,
+            )
+        )
+    if restricted_active and zones is not None:
+        rules.append(RestrictedZoneEntryRule(config.restricted_zone_entry, zones))
 
     if config.possible_phone_use.enabled and pose_enabled and phone_classes:
         rules.append(
@@ -81,7 +100,13 @@ def build_rules(
         and (pose_enabled or not config.inactivity_candidate.require_pose)
     ):
         rules.append(
-            InactivityRule(config.inactivity_candidate, zones, inactivity_profiles, fps=fps)
+            InactivityRule(
+                config.inactivity_candidate,
+                zones,
+                inactivity_profiles,
+                fps=fps,
+                machine_states=machine_states,
+            )
         )
     if (
         config.possible_missing_ppe.enabled

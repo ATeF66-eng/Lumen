@@ -353,7 +353,7 @@ def test_movement_features_keep_unknown_values_explicit() -> None:
 
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 14
+    assert len(first) == 16
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")
@@ -374,6 +374,7 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
         "full_frame",
         "tiled",
         "hand_roi",
+        "person_upper",
     ]
     assert phone_schema["properties"]["wrist"]["enum"] == ["left", "right"]
     assert phone_schema["required"] == [

@@ -44,6 +44,7 @@ COCO_KEYPOINT_NAMES: tuple[str, ...] = (
 RULE_IDS: frozenset[str] = frozenset(
     {
         "zone_entry",
+        "restricted_zone_entry",
         "possible_phone_use",
         "unexpected_absence",
         "inactivity_candidate",
@@ -124,6 +125,7 @@ class EventType(StrEnum):
     """Candidate event names used in Phase 1."""
 
     ZONE_ENTRY = "zone_entry"
+    RESTRICTED_ZONE_ENTRY = "restricted_zone_entry"
     POSSIBLE_PHONE_USE = "possible_phone_use"
     UNEXPECTED_ABSENCE = "unexpected_absence"
     INACTIVITY_CANDIDATE = "inactivity_candidate"
@@ -161,6 +163,28 @@ class ZoneKind(StrEnum):
     RESTRICTED = "restricted"
     STATION = "station"
     OTHER = "other"
+
+
+class MachineState(StrEnum):
+    """Timestamped machine-cycle state received from KAI or machine telemetry feeds."""
+
+    RUNNING = "running"
+    WAITING = "waiting"
+    IDLE = "idle"
+    MAINTENANCE = "maintenance"
+    FAULT = "fault"
+    OFF = "off"
+
+
+WAIT_MACHINE_STATES: frozenset[MachineState] = frozenset(
+    {
+        MachineState.WAITING,
+        MachineState.IDLE,
+        MachineState.MAINTENANCE,
+        MachineState.FAULT,
+        MachineState.OFF,
+    }
+)
 
 
 class ModelInfo(LumenModel):
@@ -209,7 +233,7 @@ class PhoneConfirmation(LumenModel):
     ``window`` processed phone frames.
     """
 
-    mode: Literal["full_frame", "tiled", "hand_roi"]
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper"]
     person_track_id: int = Field(ge=0)
     wrist: Literal["left", "right"]
     hits: int = Field(ge=1)
@@ -672,6 +696,34 @@ class WorkstationProfile(LumenModel):
         return value
 
 
+class MachineStateRecord(LumenModel):
+    """One timestamped machine state from KAI telemetry or PLC bridge feeds."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    workstation_id: str = Field(min_length=1)
+    camera_id: str | None = None
+    state: MachineState
+    timestamp: datetime
+    source: str = Field(default="kai", min_length=1)
+    cycle_id: str | None = None
+    notes: str | None = None
+
+    @field_validator("timestamp")
+    @classmethod
+    def _utc_timestamp(cls, value: datetime) -> datetime:
+        result = ensure_utc(value)
+        if result is None:  # pragma: no cover - pydantic prevents null
+            raise ValueError("timestamp is required")
+        return result
+
+
+class MachineTelemetryFile(LumenModel):
+    """Collection of timestamped machine-state records loaded for offline or batch runs."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    states: list[MachineStateRecord] = Field(default_factory=list)
+
+
 class CameraMotionStats(LumenModel):
     """Global camera-motion statistics for one run.
 
@@ -794,6 +846,8 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "event": Event,
     "frame_result": FrameResult,
     "keypoints": Keypoints,
+    "machine_state_record": MachineStateRecord,
+    "machine_telemetry_file": MachineTelemetryFile,
     "model_info": ModelInfo,
     "movement_features": MovementFeatures,
     "phone_confirmation": PhoneConfirmation,

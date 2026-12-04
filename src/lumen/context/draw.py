@@ -16,12 +16,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from lumen.context.zones import ZoneError, write_zones_file, zone_polygon
+from lumen.context.zones import ZoneError, read_zones_file, write_zones_file, zone_polygon
 from lumen.ingestion.video import VideoReader
 from lumen.schemas import Zone, ZoneKind, ZonesFile
 
 _WINDOW_TITLE = "Lumen zones"
 _DEFAULT_MAX_DISPLAY = (1280, 720)
+_KIND_CYCLE: tuple[ZoneKind, ...] = (
+    ZoneKind.WORK_AREA,
+    ZoneKind.RESTRICTED,
+    ZoneKind.WALKWAY,
+    ZoneKind.STATION,
+    ZoneKind.OTHER,
+)
 
 
 def _screen_budget() -> tuple[int, int]:
@@ -89,8 +96,24 @@ def _to_display_points(
 class _Draft:
     points: list[tuple[float, float]] = field(default_factory=list)
     zones: list[Zone] = field(default_factory=list)
+    current_kind: ZoneKind = ZoneKind.WORK_AREA
     message: str = "Left-click to add points; right-click or Enter to finish a zone."
     show_help: bool = True
+
+
+def _next_zone_identity(existing: list[Zone], kind: ZoneKind) -> tuple[str, str]:
+    used_ids = {zone.id for zone in existing}
+    prefix = "restricted" if kind is ZoneKind.RESTRICTED else "zone"
+    label_prefix = "Restricted" if kind is ZoneKind.RESTRICTED else "Zone"
+    number = 1
+    while f"{prefix}_{number}" in used_ids:
+        number += 1
+    return f"{prefix}_{number}", f"{label_prefix} {number}"
+
+
+def _cycle_kind(kind: ZoneKind) -> ZoneKind:
+    idx = _KIND_CYCLE.index(kind)
+    return _KIND_CYCLE[(idx + 1) % len(_KIND_CYCLE)]
 
 
 def draw_zones_interactive(
@@ -98,6 +121,8 @@ def draw_zones_interactive(
     video_path: Path,
     camera_id: str,
     out_path: Path,
+    initial_kind: ZoneKind = ZoneKind.WORK_AREA,
+    append: bool = False,
 ) -> ZonesFile | None:
     """Open the first video frame and let the user draw zones.
 
@@ -134,7 +159,21 @@ def draw_zones_interactive(
         else base
     )
 
-    draft = _Draft()
+    draft = _Draft(current_kind=initial_kind)
+    if append and out_path.exists():
+        existing = read_zones_file(out_path)
+        if existing.camera_id != camera_id:
+            raise ZoneError(
+                f"existing zones file {out_path} belongs to camera {existing.camera_id!r}, "
+                f"expected {camera_id!r}"
+            )
+        if tuple(existing.resolution) != (width, height):
+            raise ZoneError(
+                f"existing zones resolution {tuple(existing.resolution)} does not match "
+                f"video {(width, height)}"
+            )
+        draft.zones.extend(existing.zones)
+        draft.message = f"Loaded {len(existing.zones)} existing zone(s). Next kind: {initial_kind.value}."
     window = f"{_WINDOW_TITLE} - {camera_id}"
 
     def on_mouse(event: int, x: int, y: int, flags: int, param: object) -> None:
@@ -176,6 +215,9 @@ def draw_zones_interactive(
                 draft.message = "Reset."
             elif key == ord("h"):
                 draft.show_help = not draft.show_help
+            elif key == ord("k"):
+                draft.current_kind = _cycle_kind(draft.current_kind)
+                draft.message = f"Next zone kind: {draft.current_kind.value}"
             elif key in (10, 13, ord("n")):
                 if draft.points:
                     _finish_polygon(draft, camera_id, width, height)
@@ -213,14 +255,14 @@ def _finish_polygon(
     if len(draft.points) < 3:
         draft.message = "A zone needs at least three points."
         return False
-    number = len(draft.zones) + 1
+    zone_id, zone_name = _next_zone_identity(draft.zones, draft.current_kind)
     zone = Zone(
-        id=f"zone_{number}",
-        name=f"Zone {number}",
+        id=zone_id,
+        name=zone_name,
         camera_id=camera_id,
         resolution=(width, height),
         polygon=list(draft.points),
-        kind=ZoneKind.WORK_AREA,
+        kind=draft.current_kind,
     )
     try:
         zone_polygon(zone)
@@ -229,7 +271,7 @@ def _finish_polygon(
         return False
     draft.zones.append(zone)
     draft.points.clear()
-    draft.message = f"Added {zone.id}. Press s to save, or draw another zone."
+    draft.message = f"Added {zone.id} ({zone.kind.value}). Press s to save, or draw another zone."
     return True
 
 
@@ -254,17 +296,21 @@ def _render_canvas(
             native_size=(native_w, native_h),
         )
         overlay = canvas.copy()
-        cv2.fillPoly(overlay, [points], (40, 110, 40))
+        is_restricted = zone.kind is ZoneKind.RESTRICTED
+        fill_color = (20, 30, 170) if is_restricted else (40, 110, 40)
+        line_color = (0, 0, 255) if is_restricted else (0, 220, 0)
+        text_color = (220, 220, 255) if is_restricted else (220, 255, 220)
+        cv2.fillPoly(overlay, [points], fill_color)
         cv2.addWeighted(overlay, 0.22, canvas, 0.78, 0.0, canvas)
-        cv2.polylines(canvas, [points], True, (0, 220, 0), thickness)
+        cv2.polylines(canvas, [points], True, line_color, thickness)
         x, y = int(points[0][0]), int(points[0][1])
         cv2.putText(
             canvas,
-            f"{index}: {zone.id}",
+            f"{index}: {zone.id} [{zone.kind.value}]",
             (x + 4, max(18, y - 6)),
             font,
             scale,
-            (220, 255, 220),
+            text_color,
             thickness,
             cv2.LINE_AA,
         )
@@ -283,11 +329,16 @@ def _render_canvas(
     banner_height = int(86 * scale) if draft.show_help else int(34 * scale)
     cv2.rectangle(canvas, (0, 0), (width, banner_height), (18, 18, 20), cv2.FILLED)
     lines = [
-        f"Camera: {camera_id}  resolution: {native_w}x{native_h}  zones: {len(draft.zones)}",
+        (
+            f"Camera: {camera_id}  resolution: {native_w}x{native_h}  "
+            f"zones: {len(draft.zones)}  next kind: {draft.current_kind.value}"
+        ),
     ]
     if draft.show_help:
-        lines.append("Left-click point | right-click/Enter finish zone | s save | u undo | r reset")
-        lines.append("h toggle help | q/Esc cancel")
+        lines.append(
+            "Left-click point | right-click/Enter finish zone | k cycle kind | s save"
+        )
+        lines.append("u undo | r reset | h toggle help | q/Esc cancel")
     y = int(20 * scale)
     for line in lines:
         cv2.putText(

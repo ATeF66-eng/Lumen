@@ -14,6 +14,7 @@ from lumen.perception.phone import (
     hand_roi_region,
     nearest_wrist_association,
     nms_detections,
+    person_upper_region,
     phone_size_plausible,
     resolve_phone_mode,
     tile_regions,
@@ -259,6 +260,8 @@ def test_confirmation_tracks_are_independent() -> None:
         ("full_frame", True, "full_frame"),
         ("tiled", True, "tiled"),
         ("hand_roi", True, "hand_roi"),
+        ("person_upper", True, "person_upper"),
+        ("person_upper", False, "person_upper"),
         ("auto", True, "hand_roi"),
         ("auto", False, "tiled"),
     ],
@@ -398,3 +401,159 @@ def test_phone_only_modes_require_a_detector_phone_pass() -> None:
             wrist_distance_person_heights=0.35,
             min_wrist_visibility=0.5,
         )
+
+
+def test_per_track_confirmation_avoids_left_right_wrist_split() -> None:
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    person = _tracked_person()
+    pose = fake_keypoints(person.bbox, track_id=1)
+    left_wrist = next(pt for pt in pose.points if pt.name == "left_wrist")
+    right_wrist = next(pt for pt in pose.points if pt.name == "right_wrist")
+    assert left_wrist.x is not None and left_wrist.y is not None
+    assert right_wrist.x is not None and right_wrist.y is not None
+
+    near_left = phone(
+        (left_wrist.x - 4, left_wrist.y - 4, left_wrist.x + 4, left_wrist.y + 4),
+        confidence=0.8,
+    )
+    near_right = phone(
+        (right_wrist.x - 4, right_wrist.y - 4, right_wrist.x + 4, right_wrist.y + 4),
+        confidence=0.8,
+    )
+    detector = FakeDetector(
+        phone_targets={0: [near_left], 1: [near_right], 2: [near_left]}
+    )
+    stage = _stage(
+        detector,
+        PhoneDetectionConfig(
+            mode="tiled",
+            confirmation_hits=3,
+            confirmation_window=5,
+            confirm_per_track=True,
+        ),
+    )
+
+    confirmed = []
+    for idx in range(3):
+        dets, _ = stage.process(
+            frame=frame,
+            detections=[person],
+            keypoints=[pose],
+            frame_index=idx,
+            camera_id="cam01",
+        )
+        confirmed.append([d for d in dets if d.class_name == "cell phone"][0].phone_confirmation)
+
+    assert confirmed[0] is None
+    assert confirmed[1] is None
+    assert confirmed[2] is not None
+    assert confirmed[2].person_track_id == 1
+    assert confirmed[2].wrist == "left"
+    assert confirmed[2].hits == 3
+
+
+def test_overlapping_hand_rois_merge_into_single_pass_with_min_roi_px() -> None:
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    person = _tracked_person()
+    pose = fake_keypoints(person.bbox, track_id=1)
+    # Put both wrists close together so min_roi_px=128 crops overlap completely.
+    points = [
+        pt.model_copy(update={"x": 120.0, "y": 90.0, "visibility": 0.9})
+        if "wrist" in pt.name
+        else pt
+        for pt in pose.points
+    ]
+    pose = pose.model_copy(update={"points": points})
+    calls: list[tuple[int, int]] = []
+
+    class _CountingPhoneDetector:
+        def detect_phones(self, crop: np.ndarray, **kwargs: object) -> list[Detection]:
+            del kwargs
+            calls.append((crop.shape[1], crop.shape[0]))
+            return []
+
+    stage = PhoneDetectionStage(
+        config=PhoneDetectionConfig(
+            mode="hand_roi",
+            roi_factor=0.35,
+            min_roi_px=128,
+            merge_overlapping_rois=True,
+        ),
+        detector=FakeDetector(),
+        detector_config=DetectorConfig(),
+        phone_classes=("phone",),
+        pose_available=True,
+        wrist_distance_person_heights=0.35,
+        min_wrist_visibility=0.5,
+        phone_detector=_CountingPhoneDetector(),
+    )
+
+    stage.process(
+        frame=frame,
+        detections=[person],
+        keypoints=[pose],
+        frame_index=0,
+        camera_id="cam01",
+    )
+
+    assert len(calls) == 1
+    assert calls[0] == (128, 128)
+
+
+def test_person_upper_region_crops_head_torso_and_padded_arms() -> None:
+    region = person_upper_region(
+        (100.0, 40.0, 200.0, 240.0),
+        height_fraction=0.75,
+        pad_x=0.15,
+        frame_size=(640, 480),
+        min_size_px=0,
+    )
+    assert region == (85, 40, 215, 190)
+
+    padded = person_upper_region(
+        (100.0, 40.0, 140.0, 120.0),
+        height_fraction=0.75,
+        pad_x=0.15,
+        frame_size=(640, 480),
+        min_size_px=128,
+    )
+    assert padded is not None
+    assert padded[2] - padded[0] >= 128
+    assert padded[3] - padded[1] >= 128
+
+
+def test_person_upper_stage_runs_one_crop_per_tracked_person_and_confirms() -> None:
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    person = _tracked_person()
+    pose = fake_keypoints(person.bbox, track_id=1)
+    detector = FakeDetector(
+        phone_targets={idx: [phone((128.0, 98.0, 138.0, 108.0), confidence=0.8)] for idx in range(3)}
+    )
+    stage = _stage(
+        detector,
+        PhoneDetectionConfig(
+            mode="person_upper",
+            min_roi_px=0,
+            confirmation_hits=3,
+            confirmation_window=5,
+        ),
+    )
+
+    confirmed = None
+    for idx in range(3):
+        detections, elapsed_ms = stage.process(
+            frame=frame,
+            detections=[person],
+            keypoints=[pose],
+            frame_index=idx,
+            camera_id="cam01",
+        )
+        assert elapsed_ms is not None
+        phones_found = [d for d in detections if d.class_name == "cell phone"]
+        assert len(phones_found) == 1
+        confirmed = phones_found[0].phone_confirmation
+
+    assert confirmed is not None
+    assert confirmed.mode == "person_upper"
+    assert confirmed.person_track_id == 1
+    assert confirmed.hits == 3

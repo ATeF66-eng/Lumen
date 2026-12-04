@@ -15,9 +15,17 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from lumen.schemas import AuditEntry, Event, EventType, ReviewStatus, RunManifest, utcnow
+from lumen.schemas import (
+    AuditEntry,
+    Event,
+    EventType,
+    MachineStateRecord,
+    ReviewStatus,
+    RunManifest,
+    utcnow,
+)
 from lumen.storage.db import Database, StorageError
-from lumen.storage.models import AuditRow, ClipRow, EventRow, RunRow
+from lumen.storage.models import AuditRow, ClipRow, EventRow, MachineStateRow, RunRow
 
 
 class DuplicateRunError(StorageError):
@@ -545,3 +553,38 @@ class Repository:
             dry_run=dry_run,
             cutoff=cutoff,
         )
+
+    def save_machine_state(self, record: MachineStateRecord) -> MachineStateRecord:
+        """Persist one timestamped KAI machine-state telemetry record."""
+        now_iso = _iso(utcnow()) or ""
+        with self._database.session() as session:
+            session.add(
+                MachineStateRow(
+                    workstation_id=record.workstation_id,
+                    camera_id=record.camera_id,
+                    state=record.state.value,
+                    timestamp=_iso(record.timestamp) or now_iso,
+                    source=record.source,
+                    cycle_id=record.cycle_id,
+                    record_json=record.model_dump_json(),
+                    created_at=now_iso,
+                )
+            )
+        return record
+
+    def list_machine_states(
+        self,
+        *,
+        workstation_id: str | None = None,
+        limit: int = 100,
+    ) -> list[MachineStateRecord]:
+        """List stored machine-state telemetry records, newest timestamp first."""
+        stmt = select(MachineStateRow)
+        if workstation_id is not None:
+            stmt = stmt.where(MachineStateRow.workstation_id == workstation_id)
+        stmt = stmt.order_by(
+            MachineStateRow.timestamp.desc(), MachineStateRow.telemetry_id.desc()
+        ).limit(limit)
+        with self._database.session() as session:
+            rows = session.scalars(stmt).all()
+            return [MachineStateRecord.model_validate_json(row.record_json) for row in rows]

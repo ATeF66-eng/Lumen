@@ -716,6 +716,7 @@ The dashboard and API read the same repository. You can also review `events.json
 | `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
 | `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
 | `lumen run ... --preset balanced` | Apply a named tuning preset to the base config |
+| `lumen stream --source ... --camera-id ...` | Process a bounded live RTSP/HTTP stream or multi-frame source |
 | `lumen camera check --video ...` | Report camera quality, global motion, and recommendations |
 | `lumen bench --video ... --presets fast,balanced,accurate` | Compare presets and write `reports/bench.md` |
 | `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |
@@ -801,6 +802,7 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 
 - [PLAN.md](PLAN.md) - milestone plan and acceptance criteria
 - [DECISIONS.md](DECISIONS.md) - architecture decisions and assumptions
+- [docs/PROJECT_BLUEPRINT.md](docs/PROJECT_BLUEPRINT.md) - aligned KAI Human Intelligence Engine blueprint, datasets, and DoD status
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
 - [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits

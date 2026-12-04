@@ -33,6 +33,7 @@ Rules are built by `lumen.events.factory.build_rules`. A rule whose prerequisite
 omitted, so a run does not create empty evidence directories for it:
 
 - `zone_entry` requires zones with `emit_entry: true`.
+- `restricted_zone_entry` requires at least one enabled zone with `kind: restricted`.
 - `possible_phone_use` requires pose keypoints and at least one configured phone class.
 - `unexpected_absence` requires zones plus a workstation profile with `expected_occupancy`.
 - `inactivity_candidate` requires zones, an eligible workstation profile, and pose unless
@@ -48,6 +49,11 @@ events:
     enabled: true
     debounce_frames: 3
     hysteresis_frames: 3
+    cooldown_s: 10.0
+  restricted_zone_entry:
+    enabled: true
+    debounce_frames: 2
+    hysteresis_frames: 2
     cooldown_s: 10.0
   possible_phone_use:
     enabled: true
@@ -107,6 +113,22 @@ Use it for entry into a station or walkway. It is informational: being in a zone
 violation. Perspective, occlusion, and foot-point ambiguity can still produce a candidate. Draw
 zones in native pixels on the actual camera view; never rescale a zone silently.
 
+## 3a. `restricted_zone_entry`
+
+**Observes:** a tracked person whose bbox bottom-center foot point is inside an enabled zone with
+`kind: restricted` (even if `emit_entry: false`). When `restricted_zone_entry.enabled` is `true`,
+`zone_entry` automatically omits `kind: restricted` zones so entry produces a single event.
+
+- Scope: one event per temporary track and restricted zone.
+- Confidence: mean person-detection confidence, basis
+  `mean_person_detection_confidence`.
+- Defaults: 2-frame debounce, 2-frame hysteresis, 10 s cooldown.
+- Visual overlay: idle restricted polygons draw in amber and occupied ones in red with a
+  `[RESTRICTED]` suffix.
+
+Like all Lumen rules, this produces a reviewable candidate only and never triggers automated
+machine control or safety interlocks.
+
 ## 4. `possible_phone_use`
 
 **Observes:** a tracked person with a visible wrist and a temporally confirmed phone detection
@@ -134,7 +156,8 @@ The phone pass is selected by `perception.phone_detection.mode`:
 | --- | --- |
 | `full_frame` | Existing detector path; confirmation only. Conservative default. |
 | `tiled` | Overlapping phone-only tiles, native mapping, cross-tile NMS, `every_n_frames`. |
-| `hand_roi` | In-memory wrist crops of `roi_factor * person height`, phone-only pass, lower threshold. |
+| `hand_roi` | In-memory wrist crops of `roi_factor * person height` (merged when overlapping), phone-only pass. |
+| `person_upper` | In-memory upper-body crops (`upper_body_height_fraction` torso + padded arms), phone-only pass. |
 | `auto` | `hand_roi` when pose is enabled, otherwise `tiled`. |
 
 Phone-only passes run after tracking and, for hand ROI, after pose association. `every_n_frames`
@@ -181,7 +204,9 @@ visible in at least half the window when `require_pose` is true.
 - Confidence: `null`, basis `not_applicable`.
 - Defaults: disabled, 60.0 s threshold, 0.01 person-heights/s, 60 s cooldown, pose required.
 - Exclusions: the profile must not set `stationary_task: true` or `allowed_wait: true`, and must not
-  disable the rule through `rule_overrides`.
+  disable the rule through `rule_overrides`. When `context.machine_telemetry_file` reports a
+  timestamped wait state (`waiting`, `idle`, `maintenance`, `fault`, `off`) for that workstation, the
+  window resets and inactivity is suppressed until telemetry returns to `running`.
 - Reset: a detection gap longer than 1.5 frame intervals or leaving the station restarts the
   window.
 

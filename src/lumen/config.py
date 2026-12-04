@@ -30,10 +30,12 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shapely.geometry import Polygon
 
+from lumen.context.telemetry import TelemetryError, read_machine_telemetry_file
 from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
     SCHEMA_VERSION,
     CameraMetadata,
+    MachineTelemetryFile,
     SchemaVersion,
     WorkstationProfile,
     ZonesFile,
@@ -165,13 +167,15 @@ class PhoneDetectionConfig(_ConfigModel):
     """Phone-only detection passes, confirmation, and plausibility settings.
 
     ``full_frame`` keeps the existing detector path unless ``model`` is set to a dedicated
-    phone-only checkpoint. ``tiled`` and ``hand_roi`` run after person tracking; hand ROI
-    additionally requires pose so wrist locations are available. ``auto`` resolves to hand ROI
-    when pose is enabled and tiled otherwise. Crops are memory-only and are never written to disk.
-    ``every_n_frames`` applies to the phone-only passes, not full-frame on the main detector.
+    phone-only checkpoint. ``tiled``, ``hand_roi``, and ``person_upper`` run after person
+    tracking; ``hand_roi`` additionally requires pose so wrist locations are available, while
+    ``person_upper`` crops each tracked person's upper torso, head, and hands for full context.
+    ``auto`` resolves to hand ROI when pose is enabled and tiled otherwise. Crops are memory-only
+    and are never written to disk. ``every_n_frames`` applies to the phone-only passes, not
+    full-frame on the main detector.
     """
 
-    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] = "full_frame"
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper", "auto"] = "full_frame"
     model: str | None = None
     backend: Literal["yolo", "fake"] | None = None
     imgsz: int | None = Field(default=None, ge=32)
@@ -185,6 +189,11 @@ class PhoneDetectionConfig(_ConfigModel):
     overlap: float = Field(default=0.2, ge=0.0, lt=1.0)
     every_n_frames: int = Field(default=1, ge=1)
     roi_factor: float = Field(default=0.35, gt=0.0, le=2.0)
+    min_roi_px: int = Field(default=128, ge=0)
+    upper_body_height_fraction: float = Field(default=0.75, gt=0.0, le=1.0)
+    upper_body_pad_x: float = Field(default=0.15, ge=0.0, le=1.0)
+    merge_overlapping_rois: bool = True
+    confirm_per_track: bool = True
     hand_roi_confidence: float = Field(default=0.20, ge=0.0, le=1.0)
     confirmation_hits: int = Field(default=3, ge=1)
     confirmation_window: int = Field(default=5, ge=1)
@@ -375,6 +384,15 @@ class ZoneEntryConfig(_ConfigModel):
     cooldown_s: float = Field(default=10.0, ge=0.0)
 
 
+class RestrictedZoneEntryConfig(_ConfigModel):
+    """Restricted-zone entry rule parameters. Produces reviewable candidates only."""
+
+    enabled: bool = True
+    debounce_frames: int = Field(default=2, ge=1)
+    hysteresis_frames: int = Field(default=2, ge=0)
+    cooldown_s: float = Field(default=10.0, ge=0.0)
+
+
 class PhoneUseConfig(_ConfigModel):
     """Possible-phone-use rule parameters. This is a candidate, not a conclusion."""
 
@@ -447,6 +465,9 @@ class EventsConfig(_ConfigModel):
     """All rule parameters."""
 
     zone_entry: ZoneEntryConfig = Field(default_factory=ZoneEntryConfig)
+    restricted_zone_entry: RestrictedZoneEntryConfig = Field(
+        default_factory=RestrictedZoneEntryConfig
+    )
     possible_phone_use: PhoneUseConfig = Field(default_factory=PhoneUseConfig)
     unexpected_absence: AbsenceConfig = Field(default_factory=AbsenceConfig)
     inactivity_candidate: InactivityConfig = Field(default_factory=InactivityConfig)
@@ -510,10 +531,11 @@ class LoggingConfig(_ConfigModel):
 
 
 class ContextConfig(_ConfigModel):
-    """Optional zone and workstation files referenced by a run configuration."""
+    """Optional zone, workstation, and telemetry files referenced by a run configuration."""
 
     zones_file: Path | None = None
     workstation_files: list[Path] = Field(default_factory=list)
+    machine_telemetry_file: Path | None = None
 
 
 class PreprocessConfig(_ConfigModel):
@@ -658,7 +680,7 @@ class FeaturePreset(_ConfigModel):
 class PhoneDetectionPreset(_ConfigModel):
     """Optional phone-detection overrides in a named preset."""
 
-    mode: Literal["full_frame", "tiled", "hand_roi", "auto"] | None = None
+    mode: Literal["full_frame", "tiled", "hand_roi", "person_upper", "auto"] | None = None
     model: str | None = None
     backend: Literal["yolo", "fake"] | None = None
     imgsz: int | None = Field(default=None, ge=32)
@@ -669,6 +691,11 @@ class PhoneDetectionPreset(_ConfigModel):
     overlap: float | None = Field(default=None, ge=0.0, lt=1.0)
     every_n_frames: int | None = Field(default=None, ge=1)
     roi_factor: float | None = Field(default=None, gt=0.0, le=2.0)
+    min_roi_px: int | None = Field(default=None, ge=0)
+    upper_body_height_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
+    upper_body_pad_x: float | None = Field(default=None, ge=0.0, le=1.0)
+    merge_overlapping_rois: bool | None = None
+    confirm_per_track: bool | None = None
     hand_roi_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     confirmation_hits: int | None = Field(default=None, ge=1)
     confirmation_window: int | None = Field(default=None, ge=1)
@@ -725,12 +752,28 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("LUMEN_DATABASE_URL", "DATABASE_URL"),
     )
     api_key: SecretStr | None = None
+    viewer_api_key: SecretStr | None = None
+    reviewer_api_key: SecretStr | None = None
+    admin_api_key: SecretStr | None = None
     output_dir: Path = Path("outputs")
     host: str = "127.0.0.1"
     port: int = 8000
     dashboard_port: int = 8501
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"
+
+    @property
+    def has_auth_configured(self) -> bool:
+        """Return true when at least one API key (single or role-scoped) is set."""
+        return any(
+            key is not None
+            for key in (
+                self.api_key,
+                self.viewer_api_key,
+                self.reviewer_api_key,
+                self.admin_api_key,
+            )
+        )
 
 
 @lru_cache(maxsize=1)
@@ -751,6 +794,8 @@ class LoadedConfig:
     workstations: tuple[WorkstationProfile, ...]
     workstation_paths: tuple[Path, ...]
     config_text: str | None = None
+    machine_telemetry: MachineTelemetryFile | None = None
+    machine_telemetry_path: Path | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -864,25 +909,35 @@ def with_config(
     return LoadedConfig(
         config=config,
         path=loaded.path,
-        config_hash=_config_hash(config, loaded.zones, loaded.workstations),
+        config_hash=_config_hash(
+            config,
+            loaded.zones,
+            loaded.workstations,
+            loaded.machine_telemetry,
+        ),
         zones=loaded.zones,
         zones_path=loaded.zones_path,
         workstations=loaded.workstations,
         workstation_paths=loaded.workstation_paths,
         config_text=render_config_text(config, comment=comment),
+        machine_telemetry=loaded.machine_telemetry,
+        machine_telemetry_path=loaded.machine_telemetry_path,
     )
 
 
 def _config_hash(
     config: AppConfig,
     zones: ZonesFile | None,
-    workstations: list[WorkstationProfile],
+    workstations: list[WorkstationProfile] | tuple[WorkstationProfile, ...],
+    machine_telemetry: MachineTelemetryFile | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "config": config.model_dump(mode="json"),
         "zones": zones.model_dump(mode="json") if zones is not None else None,
         "workstations": [profile.model_dump(mode="json") for profile in workstations],
     }
+    if machine_telemetry is not None:
+        payload["machine_telemetry"] = machine_telemetry.model_dump(mode="json")
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -970,13 +1025,25 @@ def load_config(
     if len(ids) != len(set(ids)):
         raise ConfigError("workstation ids must be unique across configured files")
 
+    machine_telemetry_path = _resolve_path(base_dir, config.context.machine_telemetry_file)
+    machine_telemetry: MachineTelemetryFile | None = None
+    if machine_telemetry_path is not None:
+        if check_files and not machine_telemetry_path.exists():
+            raise ConfigError(
+                f"machine telemetry file does not exist: {machine_telemetry_path}"
+            )
+        try:
+            machine_telemetry = read_machine_telemetry_file(machine_telemetry_path)
+        except TelemetryError as exc:
+            raise ConfigError(str(exc)) from exc
+
     if preset is not None:
         config = apply_preset(config, preset)
 
     return LoadedConfig(
         config=config,
         path=config_path,
-        config_hash=_config_hash(config, zones, workstations),
+        config_hash=_config_hash(config, zones, workstations, machine_telemetry),
         zones=zones,
         zones_path=zones_path,
         workstations=tuple(workstations),
@@ -992,4 +1059,6 @@ def load_config(
             if preset is not None
             else None
         ),
+        machine_telemetry=machine_telemetry,
+        machine_telemetry_path=machine_telemetry_path,
     )

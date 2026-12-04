@@ -9,10 +9,25 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 
 from lumen import __version__
-from lumen.api.auth import authenticated_actor, require_api_key
-from lumen.api.schemas import EventListResponse, HealthResponse, ReviewRequest, ReviewResponse
+from lumen.api.auth import ApiRole, require_role
+from lumen.api.schemas import (
+    EventListResponse,
+    HealthResponse,
+    MachineTelemetryListResponse,
+    PurgeRequest,
+    PurgeResponse,
+    ReviewRequest,
+    ReviewResponse,
+)
 from lumen.config import Settings, get_settings
-from lumen.schemas import AuditEntry, Event, EventType, ReviewStatus, RunManifest
+from lumen.schemas import (
+    AuditEntry,
+    Event,
+    EventType,
+    MachineStateRecord,
+    ReviewStatus,
+    RunManifest,
+)
 from lumen.storage import (
     DuplicateRunError,
     EventFilter,
@@ -45,7 +60,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.repository = resolved_repository
 
-    if resolved_settings.api_key is None:
+    if not resolved_settings.has_auth_configured:
         logger.warning("LUMEN_API_KEY is not set; the local API is unauthenticated")
 
     @app.get("/health", response_model=HealthResponse)
@@ -64,7 +79,7 @@ def create_app(
     def create_run(
         manifest: RunManifest,
         request: Request,
-        _: None = Depends(require_api_key),
+        _: str = Depends(require_role(ApiRole.ADMIN)),
     ) -> RunManifest:
         settings_value: Settings = request.app.state.settings
         output_root = settings_value.output_dir.resolve()
@@ -94,7 +109,7 @@ def create_app(
         run_id: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
-        _: None = Depends(require_api_key),
+        _: str = Depends(require_role(ApiRole.VIEWER)),
     ) -> EventListResponse:
         items, total = request.app.state.repository.list_events(
             EventFilter(
@@ -114,7 +129,7 @@ def create_app(
     def get_event(
         event_id: str,
         request: Request,
-        _: None = Depends(require_api_key),
+        _: str = Depends(require_role(ApiRole.VIEWER)),
     ) -> Event:
         event = request.app.state.repository.get_event(event_id)
         if event is None:
@@ -128,7 +143,7 @@ def create_app(
     def list_audit(
         event_id: str,
         request: Request,
-        _: None = Depends(require_api_key),
+        _: str = Depends(require_role(ApiRole.VIEWER)),
     ) -> list[AuditEntry]:
         try:
             return request.app.state.repository.list_audit(event_id)
@@ -143,7 +158,7 @@ def create_app(
         event_id: str,
         body: ReviewRequest,
         request: Request,
-        actor: str = Depends(authenticated_actor),
+        actor: str = Depends(require_role(ApiRole.REVIEWER)),
     ) -> ReviewResponse:
         try:
             event, audit = request.app.state.repository.review_event(
@@ -168,7 +183,7 @@ def create_app(
     def get_clip(
         clip_id: str,
         request: Request,
-        _: None = Depends(require_api_key),
+        _: str = Depends(require_role(ApiRole.VIEWER)),
     ) -> FileResponse:
         clip = request.app.state.repository.get_clip(clip_id)
         if clip is None:
@@ -183,5 +198,52 @@ def create_app(
                 detail=f"clip file not found: {clip_id}",
             )
         return FileResponse(path, media_type="video/mp4")
+
+    @app.post("/retention/purge", response_model=PurgeResponse)
+    def purge_retention(
+        body: PurgeRequest,
+        request: Request,
+        actor: str = Depends(require_role(ApiRole.ADMIN)),
+    ) -> PurgeResponse:
+        result = request.app.state.repository.purge(
+            body.older_than_days,
+            dry_run=body.dry_run,
+            actor=actor,
+        )
+        return PurgeResponse(
+            dry_run=result.dry_run,
+            older_than_days=body.older_than_days,
+            cutoff=result.cutoff,
+            events=result.events,
+            clips=result.clips,
+            keyframes=result.keyframes,
+            missing_files=result.missing_files,
+            unsafe_paths=result.unsafe_paths,
+        )
+
+    @app.post(
+        "/telemetry/machine-state",
+        response_model=MachineStateRecord,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def ingest_machine_state(
+        record: MachineStateRecord,
+        request: Request,
+        _: str = Depends(require_role(ApiRole.ADMIN)),
+    ) -> MachineStateRecord:
+        return request.app.state.repository.save_machine_state(record)
+
+    @app.get("/telemetry/machine-states", response_model=MachineTelemetryListResponse)
+    def list_machine_states(
+        request: Request,
+        workstation_id: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        _: str = Depends(require_role(ApiRole.VIEWER)),
+    ) -> MachineTelemetryListResponse:
+        items = request.app.state.repository.list_machine_states(
+            workstation_id=workstation_id,
+            limit=limit,
+        )
+        return MachineTelemetryListResponse(items=items)
 
     return app
