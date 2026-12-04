@@ -22,6 +22,7 @@ from kai_dashboard.components.mockdata import (
     STATUS_LEGEND,
     build_candidate_frame,
     build_decision_frame,
+    candidate_column_config,
     candidate_status_label,
     mock_data_notice,
     render_candidate_detail,
@@ -113,6 +114,7 @@ def _render_queue(
                 build_candidate_frame(queue, cameras, zones),
                 row_ids=[candidate.event_id for candidate in queue],
                 key=_QUEUE_KEY,
+                columns=candidate_column_config(),
                 height=280,
                 empty_title="No event candidates",
                 empty_description=(

@@ -431,9 +431,13 @@ span.stMarkdownBadge {
   color: var(--lumen-blue-ink);
 }
 
-/* Allow horizontal scrolling inside data tables so the rightmost column is
-   never clipped by the container overflow rule in design/tokens.css. */
+/* Keep stDataFrame overflow visible so the floating toolbar is not clipped by
+   design/tokens.css, and allow horizontal scrolling on stDataFrameResizable. */
 [data-testid="stDataFrame"] {
+  overflow: visible;
+}
+
+[data-testid="stDataFrameResizable"] {
   overflow-x: auto;
 }
 

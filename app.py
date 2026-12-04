@@ -133,7 +133,7 @@ def main() -> None:
         page_title=settings.product_name,
         page_icon=settings.page_icon,
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",
     )
 
     problems = validate_settings(settings)

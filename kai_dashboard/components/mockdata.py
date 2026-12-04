@@ -9,7 +9,7 @@ for a live observation.
 from __future__ import annotations
 
 from html import escape
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import pandas as pd
 import streamlit as st
@@ -30,6 +30,7 @@ __all__ = [
     "STATUS_LEGEND",
     "build_candidate_frame",
     "build_decision_frame",
+    "candidate_column_config",
     "candidate_status_label",
     "candidate_status_tone",
     "mock_data_notice",
@@ -180,6 +181,30 @@ def build_candidate_frame(
         for candidate in candidates
     ]
     return pd.DataFrame(rows, columns=list(CANDIDATE_TABLE_COLUMNS))
+
+
+def candidate_column_config() -> dict[str, Any]:
+    """Return explicit column widths for the candidate table.
+
+    Every column in :data:`CANDIDATE_TABLE_COLUMNS` remains visible; explicit
+    widths keep status labels such as ``"Confirmed by reviewer"`` and
+    ``"Dismissed by reviewer"`` from being clipped mid-word.
+    """
+
+    return {
+        "Event": st.column_config.TextColumn("Event", width=96),
+        "Rule": st.column_config.TextColumn("Rule", width=230),
+        "Camera": st.column_config.TextColumn("Camera", width=185),
+        "Zone": st.column_config.TextColumn("Zone", width=140),
+        "Timestamp": st.column_config.TextColumn("Timestamp", width=175),
+        "Confidence": st.column_config.NumberColumn("Confidence", width=105),
+        "Track reference": st.column_config.TextColumn("Track reference", width=130),
+        "Status": st.column_config.TextColumn("Status", width=205),
+        "Data source": st.column_config.TextColumn("Data source", width=115),
+        "Reviewer": st.column_config.TextColumn("Reviewer", width=120),
+        "Decision time": st.column_config.TextColumn("Decision time", width=175),
+        "Rationale": st.column_config.TextColumn("Rationale", width=360),
+    }
 
 
 def build_decision_frame(candidates: Sequence[EventCandidate]) -> pd.DataFrame:

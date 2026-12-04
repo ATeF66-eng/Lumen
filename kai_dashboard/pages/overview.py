@@ -18,6 +18,7 @@ from kai_dashboard.components.mockdata import (
     MOCK_DATA_LABEL,
     MOCK_DATA_STATUS_LABEL,
     build_candidate_frame,
+    candidate_column_config,
     mock_data_notice,
 )
 from kai_dashboard.components.page import render_page_header, render_standard_section
@@ -189,6 +190,7 @@ def render_with_repository(repository: DashboardRepository) -> None:
         with body:
             data_table(
                 frame,
+                columns=candidate_column_config(),
                 key=_RECENT_TABLE_KEY,
                 height=260,
                 empty_title="No event candidates",
