@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
@@ -30,7 +30,6 @@ __all__ = [
     "SpacingTokens",
     "StatusTone",
     "TypographyTokens",
-    "brand_tokens",
     "css_custom_properties",
     "status_color",
 ]
@@ -51,12 +50,6 @@ _COLOR: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["color"]))
 _FONT: Final[dict[str, Any]] = dict(_BRAND["font"])
 _RADIUS: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["radius"]))
 _SPACE: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["space"]))
-
-
-def brand_tokens() -> Mapping[str, Any]:
-    """Return the raw Brand Kit token document as an immutable read-only view."""
-
-    return MappingProxyType(_BRAND)
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,16 +166,6 @@ class DesignTokens:
     typography: TypographyTokens = TypographyTokens()
     spacing: SpacingTokens = SpacingTokens()
     radius: RadiusTokens = RadiusTokens()
-
-    def as_flat_mapping(self) -> Mapping[str, str]:
-        """Flatten every token to a ``group.name -> value`` mapping."""
-
-        flat: dict[str, str] = {}
-        for group in fields(self):
-            group_value = getattr(self, group.name)
-            for token in fields(group_value):
-                flat[f"{group.name}.{token.name}"] = str(getattr(group_value, token.name))
-        return MappingProxyType(flat)
 
 
 DESIGN_TOKENS: Final[DesignTokens] = DesignTokens()

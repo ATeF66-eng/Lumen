@@ -15,7 +15,6 @@ import streamlit as st
 
 from kai_dashboard.components.kpi import KpiCard, kpi_row
 from kai_dashboard.components.mockdata import (
-    MOCK_DATA_LABEL,
     MOCK_DATA_STATUS_LABEL,
     build_candidate_frame,
     candidate_column_config,

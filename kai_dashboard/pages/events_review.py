@@ -17,7 +17,6 @@ import streamlit as st
 
 from kai_dashboard.components.emptystate import empty_state
 from kai_dashboard.components.mockdata import (
-    MOCK_DATA_LABEL,
     MOCK_DATA_STATUS_LABEL,
     STATUS_LEGEND,
     build_candidate_frame,
