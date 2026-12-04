@@ -1,5 +1,17 @@
 """Offline synthetic demo and multi-camera Demo Mode seeding."""
 
+from lumen.demo.notifications import (
+    DEFAULT_NOTIFICATION_FEED_PATH,
+    ConsoleNotificationBackend,
+    DeliveryResult,
+    FileFeedNotificationBackend,
+    NotificationBackend,
+    NotificationDispatcher,
+    NotificationFeedRecord,
+    TelegramNotificationBackend,
+    build_phone_preview_html,
+    read_notification_feed,
+)
 from lumen.demo.scenario import DemoError, DemoResult, run_demo
 from lumen.demo.seed import (
     DEFAULT_DEMO_MANIFEST,
@@ -31,6 +43,7 @@ from lumen.demo.templates import (
 
 __all__ = [
     "DEFAULT_DEMO_MANIFEST",
+    "DEFAULT_NOTIFICATION_FEED_PATH",
     "DEMO_CAMERA_ID",
     "DEMO_DURATION_S",
     "DEMO_FPS",
@@ -39,17 +52,26 @@ __all__ = [
     "DEMO_WIDTH",
     "DEMO_ZONE_POLYGON",
     "SEVERITY_BY_EVENT_TYPE",
+    "ConsoleNotificationBackend",
+    "DeliveryResult",
     "DemoCameraSpec",
     "DemoError",
     "DemoManifest",
     "DemoResult",
     "DemoSeedCameraResult",
     "DemoSeedSession",
+    "FileFeedNotificationBackend",
     "LanguageCode",
+    "NotificationBackend",
+    "NotificationDispatcher",
+    "NotificationFeedRecord",
     "RenderedAlertMessage",
+    "TelegramNotificationBackend",
     "build_detection_script",
+    "build_phone_preview_html",
     "format_alert_message",
     "load_demo_manifest",
+    "read_notification_feed",
     "render_source_video",
     "run_demo",
     "seed_demo_manifest",

@@ -655,3 +655,22 @@ centralized severity mapping (`high` for `restricted_zone_entry`, `medium` for p
 popups as the shared demo clock advances, opens the head-blurred evidence clip and keyframes inline,
 and writes `Confirm` / `Dismiss` / `Uncertain` decisions with mandatory rationale directly into
 `Repository.review_event`.
+
+
+## D-047 - Pluggable Demo Mode notification interface and mobile preview (D3)
+
+- Date: 2026-12-05
+- Status: accepted
+
+`src/lumen/demo/notifications.py` introduces a `NotificationBackend` protocol and
+`NotificationDispatcher` decoupled from the dashboard UI, with three concrete backends:
+
+1. `ConsoleNotificationBackend` — formatted candidate log/stream preview.
+2. `FileFeedNotificationBackend` — append-only JSONL feed (`outputs/demo_seed/notifications_feed.jsonl`)
+   read back by Alert Center.
+3. `TelegramNotificationBackend` — optional Telegram Bot API client strictly **OFF by default**,
+   requiring both explicit opt-in (`enabled=True`) and `LUMEN_TELEGRAM_BOT_TOKEN` +
+   `LUMEN_TELEGRAM_CHAT_ID` environment variables before making any HTTP call.
+
+`build_phone_preview_html` renders a Brand-Kit mobile messenger card supporting English (LTR) and
+Arabic (RTL) with mandatory `DEMO REPLAY` and candidate-for-review framing inside Alert Center.

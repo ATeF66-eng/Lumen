@@ -901,6 +901,8 @@ Deliverables:
 
 ### D3 - Notification Preview & Pluggable Dispatch Interface
 
+Status: complete on 2026-12-05 (D-047).
+
 Deliverables:
 
 - Clean notification backend interface in `src/lumen/demo/notifications.py`:

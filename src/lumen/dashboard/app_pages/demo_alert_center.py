@@ -6,6 +6,7 @@ import html
 
 import streamlit as st
 
+import lumen.demo.notifications as demo_notifications
 from lumen.dashboard.components import (
     KpiCard,
     empty_state,
@@ -31,6 +32,14 @@ from lumen.dashboard.demo_data import (
 )
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.demo.notifications import (
+    ConsoleNotificationBackend,
+    FileFeedNotificationBackend,
+    NotificationDispatcher,
+    TelegramNotificationBackend,
+    build_phone_preview_html,
+    read_notification_feed,
+)
 from lumen.demo.templates import format_alert_message
 from lumen.schemas import ReviewStatus
 from lumen.storage import Repository, StoredRun
@@ -183,6 +192,97 @@ def _render_evidence_and_review(
                             f"Candidate {event.event_id} marked {target_status.value}."
                         )
                         st.rerun()
+
+
+def _render_notification_preview(
+    item: DemoTimelineEvent,
+    language_choice: str,
+) -> None:
+    preview_lang = "ar" if language_choice == "ar" else "en"
+    with panel(
+        "Notification preview & dispatch channels",
+        eyebrow="SIMULATED / DEMO REPLAY · Channel preview",
+        description=(
+            "Phone-style rendering of bilingual candidate notifications. "
+            "Telegram dispatch stays OFF by default unless explicitly enabled with env credentials."
+        ),
+        key="demo_notification_preview_panel",
+    ):
+        left, right = st.columns([1.0, 1.05], gap="large")
+        with left:
+            lang_override = st.radio(
+                "Preview language",
+                options=["en", "ar"],
+                index=0 if preview_lang == "en" else 1,
+                format_func=lambda code: "English" if code == "en" else "Arabic (RTL)",
+                horizontal=True,
+                key="demo_notify_preview_lang",
+            )
+            preview_msg = format_alert_message(
+                item.event,
+                display_name=item.display_name,
+                area=item.area,
+                language="ar" if lang_override == "ar" else "en",
+            )
+            use_console = st.checkbox(
+                "Console backend",
+                value=True,
+                key="demo_notify_console",
+            )
+            use_file_feed = st.checkbox(
+                "In-dashboard file feed (`notifications_feed.jsonl`)",
+                value=True,
+                key="demo_notify_file_feed",
+            )
+            use_telegram = st.checkbox(
+                "Telegram Bot API (OFF by default — env token)",
+                value=False,
+                key="demo_notify_telegram",
+            )
+            tg_backend = TelegramNotificationBackend(enabled=use_telegram)
+            if use_telegram and not tg_backend.configured:
+                st.caption(
+                    "Telegram env vars unset (`LUMEN_TELEGRAM_BOT_TOKEN`, `LUMEN_TELEGRAM_CHAT_ID`); "
+                    "dispatch will safely skip."
+                )
+
+            if st.button(
+                "Dispatch notification preview",
+                key="demo_notify_dispatch_btn",
+                width="stretch",
+            ):
+                dispatcher = NotificationDispatcher(
+                    [
+                        ConsoleNotificationBackend(enabled=use_console),
+                        FileFeedNotificationBackend(
+                            demo_notifications.DEFAULT_NOTIFICATION_FEED_PATH,
+                            enabled=use_file_feed,
+                        ),
+                        tg_backend,
+                    ]
+                )
+                results = dispatcher.dispatch(preview_msg, simulated=True)
+                st.session_state["demo_notify_last_results"] = [
+                    f"{res.backend}: {res.status} ({res.detail})" for res in results
+                ]
+
+            last_results = st.session_state.get("demo_notify_last_results")
+            if last_results:
+                for line in last_results:
+                    st.caption(line)
+
+        with right:
+            feed_entries = read_notification_feed(
+                demo_notifications.DEFAULT_NOTIFICATION_FEED_PATH,
+                limit=5,
+            )
+            st.html(
+                build_phone_preview_html(
+                    preview_msg,
+                    simulated=True,
+                    feed_entries=feed_entries,
+                )
+            )
 
 
 def render() -> None:
@@ -399,6 +499,8 @@ def render() -> None:
     run_by_id = {tile.run_id: tile.stored_run for tile in tiles}
     with detail_col:
         _render_evidence_and_review(repository, selected_item, run_by_id, language_choice)
+
+    _render_notification_preview(selected_item, language_choice)
 
 
 if __name__ == "__main__":
