@@ -166,8 +166,11 @@ def test_every_reviewed_candidate_names_its_reviewer() -> None:
 
 def test_evidence_references_are_placeholders_only() -> None:
     for candidate in build_mock_dataset().candidates:
-        assert "placeholder" in candidate.evidence_ref.lower()
-        assert candidate.evidence_ref.startswith("Evidence clip placeholder")
+        assert "unavailable" in candidate.evidence_ref.lower()
+        assert candidate.evidence_ref.startswith(
+            "Evidence clip unavailable (object storage not connected)"
+        )
+        assert candidate.event_id in candidate.evidence_ref
 
 
 # --------------------------------------------------------------------------- #
@@ -182,7 +185,7 @@ def _candidate(**overrides: object) -> EventCandidate:
         "timestamp": "2026-11-29T06:00:00Z",
         "confidence": 0.5,
         "track_ref": "T-0001",
-        "evidence_ref": "Evidence clip placeholder EV-9000",
+        "evidence_ref": "Evidence clip unavailable (object storage not connected) — EV-9000",
     }
     base.update(overrides)
     return EventCandidate(**base)  # type: ignore[arg-type]

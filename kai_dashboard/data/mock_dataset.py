@@ -204,7 +204,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T06:42:18Z",
             confidence=0.94,
             track_ref="T-0412",
-            evidence_ref="Evidence clip placeholder EV-1001 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1001",
         ),
         EventCandidate(
             event_id="EV-1002",
@@ -214,7 +214,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T06:58:03Z",
             confidence=0.88,
             track_ref="T-0418",
-            evidence_ref="Evidence clip placeholder EV-1002 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1002",
         ),
         EventCandidate(
             event_id="EV-1003",
@@ -224,7 +224,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T07:05:41Z",
             confidence=0.81,
             track_ref="T-0431",
-            evidence_ref="Evidence clip placeholder EV-1003 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1003",
         ),
         EventCandidate(
             event_id="EV-1004",
@@ -234,7 +234,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T07:19:56Z",
             confidence=0.76,
             track_ref="T-0447",
-            evidence_ref="Evidence clip placeholder EV-1004 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1004",
         ),
         EventCandidate(
             event_id="EV-1005",
@@ -244,7 +244,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T07:33:12Z",
             confidence=0.69,
             track_ref="T-0452",
-            evidence_ref="Evidence clip placeholder EV-1005 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1005",
         ),
         EventCandidate(
             event_id="EV-1006",
@@ -254,7 +254,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T07:48:30Z",
             confidence=0.92,
             track_ref="T-0463",
-            evidence_ref="Evidence clip placeholder EV-1006 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1006",
         ),
         EventCandidate(
             event_id="EV-1007",
@@ -264,7 +264,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T08:02:47Z",
             confidence=0.87,
             track_ref="T-0471",
-            evidence_ref="Evidence clip placeholder EV-1007 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1007",
             status="confirmed",
             reviewer="Reviewer A",
             decision_time="2026-11-29T08:14:05Z",
@@ -281,7 +281,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T08:21:09Z",
             confidence=0.73,
             track_ref="T-0485",
-            evidence_ref="Evidence clip placeholder EV-1008 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1008",
         ),
         EventCandidate(
             event_id="EV-1009",
@@ -291,7 +291,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T08:37:55Z",
             confidence=0.85,
             track_ref="T-0490",
-            evidence_ref="Evidence clip placeholder EV-1009 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1009",
         ),
         EventCandidate(
             event_id="EV-1010",
@@ -301,7 +301,7 @@ def build_mock_dataset() -> MockDataset:
             timestamp="2026-11-29T08:52:26Z",
             confidence=0.64,
             track_ref="T-0502",
-            evidence_ref="Evidence clip placeholder EV-1010 (object storage not connected)",
+            evidence_ref="Evidence clip unavailable (object storage not connected) — EV-1010",
             status="dismissed",
             reviewer="Reviewer B",
             decision_time="2026-11-29T09:03:10Z",

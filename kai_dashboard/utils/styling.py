@@ -434,6 +434,70 @@ span.stMarkdownBadge {
 .kai-empty--critical .kai-empty__marker {
   background: var(--lumen-coral-ink);
 }
+
+/* Focus-visible ring for sidebar nav links, table toolbar buttons, and text input containers. */
+[data-testid="stSidebarNavLink"]:focus-visible,
+[data-testid="stElementToolbarButton"] button:focus-visible,
+[data-testid="stBaseButton-elementToolbar"]:focus-visible,
+[data-testid="stTextInput"] [data-testid="stTextInputRootElement"]:has(:focus-visible) {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+/* Allow metric labels to wrap without ellipsis and stack metric columns below 900px. */
+[data-testid="stMetricLabel"],
+[data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"],
+[data-testid="stMetricLabel"] p {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+}
+
+@media (max-width: 900px) {
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
+    flex-direction: column;
+  }
+
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+/* Mobile (max-width 640px): 44px touch targets without changing toolbar button visual size. */
+@media (max-width: 640px) {
+  [data-testid="stSidebarNavLink"] {
+    min-height: 44px;
+  }
+
+  [data-testid="stExpandSidebarButton"],
+  [data-testid="stSidebarCollapseButton"] button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  [data-testid="stTextInput"] [data-testid="stTextInputRootElement"],
+  [data-testid="stTextInput"] [data-testid="stTextInputField"] {
+    min-height: 44px;
+  }
+
+  [data-testid="stElementToolbarButton"] button,
+  [data-testid="stBaseButton-elementToolbar"] {
+    position: relative;
+  }
+
+  [data-testid="stElementToolbarButton"] button::after,
+  [data-testid="stBaseButton-elementToolbar"]::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
 """
 
 
