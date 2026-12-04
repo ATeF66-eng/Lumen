@@ -419,6 +419,20 @@ class Repository:
             ).all()
             return [_audit_model(row) for row in rows]
 
+    def list_recent_audit(
+        self,
+        *,
+        limit: int = 200,
+        action: str | None = None,
+    ) -> list[AuditEntry]:
+        """Return recent audit entries across all events and purge actions, newest first."""
+        with self._database.session() as session:
+            statement = select(AuditRow).order_by(AuditRow.audit_id.desc()).limit(limit)
+            if action is not None:
+                statement = statement.where(AuditRow.action == action)
+            rows = session.scalars(statement).all()
+            return [_audit_model(row) for row in rows]
+
     def get_clip(self, clip_id: str) -> StoredClip | None:
         """Return one evidence clip and its run root."""
         with self._database.session() as session:

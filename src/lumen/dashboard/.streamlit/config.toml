@@ -1,0 +1,80 @@
+# Lumen — Streamlit theme
+#
+# Applies the Lumen Brand Kit v1.0 (light, bright, rounded) to the review
+# dashboard. Color, shape, and type values mirror `design/tokens.json`; the
+# injected stylesheet `design/tokens.css` styles the HTML fragments that the
+# Streamlit theme cannot reach. Keep this file and the tokens in sync.
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+
+# Brand accents. Lumen Blue is the primary action color; Sun Amber is reserved
+# for emphasis and pending states.
+primaryColor = "#5E9CFF"
+backgroundColor = "#FAFCFF"
+secondaryBackgroundColor = "#E4EEFF"
+textColor = "#33415F"
+linkColor = "#3F7FE6"
+borderColor = "#E8EFFA"
+codeBackgroundColor = "#F2F7FF"
+codeTextColor = "#33415F"
+
+# Typography — Nunito for the rounded, friendly brand voice.
+font = "'Nunito':https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap"
+headingFont = "'Nunito':https://fonts.googleapis.com/css2?family=Nunito:wght@700;800&display=swap"
+baseFontSize = 16
+baseFontWeight = 400
+headingFontSizes = ["30px", "28px", "28px", "16px", "16px", "16px"]
+headingFontWeights = [800, 800, 700, 700, 700, 600]
+metricValueFontSize = "30px"
+metricValueFontWeight = 800
+linkUnderline = false
+
+# Shape — soft corners everywhere, consistent with the brand kit.
+baseRadius = "12px"
+buttonRadius = "12px"
+showWidgetBorder = true
+showSidebarBorder = true
+paddingTop = "24px"
+paddingBottom = "56px"
+
+# Semantic palette (brand tones, darkened where readable text is required).
+redColor = "#A63A26"
+yellowColor = "#8A5A00"
+greenColor = "#0F6B58"
+blueColor = "#3F7FE6"
+grayColor = "#66728F"
+
+# Data visualization palette.
+chartCategoricalColors = [
+    "#5E9CFF",
+    "#FFC857",
+    "#8FE3D0",
+    "#FFA894",
+    "#33415F",
+    "#A9CBFF",
+    "#66728F",
+]
+
+# Dataframe chrome.
+dataframeBorderColor = "#E8EFFA"
+dataframeHeaderBackgroundColor = "#F2F7FF"
+dataframeHeaderTextColor = "#33415F"
+
+[theme.sidebar]
+backgroundColor = "#E4EEFF"
+secondaryBackgroundColor = "#E4EEFF"
+textColor = "#33415F"
+borderColor = "#E8EFFA"
+primaryColor = "#5E9CFF"
+linkColor = "#3F7FE6"
+codeBackgroundColor = "#FFFFFF"
+codeTextColor = "#33415F"
+paddingTop = "20px"
+paddingBottom = "24px"

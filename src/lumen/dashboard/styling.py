@@ -1,0 +1,982 @@
+"""Global Lumen dashboard styling and presentation helpers.
+
+Three responsibilities, deliberately kept in one presentation module:
+
+1. ``inject_design_tokens`` loads the single Brand Kit stylesheet
+   (``design/tokens.css``) once per script run through ``st.markdown``. That
+   file imports Nunito (Latin) and Cairo (Arabic) and styles the Streamlit
+   shell and Lumen components.
+2. ``build_stylesheet`` turns the centralized design tokens into the small CSS
+   bridge for branded classes (pure, testable, no Streamlit side effects).
+3. Small HTML builders for branded chrome that has no native Streamlit
+   equivalent (hero header, page brand bar, footer).
+
+The rules in ``build_stylesheet`` reference only ``--kai-*`` custom properties
+generated from ``design/tokens.json``. Native theme colors, fonts, radii, and
+padding live in ``.streamlit/config.toml`` next to ``app.py`` and are mirrored
+from the same token document.
+"""
+
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+from html import escape
+from pathlib import Path
+
+import streamlit as st
+
+from lumen import __version__
+from lumen.dashboard.theme import (
+    DESIGN_TOKENS,
+    DesignTokens,
+    css_custom_properties,
+)
+
+__all__ = [
+    "build_stylesheet",
+    "inject_design_tokens",
+    "inject_global_styles",
+    "render_brand_header_html",
+    "render_brand_logo_html",
+    "render_footer_html",
+]
+
+_DASHBOARD_DIR: Path = Path(__file__).resolve().parent
+
+#: Single Brand Kit stylesheet, packaged alongside the dashboard module.
+_DESIGN_CSS_PATH: Path = _DASHBOARD_DIR / "design" / "tokens.css"
+
+_PRIMARY_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-01.png"
+_ICON_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
+
+_BASE_STYLES: str = """
+/* ---------- Branded surfaces (component-owned classes only) ---------- */
+.kai-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--kai-space-tight);
+  margin: 0 0 var(--kai-space-card) 0;
+  padding: var(--kai-space-container);
+  background: var(--kai-color-surface);
+  border: 1px solid var(--kai-color-border);
+  border-radius: var(--kai-radius-card);
+}
+
+.kai-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.kai-hero::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: color-mix(in srgb, var(--kai-color-blue) 25%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.kai-hero__identity {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--kai-space-inline);
+  min-width: 0;
+  flex: 1 1 28rem;
+}
+
+.kai-brand-logo {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.kai-brand-logo__full {
+  display: block;
+  height: 40px;
+  width: auto;
+  max-width: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.kai-brand-logo__icon {
+  display: none;
+  height: 40px;
+  width: auto;
+  max-width: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.kai-page-brand {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.kai-page-brand .kai-brand-logo__full,
+.kai-page-brand .kai-brand-logo__icon {
+  height: 36px;
+}
+
+.kai-eyebrow {
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-eyebrow);
+  font-weight: var(--kai-font-weight-semibold);
+  letter-spacing: var(--kai-letter-spacing-eyebrow);
+  text-transform: uppercase;
+}
+
+.kai-title {
+  margin: var(--kai-space-tight) 0 var(--kai-space-tight) 0;
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-heading);
+  font-weight: var(--kai-font-weight-extrabold);
+  line-height: var(--kai-line-height-title);
+}
+
+.kai-subtitle {
+  max-width: 88ch;
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-body);
+  line-height: var(--kai-line-height-body);
+}
+
+.kai-hero__meta {
+  display: flex;
+  flex: 0 1 18rem;
+  flex-wrap: wrap;
+  gap: var(--kai-space-tight);
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.kai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--kai-space-tight);
+  padding: var(--kai-space-tag-y) var(--kai-space-tag-x);
+  border: 1px solid var(--kai-color-border);
+  border-radius: var(--kai-radius-chip);
+  background: var(--kai-color-sky-soft);
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-chip);
+  font-weight: var(--kai-font-weight-semibold);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.kai-chip--foundation {
+  color: var(--kai-color-blue-ink);
+}
+
+.kai-chip__dot {
+  width: var(--kai-space-tight);
+  height: var(--kai-space-tight);
+  border-radius: 50%;
+  background: var(--kai-color-blue);
+}
+
+/* ---------- Page header ---------- */
+.kai-page-header {
+  margin: 0 0 var(--kai-space-grid) 0;
+}
+
+.kai-page-header__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--kai-space-inline);
+  margin: var(--kai-space-tight) 0;
+}
+
+.kai-page-header__title-row .kai-page-header__title {
+  margin: 0;
+  min-width: 0;
+}
+
+.kai-page-header__eyebrow {
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-eyebrow);
+  font-weight: var(--kai-font-weight-semibold);
+  letter-spacing: var(--kai-letter-spacing-eyebrow);
+  text-transform: uppercase;
+}
+
+.kai-page-header__title {
+  margin: var(--kai-space-tight) 0;
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-subheading);
+  font-weight: var(--kai-font-weight-extrabold);
+  line-height: var(--kai-line-height-title);
+}
+
+.kai-page-header__purpose {
+  max-width: 88ch;
+  margin: 0;
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-body);
+  line-height: var(--kai-line-height-body);
+}
+
+/* ---------- Footer ---------- */
+.kai-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--kai-space-tight) var(--kai-space-grid);
+  margin-top: var(--kai-space-section);
+  padding-top: var(--kai-space-grid);
+  border-top: 1px solid var(--kai-color-border);
+  color: var(--kai-color-text-muted);
+  font-size: var(--kai-font-size-chip);
+}
+
+.kai-footer__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--kai-space-tight);
+}
+
+.kai-footer__value {
+  color: var(--kai-color-text);
+  font-family: var(--kai-font-sans);
+  font-size: var(--kai-font-size-eyebrow);
+}
+
+/* ---------- Empty states ---------- */
+.kai-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--kai-space-tight);
+  padding: var(--kai-space-card) var(--kai-space-grid);
+  border: 2px dashed var(--kai-color-accent-blue);
+  border-radius: var(--kai-radius-color-box);
+  background: var(--kai-color-sky-soft);
+  text-align: center;
+}
+
+.kai-empty__marker {
+  width: var(--kai-space-tight);
+  height: var(--kai-space-tight);
+  border-radius: 50%;
+  background: var(--kai-color-text-muted);
+}
+
+/* Neutral is the default: color only appears when a tone is passed explicitly. */
+.kai-empty--neutral .kai-empty__marker {
+  background: var(--kai-color-text-muted);
+}
+
+.kai-empty__title {
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-body);
+  font-weight: var(--kai-font-weight-extrabold);
+  line-height: 1.4;
+}
+
+.kai-empty__description {
+  max-width: 52ch;
+  color: var(--kai-color-text);
+  font-size: var(--kai-font-size-chip);
+  line-height: 1.7;
+}
+
+.kai-empty--info .kai-empty__marker,
+.kai-empty--foundation .kai-empty__marker {
+  background: var(--kai-color-blue);
+}
+
+.kai-empty--accent .kai-empty__marker {
+  background: var(--kai-color-blue-dark);
+}
+
+.kai-empty--success .kai-empty__marker {
+  background: var(--kai-color-mint);
+}
+
+.kai-empty--warning .kai-empty__marker {
+  background: var(--kai-color-amber);
+}
+
+.kai-empty--critical .kai-empty__marker {
+  background: var(--kai-color-coral);
+}
+
+@media (max-width: 40rem) {
+  .kai-hero {
+    padding: var(--kai-space-grid);
+  }
+
+  .kai-brand-logo__full {
+    display: none;
+  }
+
+  .kai-brand-logo__icon {
+    display: block;
+  }
+
+  .kai-page-brand .kai-brand-logo__icon {
+    height: 32px;
+  }
+
+  .kai-hero__meta {
+    flex-basis: 100%;
+    max-width: none;
+    justify-content: flex-start;
+  }
+}
+
+@keyframes kai-hero-scan {
+  from {
+    left: -2px;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@keyframes kai-pulse-dot {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kai-hero::after {
+    animation: kai-hero-scan 8s linear infinite;
+  }
+
+  .kai-chip__dot {
+    animation: kai-pulse-dot 1.6s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kai-hero::after {
+    display: none;
+    animation: none;
+  }
+
+  .kai-chip__dot {
+    animation: none;
+  }
+}
+"""
+
+
+#: Streamlit chrome bridge rules kept out of ``build_stylesheet`` (which is
+#: limited to component-owned class selectors).
+_STREAMLIT_BRIDGE_STYLES: str = """
+/* Bordered Streamlit containers that hold a metric or a data table are cards:
+   the Cloud page shows through around a white, rounded surface. */
+[data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stMetric"]),
+[data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stDataFrame"]) {
+  background: var(--lumen-surface);
+  border-radius: var(--lumen-radius-card);
+}
+
+/* Every `st.container(border=True)` renders as a stVerticalBlock directly
+   inside a stLayoutWrapper. Give those bordered panels the kit card shape:
+   the white surface token and the 20px card radius. Buttons, inputs, and
+   alerts are separate widgets, so their 12px radius is untouched. */
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+  background: var(--lumen-surface);
+  border-radius: var(--lumen-radius-card);
+}
+
+/* Streamlit dims captions to 60% opacity, which drops the muted token to
+   ~2.29:1. Restore full opacity so the token's own ~4.68:1 contrast applies. */
+[data-testid="stCaptionContainer"] {
+  opacity: 1;
+}
+
+/* Page-header status badges carry long labels; they must wrap on narrow
+   viewports rather than being ellipsed. Target span.stMarkdownBadge (the
+   element Streamlit styles) and force the wrap past its emotion rule. The
+   pill radius comes from the kit chip token. */
+span.stMarkdownBadge {
+  border-radius: var(--lumen-radius-chip) !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: unset !important;
+}
+
+/* st.info text and icon default to #1958BE, which is outside the palette.
+   Map every info-alert descendant to the kit's blue-ink text token. */
+[data-testid="stAlertContentInfo"],
+[data-testid="stAlertContentInfo"] * {
+  color: var(--lumen-blue-ink);
+}
+
+/* Keep stDataFrame overflow visible so the floating toolbar is not clipped by
+   design/tokens.css, and allow horizontal scrolling on stDataFrameResizable. */
+[data-testid="stDataFrame"] {
+  overflow: visible;
+}
+
+[data-testid="stDataFrameResizable"] {
+  overflow-x: auto;
+}
+
+/* Sidebar nav links without aria-current are unselected; Streamlit sets
+   them at lower opacity (~60% icon, ~80% text), which drops contrast below
+   4.5:1 on the sky surface. Restore full-ink for WCAG AA compliance. */
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) {
+  color: var(--lumen-ink);
+}
+
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) span {
+  color: var(--lumen-ink);
+  fill: var(--lumen-ink);
+}
+
+[data-testid="stSidebarNavLink"]:not([aria-current="page"]) p {
+  color: var(--lumen-ink);
+}
+
+/* Streamlit skip link: hidden until focused, then high-contrast Lumen chip. */
+[data-testid="stSkipToContent"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+[data-testid="stSkipToContent"]:focus,
+[data-testid="stSkipToContent"]:focus-visible {
+  position: fixed;
+  top: var(--lumen-space-inline);
+  left: var(--lumen-space-inline);
+  z-index: 1000060;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: var(--lumen-space-tight) var(--lumen-space-tag-x);
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: normal;
+  background-color: var(--lumen-blue-ink);
+  color: var(--lumen-surface);
+  border-radius: var(--lumen-radius-button);
+  font-family: var(--lumen-font-latin);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-bold);
+  line-height: 1.5;
+  text-decoration: none;
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* Align page title to the Lumen heading scale (30px, above 28px subheadings). */
+.kai-page-header__title {
+  font-size: var(--lumen-text-heading);
+}
+
+/* Empty-state dot: 12px size and accessible Lumen ink/dark tone colors. */
+.kai-empty__marker {
+  width: var(--lumen-space-inline);
+  height: var(--lumen-space-inline);
+  background: var(--lumen-muted);
+}
+
+.kai-empty--neutral .kai-empty__marker {
+  background: var(--lumen-muted);
+}
+
+.kai-empty--info .kai-empty__marker,
+.kai-empty--foundation .kai-empty__marker,
+.kai-empty--accent .kai-empty__marker {
+  background: var(--lumen-blue-dark);
+}
+
+.kai-empty--success .kai-empty__marker {
+  background: var(--lumen-mint-ink);
+}
+
+.kai-empty--warning .kai-empty__marker {
+  background: var(--lumen-amber-ink);
+}
+
+.kai-empty--critical .kai-empty__marker {
+  background: var(--lumen-coral-ink);
+}
+
+/* Focus-visible ring for sidebar nav links, table toolbar buttons, and text input containers. */
+[data-testid="stSidebarNavLink"]:focus-visible,
+[data-testid="stElementToolbarButton"] button:focus-visible,
+[data-testid="stBaseButton-elementToolbar"]:focus-visible,
+[data-testid="stTextInput"] [data-testid="stTextInputRootElement"]:has(:focus-visible) {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+/* Allow metric labels to wrap without ellipsis and stack metric columns below 900px. */
+[data-testid="stMetricLabel"],
+[data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"],
+[data-testid="stMetricLabel"] p {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+}
+
+@media (max-width: 900px) {
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
+    flex-direction: column;
+  }
+
+  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}
+
+/* Mobile (max-width 640px): 44px touch targets without changing toolbar button visual size. */
+@media (max-width: 640px) {
+  [data-testid="stSidebarNavLink"] {
+    min-height: 44px;
+  }
+
+  [data-testid="stExpandSidebarButton"],
+  [data-testid="stSidebarCollapseButton"] button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  [data-testid="stTextInput"] [data-testid="stTextInputRootElement"],
+  [data-testid="stTextInput"] [data-testid="stTextInputField"] {
+    min-height: 44px;
+  }
+
+  [data-testid="stElementToolbarButton"] button,
+  [data-testid="stBaseButton-elementToolbar"] {
+    position: relative;
+  }
+
+  [data-testid="stElementToolbarButton"] button::after,
+  [data-testid="stBaseButton-elementToolbar"]::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* ---------- Entrance and safety/monitoring animations ---------- */
+@keyframes kai-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kai-mint-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-mint) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 12px 2px color-mix(in srgb, var(--lumen-mint) 35%, transparent);
+  }
+}
+
+@keyframes kai-critical-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-coral) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 12px 2px color-mix(in srgb, var(--lumen-coral) 40%, transparent);
+  }
+}
+
+@keyframes kai-critical-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-coral) 0%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 0 0 10px 2px color-mix(in srgb, var(--lumen-coral) 40%, transparent);
+  }
+}
+
+@keyframes kai-critical-icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+@keyframes kai-warning-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-amber) 0%, transparent);
+  }
+  50% {
+    opacity: 0.86;
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lumen-amber) 24%, transparent);
+  }
+}
+
+@keyframes kai-warning-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--lumen-amber) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lumen-amber) 24%, transparent);
+  }
+}
+
+@keyframes kai-warning-icon-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.84;
+  }
+}
+
+@keyframes kai-brackets-draw {
+  from {
+    opacity: 0;
+    background-size:
+      0 2px, 2px 0,
+      0 2px, 2px 0,
+      0 2px, 2px 0,
+      0 2px, 2px 0;
+  }
+  to {
+    opacity: 1;
+    background-size:
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px,
+      14px 2px, 2px 14px;
+  }
+}
+
+/* Selected candidate detail panel corner brackets (non-layout-shifting overlay). */
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty)) {
+  position: relative;
+}
+
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  pointer-events: none;
+  z-index: 2;
+  background-image:
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue)),
+    linear-gradient(var(--lumen-blue), var(--lumen-blue));
+  background-position:
+    top left, top left,
+    top right, top right,
+    bottom left, bottom left,
+    bottom right, bottom right;
+  background-size:
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px,
+    14px 2px, 2px 14px;
+  background-repeat: no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    animation: kai-fade-up 400ms ease-out backwards;
+    box-shadow: 0 0 0 0 transparent;
+    transition: transform 200ms ease, box-shadow 200ms ease;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 34px -10px color-mix(in srgb, var(--lumen-blue-dark) 32%, transparent);
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 60ms;
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 120ms;
+  }
+
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(4)
+    [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"]
+    > [data-testid="stVerticalBlock"] {
+    animation-delay: 180ms;
+  }
+
+  span.stMarkdownBadge:has([aria-label="check_circle icon"]),
+  span.stMarkdownBadge[style*="15, 107, 88"],
+  .lumen-tag--mint,
+  .kai-empty--success .kai-empty__marker {
+    animation: kai-mint-breathe 3.2s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="error icon"]),
+  span.stMarkdownBadge[style*="166, 58, 38"],
+  .lumen-tag--coral {
+    animation: kai-critical-glow 2.4s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="error icon"]) [role="img"],
+  span.stMarkdownBadge[style*="166, 58, 38"] [role="img"],
+  .lumen-tag--coral .lumen-tag__dot {
+    animation: kai-critical-icon-pulse 2.4s ease-in-out infinite;
+  }
+
+  .kai-empty--critical .kai-empty__marker {
+    animation: kai-critical-pulse 2.4s ease-in-out infinite;
+  }
+
+  span.stMarkdownBadge:has([aria-label="warning icon"]),
+  span.stMarkdownBadge[style*="138, 90, 0"],
+  .kai-empty--warning .kai-empty__marker {
+    animation: kai-warning-pulse 3.2s ease-in-out infinite;
+  }
+
+  .lumen-tag--amber {
+    animation: kai-warning-glow 3.2s ease-in-out infinite;
+  }
+
+  .lumen-tag--amber .lumen-tag__dot {
+    animation: kai-warning-icon-pulse 3.2s ease-in-out infinite;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
+    animation: kai-brackets-draw 450ms ease-out both;
+  }
+
+  .stButton button {
+    transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+
+  .stButton button:active {
+    transform: scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  span.stMarkdownBadge:has([aria-label="check_circle icon"]),
+  span.stMarkdownBadge[style*="15, 107, 88"],
+  .lumen-tag--mint,
+  .kai-empty--success .kai-empty__marker,
+  span.stMarkdownBadge:has([aria-label="error icon"]),
+  span.stMarkdownBadge[style*="166, 58, 38"],
+  span.stMarkdownBadge:has([aria-label="error icon"]) [role="img"],
+  span.stMarkdownBadge[style*="166, 58, 38"] [role="img"],
+  .lumen-tag--coral,
+  .lumen-tag--coral .lumen-tag__dot,
+  .kai-empty--critical .kai-empty__marker,
+  span.stMarkdownBadge:has([aria-label="warning icon"]),
+  span.stMarkdownBadge[style*="138, 90, 0"],
+  .lumen-tag--amber,
+  .lumen-tag--amber .lumen-tag__dot,
+  .kai-empty--warning .kai-empty__marker,
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(#triggering-rule-detail):not(:has(.kai-empty))::before {
+    animation: none;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"],
+  .stButton button {
+    transition: none;
+  }
+
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:hover,
+  .stButton button:active {
+    transform: none;
+  }
+}
+"""
+
+
+@lru_cache(maxsize=1)
+def _design_stylesheet(path: str, modified_ns: int) -> str:
+    """Return the Brand Kit stylesheet, cached until the file changes."""
+
+    _ = modified_ns
+    return Path(path).read_text(encoding="utf-8")
+
+
+def inject_design_tokens() -> None:
+    """Inject ``design/tokens.css`` once for the current script run.
+
+    The stylesheet is the single source for the Lumen palette, Nunito/Cairo
+    typography, radii, spacing, and Streamlit widget chrome. Streamlit rebuilds
+    the element tree on every rerun, so the stylesheet is re-emitted per run
+    rather than stored in session state.
+    """
+
+    path = _DESIGN_CSS_PATH
+    stylesheet = _design_stylesheet(str(path), path.stat().st_mtime_ns)
+    st.markdown(f"<style>{stylesheet}</style>", unsafe_allow_html=True)
+
+
+def _css_variable_block(tokens: DesignTokens) -> str:
+    """Render the ``:root`` block from the design tokens."""
+
+    declarations = "\n".join(
+        f"  --kai-{name}: {value};" for name, value in css_custom_properties(tokens).items()
+    )
+    return f":root {{\n{declarations}\n}}"
+
+
+def build_stylesheet(tokens: DesignTokens = DESIGN_TOKENS) -> str:
+    """Return the complete global stylesheet for the design tokens.
+
+    Pure function: no Streamlit calls, so it can be unit tested directly.
+    """
+
+    return f"{_css_variable_block(tokens)}\n{_BASE_STYLES.strip()}\n"
+
+
+def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
+    """Inject the Brand Kit stylesheet and the component class bridge.
+
+    The Brand Kit stylesheet is loaded first so the smaller ``.kai-*`` bridge
+    can reference the ``--lumen-*`` custom properties and Streamlit widget
+    rules it defines.
+    """
+
+    inject_design_tokens()
+    # Use markdown for the style block: Streamlit routes style-only ``st.html``
+    # content to the event container, where it can be dropped on rerun. Markdown
+    # with ``unsafe_allow_html`` keeps the stylesheet in the main document.
+    st.markdown(
+        f"<style>{build_stylesheet(tokens)}\n{_STREAMLIT_BRIDGE_STYLES}</style>",
+        unsafe_allow_html=True,
+    )
+
+
+@lru_cache(maxsize=2)
+def _logo_data_uri(path: str, modified_ns: int) -> str:
+    """Return a base64 PNG data URI for a static logo asset."""
+
+    _ = modified_ns
+    encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _brand_logo_markup(alt_text: str) -> str:
+    """Return responsive primary/icon Lumen logo markup."""
+
+    safe_alt = escape(alt_text)
+    primary_src = _logo_data_uri(
+        str(_PRIMARY_LOGO_PATH), _PRIMARY_LOGO_PATH.stat().st_mtime_ns
+    )
+    icon_src = _logo_data_uri(
+        str(_ICON_LOGO_PATH), _ICON_LOGO_PATH.stat().st_mtime_ns
+    )
+    return (
+        '<div class="kai-brand-logo">'
+        f'<img class="kai-brand-logo__full" src="{primary_src}" alt="{safe_alt}">'
+        f'<img class="kai-brand-logo__icon" src="{icon_src}" alt="{safe_alt}">'
+        "</div>"
+    )
+
+
+def render_brand_logo_html(alt_text: str = "Lumen") -> str:
+    """Return the compact brand logo bar for secondary pages."""
+
+    return f'<div class="kai-page-brand">{_brand_logo_markup(alt_text)}</div>'
+
+
+def render_brand_header_html(
+    *,
+    app_name: str = "Lumen",
+    product_name: str = "Lumen Human Intelligence Engine",
+    title: str = "Industrial operations, reviewed by people",
+    subtitle: str = (
+        "Human-aware industrial perception with reviewable evidence. "
+        "Operators inspect candidate observations and record explicit review decisions."
+    ),
+    status_label: str = "Local review",
+    version_label: str = f"v{__version__}",
+) -> str:
+    """Return the Lumen brand header markup."""
+
+    return f"""<header class="kai-hero">
+  <div class="kai-hero__identity">
+    {_brand_logo_markup(app_name)}
+    <div>
+      <p class="kai-eyebrow">{escape(product_name)}</p>
+      <p class="kai-title">{escape(title)}</p>
+      <p class="kai-subtitle">{escape(subtitle)}</p>
+    </div>
+  </div>
+  <div class="kai-hero__meta">
+    <span class="kai-chip kai-chip--foundation"><span class="kai-chip__dot" aria-hidden="true"></span>{escape(status_label)}</span>
+    <span class="kai-chip">{escape(version_label)}</span>
+  </div>
+</header>"""
+
+
+def render_footer_html(
+    *,
+    identity: str = f"Lumen · v{__version__}",
+    context_label: str = "Mode",
+    context_value: str = "Local review",
+) -> str:
+    """Return the dashboard footer markup."""
+
+    return f"""<footer class="kai-footer">
+  <span class="kai-footer__item">{escape(identity)}</span>
+  <span class="kai-footer__item">{escape(context_label)} <span class="kai-footer__value">{escape(context_value)}</span></span>
+</footer>"""
