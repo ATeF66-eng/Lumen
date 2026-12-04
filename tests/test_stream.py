@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 from typing import Any
 
@@ -166,10 +167,17 @@ def test_run_stream_and_multi_stream_offline(
     assert summary.aggregate_fps > 0.0
 
 
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def test_stream_cli_help() -> None:
-    result = CliRunner().invoke(app, ["stream", "--help"])
+    result = CliRunner().invoke(
+        app,
+        ["stream", "--help"],
+        env={"COLUMNS": "120", "NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert result.exit_code == 0
-    assert "--reconnect-attempts" in result.stdout
+    assert "--reconnect-attempts" in _ANSI_ESCAPE.sub("", result.output)
 
 
 def test_stream_reader_stops_cleanly_at_file_eof_without_reconnecting(tmp_path: Path) -> None:
