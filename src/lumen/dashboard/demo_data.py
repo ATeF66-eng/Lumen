@@ -15,24 +15,11 @@ from pathlib import Path
 from lumen.dashboard.data import artifact_path, is_synthetic_run, load_run_config
 from lumen.demo.seed import DemoSeedSession
 from lumen.demo.synthetic import DEMO_START_TIME
-from lumen.schemas import Event, EventType, ReviewStatus
+from lumen.demo.templates import severity_for_event
+from lumen.schemas import Event, ReviewStatus
 from lumen.storage import EventFilter, Repository, StoredRun
 
 DEFAULT_DEMO_SESSION_PATH = Path("outputs/demo_seed/demo_session.json")
-
-SEVERITY_BY_EVENT_TYPE: dict[EventType, str] = {
-    EventType.RESTRICTED_ZONE_ENTRY: "high",
-    EventType.POSSIBLE_PHONE_USE: "medium",
-    EventType.POSSIBLE_MISSING_PPE: "medium",
-    EventType.UNEXPECTED_ABSENCE: "medium",
-    EventType.ZONE_ENTRY: "low",
-    EventType.INACTIVITY_CANDIDATE: "low",
-}
-
-
-def severity_for_event(event_type: EventType) -> str:
-    """Return display severity (``high``, ``medium``, or ``low``) for an event type."""
-    return SEVERITY_BY_EVENT_TYPE.get(event_type, "low")
 
 
 @dataclass(frozen=True)
@@ -336,3 +323,20 @@ def events_up_to_clock(
         )
     )
     return collected
+
+
+def newly_triggered_events(
+    tiles: list[DemoWallTile],
+    *,
+    seen_event_ids: set[str],
+    clock_s: float,
+) -> list[DemoTimelineEvent]:
+    """Return chronological events whose ``clock_start_s <= clock_s`` and are not yet seen."""
+    triggered = [
+        item
+        for tile in tiles
+        for item in tile.events
+        if item.clock_start_s <= clock_s and item.event.event_id not in seen_event_ids
+    ]
+    triggered.sort(key=lambda item: (item.clock_start_s, item.event.event_id))
+    return triggered

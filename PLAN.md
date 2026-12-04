@@ -882,6 +882,8 @@ Deliverables:
 
 ### D2 - Alert Center Page (`Candidate for Review` + EN/AR Templates)
 
+Status: complete on 2026-12-05 (D-046).
+
 Deliverables:
 
 - Page `src/lumen/dashboard/app_pages/demo_alert_center.py` (`DEMO_PAGES`):

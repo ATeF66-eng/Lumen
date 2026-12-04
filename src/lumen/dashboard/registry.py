@@ -114,6 +114,14 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         purpose="Synchronized 2-6 tile demo replay wall driven by one shared synthetic timeline.",
         group="Demo Mode",
     ),
+    PageDefinition(
+        slug="demo-alert-center",
+        module_name="demo_alert_center",
+        title="Alert Center",
+        icon=":material/notifications_active:",
+        purpose="Clock-driven candidate alert popups, bilingual templates, and inline clip review.",
+        group="Demo Mode",
+    ),
 )
 
 #: Number of registered pages. Kept explicit so a page-set change is deliberate.

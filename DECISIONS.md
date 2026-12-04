@@ -637,3 +637,21 @@ clock (`play/pause/reset/loop/speed` and timeline scrubber), showing per-tile pe
 chip, last candidate event, and a persistent `SIMULATED / DEMO REPLAY` badge. Local annotated MP4
 files are served strictly over a loopback `127.0.0.1` allowlisted HTTP `206 Partial Content`
 Range server (`LocalMediaServer`) with no new third-party dependencies.
+
+
+## D-046 - Alert Center replay feed and bilingual candidate templates (D2)
+
+- Date: 2026-12-05
+- Status: accepted
+
+`src/lumen/demo/templates.py` adds deterministic English (`en`) and Arabic RTL (`ar`) alert
+message formatting across all six `EventType` values (`zone_entry`, `restricted_zone_entry`,
+`possible_phone_use`, `possible_missing_ppe`, `unexpected_absence`, `inactivity_candidate`), with
+centralized severity mapping (`high` for `restricted_zone_entry`, `medium` for phone/PPE/absence,
+`low` for zone/inactivity) and mandatory candidate framing (`"Candidate for review"` /
+`"تنبيه مرشح للمراجعة البشرية"`).
+
+`src/lumen/dashboard/app_pages/demo_alert_center.py` feeds prioritized event cards and `st.toast`
+popups as the shared demo clock advances, opens the head-blurred evidence clip and keyframes inline,
+and writes `Confirm` / `Dismiss` / `Uncertain` decisions with mandatory rationale directly into
+`Repository.review_event`.

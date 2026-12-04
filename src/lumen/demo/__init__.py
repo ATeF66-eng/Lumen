@@ -21,6 +21,13 @@ from lumen.demo.synthetic import (
     build_detection_script,
     render_source_video,
 )
+from lumen.demo.templates import (
+    SEVERITY_BY_EVENT_TYPE,
+    LanguageCode,
+    RenderedAlertMessage,
+    format_alert_message,
+    severity_for_event,
+)
 
 __all__ = [
     "DEFAULT_DEMO_MANIFEST",
@@ -31,15 +38,20 @@ __all__ = [
     "DEMO_START_TIME",
     "DEMO_WIDTH",
     "DEMO_ZONE_POLYGON",
+    "SEVERITY_BY_EVENT_TYPE",
     "DemoCameraSpec",
     "DemoError",
     "DemoManifest",
     "DemoResult",
     "DemoSeedCameraResult",
     "DemoSeedSession",
+    "LanguageCode",
+    "RenderedAlertMessage",
     "build_detection_script",
+    "format_alert_message",
     "load_demo_manifest",
     "render_source_video",
     "run_demo",
     "seed_demo_manifest",
+    "severity_for_event",
 ]
