@@ -1,0 +1,1705 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lumen — نظام رؤية حاسوبية لسلامة بيئات العمل</title>
+  <link rel="icon" type="image/png" href="logo-07.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    /* Lumen Brand Kit v1.0 tokens from design/tokens.css */
+    :root {
+      color-scheme: light;
+
+      --lumen-blue: #5E9CFF;
+      --lumen-blue-dark: #3F7FE6;
+      --lumen-blue-ink: #14254D;
+      --lumen-sky: #E4EEFF;
+      --lumen-sky-soft: #F2F7FF;
+      --lumen-amber: #FFC857;
+      --lumen-amber-soft: #FFF4D9;
+      --lumen-amber-ink: #8A5A00;
+      --lumen-amber-deep: #4A3200;
+      --lumen-mint: #8FE3D0;
+      --lumen-mint-soft: #E6F9F4;
+      --lumen-mint-ink: #0F6B58;
+      --lumen-coral: #FFA894;
+      --lumen-coral-soft: #FFE6E0;
+      --lumen-coral-ink: #A63A26;
+      --lumen-ink: #33415F;
+      --lumen-muted: #66728F;
+      --lumen-line: #E8EFFA;
+      --lumen-bg: #FAFCFF;
+      --lumen-surface: #FFFFFF;
+      --lumen-sky-gradient-start: #A9CBFF;
+      --lumen-glow-gradient-start: #FFDF9C;
+
+      --lumen-font-latin: "Nunito", "Cairo", sans-serif;
+      --lumen-font-arabic: "Cairo", "Nunito", sans-serif;
+      --lumen-weight-regular: 400;
+      --lumen-weight-semibold: 600;
+      --lumen-weight-bold: 700;
+      --lumen-weight-extrabold: 800;
+
+      --lumen-text-body: 16px;
+      --lumen-leading-body: 1.8;
+      --lumen-text-chip: 14px;
+      --lumen-text-eyebrow: 12px;
+      --lumen-text-button: 15px;
+      --lumen-text-heading: 30px;
+      --lumen-text-subheading: 28px;
+      --lumen-text-display: 54px;
+
+      --lumen-radius-card: 20px;
+      --lumen-radius-button: 12px;
+      --lumen-radius-chip: 99px;
+      --lumen-radius-swatch: 18px;
+      --lumen-radius-app: 24px;
+      --lumen-radius-color-box: 16px;
+      --lumen-radius-business-card: 14px;
+
+      --lumen-space-tag-y: 3px;
+      --lumen-space-tag-x: 14px;
+      --lumen-space-tight: 6px;
+      --lumen-space-inline: 12px;
+      --lumen-space-grid: 16px;
+      --lumen-space-container: 20px;
+      --lumen-space-card: 24px;
+      --lumen-space-button-y: 11px;
+      --lumen-space-button-x: 24px;
+      --lumen-space-section: 56px;
+
+      --lumen-shadow-card: 0 10px 30px -12px rgba(59, 123, 245, 0.35);
+      --lumen-container-max: 1080px;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--lumen-bg);
+      color: var(--lumen-ink);
+      font-family: var(--lumen-font-arabic);
+      font-size: var(--lumen-text-body);
+      line-height: var(--lumen-leading-body);
+      overflow-x: clip;
+    }
+
+    html[lang="en"] {
+      font-family: var(--lumen-font-latin);
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--lumen-bg);
+      background-image:
+        radial-gradient(circle at 12% 0%, rgba(169, 203, 255, 0.28) 0%, transparent 42%),
+        radial-gradient(circle at 88% 6%, rgba(255, 223, 156, 0.26) 0%, transparent 36%);
+      color: var(--lumen-ink);
+      font-family: inherit;
+      overflow-x: clip;
+    }
+
+    ::selection {
+      background: var(--lumen-amber);
+      color: var(--lumen-blue-ink);
+    }
+
+    img {
+      max-width: 100%;
+      height: auto;
+    }
+
+    button,
+    a {
+      font-family: inherit;
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--lumen-amber);
+      outline-offset: 2px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--lumen-container-max);
+      margin-inline: auto;
+      padding-inline: var(--lumen-space-container);
+    }
+
+    /* ---------- 1. Top bar ---------- */
+    .topbar-wrap {
+      padding-top: var(--lumen-space-container);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-grid);
+      padding: var(--lumen-space-grid) var(--lumen-space-card);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+    }
+
+    .topbar__brand {
+      display: flex;
+      align-items: center;
+      gap: var(--lumen-space-inline);
+      min-width: 0;
+      text-decoration: none;
+      border-radius: var(--lumen-radius-button);
+    }
+
+    /* Wordmark kept at native aspect ratio; no shadow, rotation, or radius */
+    .topbar__logo {
+      display: block;
+      width: auto;
+      height: 32px;
+      flex-shrink: 0;
+    }
+
+    .topbar__divider {
+      width: 1px;
+      height: 28px;
+      background: var(--lumen-line);
+      flex-shrink: 0;
+    }
+
+    .topbar__tagline {
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-eyebrow);
+      font-weight: var(--lumen-weight-semibold);
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .topbar__actions {
+      display: flex;
+      align-items: center;
+      gap: var(--lumen-space-inline);
+      flex-shrink: 0;
+    }
+
+    .lang-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--lumen-space-tight);
+      min-height: 44px;
+      padding: var(--lumen-space-tight) var(--lumen-space-grid);
+      background: var(--lumen-sky-soft);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+      cursor: pointer;
+    }
+
+    .lang-btn:hover {
+      background: var(--lumen-sky);
+      border-color: var(--lumen-blue);
+    }
+
+    .lang-btn__badge {
+      padding: 2px 8px;
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-chip);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-eyebrow);
+      font-weight: var(--lumen-weight-extrabold);
+    }
+
+    /* ---------- Shared Section Styling ---------- */
+    section {
+      padding-block: var(--lumen-space-section);
+    }
+
+    .section-head {
+      max-width: 68ch;
+      margin-inline-start: 0;
+      margin-inline-end: auto;
+      margin-bottom: var(--lumen-space-card);
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--lumen-space-tight);
+      margin: 0 0 var(--lumen-space-inline);
+      padding: var(--lumen-space-tag-y) var(--lumen-space-tag-x);
+      border-radius: var(--lumen-radius-chip);
+      font-size: var(--lumen-text-eyebrow);
+      font-weight: var(--lumen-weight-bold);
+      line-height: 1.6;
+    }
+
+    .eyebrow--blue {
+      background: var(--lumen-sky);
+      color: var(--lumen-blue-ink);
+    }
+
+    .eyebrow--amber {
+      background: var(--lumen-amber-soft);
+      color: var(--lumen-amber-ink);
+    }
+
+    .eyebrow--mint {
+      background: var(--lumen-mint-soft);
+      color: var(--lumen-mint-ink);
+    }
+
+    .eyebrow--coral {
+      background: var(--lumen-coral-soft);
+      color: var(--lumen-coral-ink);
+    }
+
+    .section-title {
+      margin: 0 0 var(--lumen-space-inline);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-heading);
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.3;
+    }
+
+    .section-desc {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-body);
+      line-height: var(--lumen-leading-body);
+    }
+
+    /* ---------- Chips ---------- */
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--lumen-space-tight);
+      padding: var(--lumen-space-tag-y) var(--lumen-space-tag-x);
+      border-radius: var(--lumen-radius-chip);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+      line-height: 1.6;
+      white-space: nowrap;
+    }
+
+    .chip__dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .chip--safe {
+      background: var(--lumen-mint-soft);
+      color: var(--lumen-mint-ink);
+      border: 1px solid var(--lumen-mint);
+    }
+
+    .chip--danger {
+      background: var(--lumen-coral-soft);
+      color: var(--lumen-coral-ink);
+      border: 1px solid var(--lumen-coral);
+    }
+
+    .chip--amber {
+      background: var(--lumen-amber-soft);
+      color: var(--lumen-amber-ink);
+      border: 1px solid var(--lumen-amber);
+    }
+
+    .chip--blue {
+      background: var(--lumen-sky);
+      color: var(--lumen-blue-ink);
+      border: 1px solid var(--lumen-line);
+    }
+
+    /* ---------- 2. Hero ---------- */
+    .hero {
+      padding-top: 40px;
+      padding-bottom: var(--lumen-space-section);
+    }
+
+    .hero__grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      align-items: center;
+      gap: 32px;
+    }
+
+    .hero__title {
+      margin: 0 0 var(--lumen-space-grid);
+      color: var(--lumen-blue-ink);
+      font-size: clamp(32px, 4.4vw, var(--lumen-text-display));
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.2;
+    }
+
+    .hero__subtitle {
+      margin: 0 0 var(--lumen-space-card);
+      color: var(--lumen-ink);
+      font-size: 18px;
+      font-weight: var(--lumen-weight-regular);
+      line-height: 1.8;
+      max-width: 58ch;
+    }
+
+    .hero__actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--lumen-space-grid);
+    }
+
+    .btn-link-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--lumen-space-tight);
+      min-height: 44px;
+      padding: var(--lumen-space-button-y) var(--lumen-space-button-x);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-bold);
+      text-decoration: none;
+    }
+
+    .btn-link-secondary:hover {
+      background: var(--lumen-sky-soft);
+      border-color: var(--lumen-blue);
+    }
+
+    .btn-link-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--lumen-space-tight);
+      min-height: 44px;
+      padding: var(--lumen-space-button-y) var(--lumen-space-grid);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-bold);
+      text-decoration: underline;
+      text-underline-offset: 4px;
+      text-decoration-thickness: 2px;
+      text-decoration-color: var(--lumen-blue);
+    }
+
+    .btn-link-ghost:hover {
+      background: var(--lumen-sky-soft);
+    }
+
+    /* Hero visual scene */
+    .hero-scene {
+      position: relative;
+      padding: var(--lumen-space-card);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-app);
+      box-shadow: var(--lumen-shadow-card);
+      overflow: hidden;
+    }
+
+    .hero-scene__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-inline);
+      margin-bottom: var(--lumen-space-grid);
+      padding-bottom: var(--lumen-space-inline);
+      border-bottom: 1px solid var(--lumen-line);
+    }
+
+    .hero-scene__brand {
+      display: flex;
+      align-items: center;
+      gap: var(--lumen-space-inline);
+      min-width: 0;
+    }
+
+    .hero-scene__mark {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--lumen-radius-button);
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .hero-scene__name {
+      margin: 0;
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.3;
+    }
+
+    .hero-scene__sub {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-eyebrow);
+      font-weight: var(--lumen-weight-semibold);
+    }
+
+    .scan-stage {
+      position: relative;
+      padding: var(--lumen-space-container);
+      background: linear-gradient(160deg, var(--lumen-sky-soft) 0%, var(--lumen-bg) 100%);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-color-box);
+      overflow: hidden;
+    }
+
+    .scan-line {
+      position: absolute;
+      inset-inline: 0;
+      top: 0;
+      height: 3px;
+      background: linear-gradient(90deg, transparent 0%, var(--lumen-blue) 50%, transparent 100%);
+      opacity: 0.65;
+      pointer-events: none;
+    }
+
+    .zone-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--lumen-space-inline);
+      margin-bottom: var(--lumen-space-inline);
+    }
+
+    .zone-box {
+      padding: var(--lumen-space-inline);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-business-card);
+    }
+
+    .zone-box__title {
+      margin: var(--lumen-space-tight) 0 2px;
+      color: var(--lumen-ink);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+    }
+
+    .zone-box__meta {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-eyebrow);
+    }
+
+    .scene-status-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-tight);
+      padding: var(--lumen-space-inline);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-business-card);
+    }
+
+    .scene-status-row__label {
+      color: var(--lumen-ink);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+    }
+
+    .hero-scene__caption {
+      margin: var(--lumen-space-inline) 0 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-eyebrow);
+      line-height: 1.5;
+    }
+
+    /* ---------- Cards Grid (3 cols, 4 cols) ---------- */
+    .cards-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--lumen-space-grid);
+    }
+
+    .cards-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--lumen-space-grid);
+    }
+
+    .card {
+      padding: var(--lumen-space-card);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+    }
+
+    .card--tint {
+      background: var(--lumen-sky-soft);
+    }
+
+    .card__icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      margin-bottom: var(--lumen-space-grid);
+      border-radius: var(--lumen-radius-color-box);
+      font-size: 20px;
+      font-weight: var(--lumen-weight-extrabold);
+    }
+
+    .card__icon--coral {
+      background: var(--lumen-coral-soft);
+      color: var(--lumen-coral-ink);
+    }
+
+    .card__icon--amber {
+      background: var(--lumen-amber-soft);
+      color: var(--lumen-amber-ink);
+    }
+
+    .card__icon--blue {
+      background: var(--lumen-sky);
+      color: var(--lumen-blue-ink);
+    }
+
+    .card__icon--mint {
+      background: var(--lumen-mint-soft);
+      color: var(--lumen-mint-ink);
+    }
+
+    .card__title {
+      margin: 0 0 var(--lumen-space-tight);
+      color: var(--lumen-blue-ink);
+      font-size: 20px;
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.35;
+    }
+
+    .card__text {
+      margin: 0;
+      color: var(--lumen-ink);
+      font-size: var(--lumen-text-body);
+      line-height: 1.75;
+    }
+
+    .card__chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--lumen-space-tight);
+      margin-top: var(--lumen-space-grid);
+    }
+
+    /* ---------- 5. How it works (4 steps connected by a line) ---------- */
+    .steps-wrapper {
+      position: relative;
+      padding: var(--lumen-space-card);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+    }
+
+    .steps-list {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--lumen-space-grid);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    /* Connecting line behind the step circles */
+    .steps-list::before {
+      content: "";
+      position: absolute;
+      top: 22px;
+      inset-inline: 12%;
+      height: 3px;
+      background: linear-gradient(90deg, var(--lumen-sky) 0%, var(--lumen-blue) 50%, var(--lumen-amber) 100%);
+      border-radius: var(--lumen-radius-chip);
+      z-index: 0;
+    }
+
+    .step-item {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: var(--lumen-space-grid);
+      background: var(--lumen-sky-soft);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-color-box);
+    }
+
+    .step-item__num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      margin-bottom: var(--lumen-space-inline);
+      background: var(--lumen-surface);
+      border: 2px solid var(--lumen-blue);
+      border-radius: 50%;
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-extrabold);
+    }
+
+    .step-item--human .step-item__num {
+      background: var(--lumen-amber-soft);
+      border-color: var(--lumen-amber);
+      color: var(--lumen-amber-deep);
+    }
+
+    .step-item__title {
+      margin: 0 0 var(--lumen-space-tight);
+      color: var(--lumen-blue-ink);
+      font-size: 18px;
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.35;
+    }
+
+    .step-item__text {
+      margin: 0;
+      color: var(--lumen-ink);
+      font-size: var(--lumen-text-chip);
+      line-height: 1.65;
+    }
+
+    /* ---------- 6. Dashboard preview ---------- */
+    .honesty-note {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--lumen-space-inline);
+      margin-bottom: var(--lumen-space-card);
+      padding: var(--lumen-space-grid) var(--lumen-space-container);
+      background: var(--lumen-amber-soft);
+      border: 1px solid var(--lumen-amber);
+      border-radius: var(--lumen-radius-color-box);
+      color: var(--lumen-amber-deep);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-semibold);
+      line-height: 1.65;
+    }
+
+    .honesty-note__dot {
+      width: 10px;
+      height: 10px;
+      margin-top: 7px;
+      border-radius: 50%;
+      background: var(--lumen-amber-ink);
+      flex-shrink: 0;
+    }
+
+    .shots-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--lumen-space-card);
+    }
+
+    .shot-frame {
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+      overflow: hidden;
+      box-shadow: var(--lumen-shadow-card);
+    }
+
+    .shot-frame--wide {
+      grid-column: 1 / -1;
+    }
+
+    .shot-frame__bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-inline);
+      padding: var(--lumen-space-inline) var(--lumen-space-container);
+      background: var(--lumen-sky-soft);
+      border-bottom: 1px solid var(--lumen-line);
+    }
+
+    .shot-frame__dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .shot-frame__dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--lumen-sky-gradient-start);
+    }
+
+    .shot-frame__dot--amber {
+      background: var(--lumen-amber);
+    }
+
+    .shot-frame__title {
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+    }
+
+    .shot-frame__img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: var(--lumen-bg);
+    }
+
+    .shot-frame__caption {
+      margin: 0;
+      padding: var(--lumen-space-inline) var(--lumen-space-container);
+      border-top: 1px solid var(--lumen-line);
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-chip);
+      line-height: 1.6;
+    }
+
+    /* ---------- 7. Team ---------- */
+    .team-card {
+      display: flex;
+      flex-direction: column;
+      gap: var(--lumen-space-inline);
+    }
+
+    .team-card__avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      border-radius: var(--lumen-radius-color-box);
+      background: var(--lumen-sky);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-body);
+      font-weight: var(--lumen-weight-extrabold);
+    }
+
+    .team-card__avatar--amber {
+      background: var(--lumen-amber-soft);
+      color: var(--lumen-amber-deep);
+    }
+
+    .team-card__avatar--mint {
+      background: var(--lumen-mint-soft);
+      color: var(--lumen-mint-ink);
+    }
+
+    .team-card__avatar--coral {
+      background: var(--lumen-coral-soft);
+      color: var(--lumen-coral-ink);
+    }
+
+    .team-card__name {
+      margin: 0;
+      color: var(--lumen-blue-ink);
+      font-size: 18px;
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.35;
+    }
+
+    .team-card__role {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-semibold);
+      line-height: 1.55;
+    }
+
+    /* ---------- 8. Bottom CTA ---------- */
+    .cta-section {
+      padding-top: var(--lumen-space-card);
+      padding-bottom: var(--lumen-space-section);
+    }
+
+    .cta-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: var(--lumen-space-grid);
+      padding: 40px var(--lumen-space-card);
+      background: linear-gradient(145deg, var(--lumen-sky-soft) 0%, var(--lumen-surface) 55%, var(--lumen-amber-soft) 100%);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-app);
+      box-shadow: var(--lumen-shadow-card);
+    }
+
+    .cta-box__mark {
+      width: 56px;
+      height: 56px;
+      border-radius: var(--lumen-radius-color-box);
+      display: block;
+    }
+
+    .cta-box__title {
+      margin: 0;
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-subheading);
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.3;
+    }
+
+    .cta-box__text {
+      margin: 0;
+      max-width: 54ch;
+      color: var(--lumen-ink);
+      font-size: var(--lumen-text-body);
+      line-height: 1.75;
+    }
+
+    .btn-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--lumen-space-inline);
+      min-height: 54px;
+      padding: 14px 36px;
+      background: var(--lumen-blue);
+      border: 1px solid var(--lumen-blue);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      font-size: 18px;
+      font-weight: var(--lumen-weight-extrabold);
+      text-decoration: none;
+      box-shadow: var(--lumen-shadow-card);
+    }
+
+    .btn-cta:hover {
+      background: var(--lumen-blue-ink);
+      border-color: var(--lumen-blue-ink);
+      color: var(--lumen-surface);
+    }
+
+    /* ---------- 9. Footer ---------- */
+    .footer {
+      padding-block: 28px 40px;
+      border-top: 1px solid var(--lumen-line);
+    }
+
+    .footer__inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-grid);
+    }
+
+    .footer__brand {
+      display: flex;
+      align-items: center;
+      gap: var(--lumen-space-inline);
+    }
+
+    .footer__logo {
+      display: block;
+      width: auto;
+      height: 24px;
+    }
+
+    .footer__name {
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-extrabold);
+    }
+
+    .footer__note {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-chip);
+    }
+
+    .footer__year {
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-chip);
+      font-weight: var(--lumen-weight-bold);
+    }
+
+    /* ---------- Cozy Animations (only when motion is allowed) ---------- */
+    @media (prefers-reduced-motion: no-preference) {
+      .reveal {
+        opacity: 0;
+        transform: translateY(16px);
+        transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1),
+                    transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .reveal.is-visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .card,
+      .step-item,
+      .shot-frame,
+      .btn-cta,
+      .btn-link-secondary,
+      .lang-btn {
+        transition: transform 220ms ease, box-shadow 220ms ease, background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+      }
+
+      .card:hover,
+      .step-item:hover,
+      .shot-frame:hover {
+        transform: translateY(-4px);
+        box-shadow: var(--lumen-shadow-card);
+      }
+
+      .btn-cta:hover {
+        transform: translateY(-2px);
+      }
+
+      @keyframes safeBreathe {
+        0%, 100% {
+          box-shadow: 0 0 0 0 rgba(143, 227, 208, 0.45);
+        }
+        50% {
+          box-shadow: 0 0 0 7px rgba(143, 227, 208, 0);
+        }
+      }
+
+      @keyframes dangerPulse {
+        0%, 100% {
+          box-shadow: 0 0 0 0 rgba(255, 168, 148, 0.48);
+          opacity: 1;
+        }
+        50% {
+          box-shadow: 0 0 0 8px rgba(255, 168, 148, 0);
+          opacity: 0.9;
+        }
+      }
+
+      @keyframes heroScan {
+        0% {
+          transform: translateY(0);
+          opacity: 0.25;
+        }
+        50% {
+          opacity: 0.75;
+        }
+        100% {
+          transform: translateY(205px);
+          opacity: 0.2;
+        }
+      }
+
+      .chip--safe {
+        animation: safeBreathe 3.4s ease-in-out infinite;
+      }
+
+      .chip--danger {
+        animation: dangerPulse 4.6s ease-in-out infinite;
+      }
+
+      .scan-line {
+        animation: heroScan 4.8s ease-in-out infinite alternate;
+      }
+    }
+
+    /* ---------- Responsive ---------- */
+    @media (max-width: 960px) {
+      .hero__grid {
+        grid-template-columns: 1fr;
+      }
+
+      .cards-3 {
+        grid-template-columns: 1fr;
+      }
+
+      .cards-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .steps-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .steps-list::before {
+        display: none;
+      }
+
+      .shots-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      section {
+        padding-block: 40px;
+      }
+
+      .topbar {
+        padding: var(--lumen-space-inline) var(--lumen-space-grid);
+        border-radius: var(--lumen-radius-color-box);
+      }
+
+      .topbar__divider,
+      .topbar__tagline {
+        display: none;
+      }
+
+      .topbar__logo {
+        height: 28px;
+      }
+
+      .zone-pair {
+        grid-template-columns: 1fr;
+      }
+
+      .cards-4,
+      .steps-list {
+        grid-template-columns: 1fr;
+      }
+
+      .steps-wrapper {
+        padding: var(--lumen-space-grid);
+      }
+
+      .steps-list::before {
+        display: block;
+        top: 24px;
+        bottom: 24px;
+        inset-inline-start: 37px;
+        inset-inline-end: auto;
+        width: 3px;
+        height: auto;
+        background: linear-gradient(180deg, var(--lumen-blue) 0%, var(--lumen-amber) 100%);
+      }
+
+      .step-item {
+        padding-inline-start: var(--lumen-space-card);
+      }
+
+      .cta-box {
+        padding: var(--lumen-space-card) var(--lumen-space-grid);
+      }
+
+      .btn-cta {
+        width: 100%;
+        font-size: 16px;
+        padding-inline: var(--lumen-space-card);
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 1. Top bar -->
+  <div class="topbar-wrap">
+    <header class="container">
+      <nav class="topbar" aria-label="التنقل العلوي">
+        <a class="topbar__brand" href="#top" id="top">
+          <img class="topbar__logo" src="logo-01.png" alt="شعار Lumen" data-alt-key="logoAlt">
+          <span class="topbar__divider" aria-hidden="true"></span>
+          <span class="topbar__tagline" data-i18n="topbarTagline">محرك الذكاء البصري الصناعي</span>
+        </a>
+        <div class="topbar__actions">
+          <button
+            type="button"
+            class="lang-btn"
+            id="lang-toggle"
+            aria-label="Switch language to English"
+          >
+            <span class="lang-btn__badge" id="lang-badge">EN</span>
+            <span data-i18n="langToggleLabel">English</span>
+          </button>
+        </div>
+      </nav>
+    </header>
+  </div>
+
+  <main>
+    <!-- 2. Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero__grid">
+        <div class="hero__content reveal is-visible">
+          <span class="eyebrow eyebrow--amber" data-i18n="heroEyebrow">قيد التطوير · معاينة ببيانات تجريبية</span>
+          <h1 class="hero__title" id="hero-title" data-i18n="heroTitle">
+            سلامة بيئة العمل، برؤية أوضح ومراجعة بشرية.
+          </h1>
+          <p class="hero__subtitle" data-i18n="heroSubtitle">
+            Lumen هو نظام متكامل للرؤية الحاسوبية لسلامة بيئات العمل؛ يراقب المواقع، ويميّز المناطق الآمنة عن مناطق الخطر، ويتابع صحة الآلات، مع مراجعة بشرية لكل حدث يتم رصده.
+          </p>
+          <div class="hero__actions">
+            <a class="btn-link-secondary" href="#how-it-works" data-i18n="heroHowLink">كيف يعمل النظام</a>
+            <a class="btn-link-ghost" href="#preview" data-i18n="heroPreviewLink">معاينة الداشبورد</a>
+          </div>
+        </div>
+
+        <aside class="hero-scene reveal is-visible" aria-label="تصور توضيحي لمناطق Lumen">
+          <div class="hero-scene__head">
+            <div class="hero-scene__brand">
+              <img class="hero-scene__mark" src="logo-07.png" alt="أيقونة Lumen" data-alt-key="markAlt">
+              <div>
+                <p class="hero-scene__name" data-i18n="sceneTitle">مشهد المراقبة الميدانية</p>
+                <p class="hero-scene__sub" data-i18n="sceneSub">تصور توضيحي لتقسيم المناطق</p>
+              </div>
+            </div>
+            <span class="chip chip--blue" data-i18n="sceneModeChip">نموذج أوّلي</span>
+          </div>
+
+          <div class="scan-stage">
+            <div class="scan-line" aria-hidden="true"></div>
+            <div class="zone-pair">
+              <div class="zone-box">
+                <span class="chip chip--safe">
+                  <span class="chip__dot" aria-hidden="true"></span>
+                  <span data-i18n="safeChip">منطقة آمنة</span>
+                </span>
+                <p class="zone-box__title" data-i18n="safeZoneTitle">ممر الحركة المعتمد</p>
+                <p class="zone-box__meta" data-i18n="safeZoneMeta">نطاق مخصص للعبور</p>
+              </div>
+              <div class="zone-box">
+                <span class="chip chip--danger">
+                  <span class="chip__dot" aria-hidden="true"></span>
+                  <span data-i18n="dangerChip">منطقة خطر</span>
+                </span>
+                <p class="zone-box__title" data-i18n="dangerZoneTitle">محيط الماكينة النشطة</p>
+                <p class="zone-box__meta" data-i18n="dangerZoneMeta">دخول مقيّد بالقواعد</p>
+              </div>
+            </div>
+            <div class="scene-status-row">
+              <span class="scene-status-row__label" data-i18n="sceneMachineLabel">متابعة صحة الآلات</span>
+              <span class="chip chip--amber" data-i18n="sceneReviewChip">بانتظار المراجعة البشرية</span>
+            </div>
+          </div>
+
+          <p class="hero-scene__caption" data-i18n="sceneCaption">
+            ملاحظة: يعرض الداشبورد حالياً بيانات تجريبية (Mock Data) بينما لا يزال خط معالجة الرؤية الحاسوبية قيد التطوير.
+          </p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 3. Problem -->
+    <section aria-labelledby="problem-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow eyebrow--coral" data-i18n="problemEyebrow">التحدي في المواقع الصناعية</span>
+          <h2 class="section-title" id="problem-title" data-i18n="problemTitle">لماذا تحتاج فرق السلامة إلى دعم بصري منظم؟</h2>
+          <p class="section-desc" data-i18n="problemDesc">الاعتماد على المتابعة اليدوية وحدها يترك فجوات واضحة في سرعة الانتباه والتوثيق.</p>
+        </div>
+        <div class="cards-3">
+          <article class="card reveal">
+            <div class="card__icon card__icon--coral" aria-hidden="true">01</div>
+            <h3 class="card__title" data-i18n="prob1Title">المراقبة اليدوية بطيئة</h3>
+            <p class="card__text" data-i18n="prob1Text">متابعة عدة شاشات وكاميرات على مدار الوردية تُرهق المشغلين وتؤخر الانتباه للملاحظات المتكررة.</p>
+          </article>
+          <article class="card reveal">
+            <div class="card__icon card__icon--amber" aria-hidden="true">02</div>
+            <h3 class="card__title" data-i18n="prob2Title">أخطار تمر دون ملاحظة</h3>
+            <p class="card__text" data-i18n="prob2Text">الاقتراب من مناطق الخطر أو تجاوز المسارات الآمنة قد يحدث في ثوانٍ دون تسجيل واضح للسياق.</p>
+          </article>
+          <article class="card reveal">
+            <div class="card__icon card__icon--blue" aria-hidden="true">03</div>
+            <h3 class="card__title" data-i18n="prob3Title">أعطال الآلات تظهر متأخرة</h3>
+            <p class="card__text" data-i18n="prob3Text">غياب المؤشرات المبكرة لحالة المعدات يجعل الأعطال تُكتشف بعد توقف العمل أو تفاقم الخلل.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Solution -->
+    <section aria-labelledby="solution-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow eyebrow--mint" data-i18n="solutionEyebrow">ما يبنيه Lumen</span>
+          <h2 class="section-title" id="solution-title" data-i18n="solutionTitle">ثلاث ركائز هادئة لسلامة الموقع</h2>
+          <p class="section-desc" data-i18n="solutionDesc">يقترح النظام الإشارات والمرشحات بوضوح، ويبقى القرار النهائي دائماً بيد المراجع البشري.</p>
+        </div>
+        <div class="cards-3">
+          <article class="card card--tint reveal">
+            <div class="card__icon card__icon--mint" aria-hidden="true">Z</div>
+            <h3 class="card__title" data-i18n="sol1Title">مناطق آمنة ومناطق خطر</h3>
+            <p class="card__text" data-i18n="sol1Text">تعريف ملفات المناطق ومحطات العمل لتمييز مسارات الحركة الآمنة عن النطاقات عالية الخطورة.</p>
+            <div class="card__chips">
+              <span class="chip chip--safe">
+                <span class="chip__dot" aria-hidden="true"></span>
+                <span data-i18n="safeChip">منطقة آمنة</span>
+              </span>
+              <span class="chip chip--danger">
+                <span class="chip__dot" aria-hidden="true"></span>
+                <span data-i18n="dangerChip">منطقة خطر</span>
+              </span>
+            </div>
+          </article>
+          <article class="card card--tint reveal">
+            <div class="card__icon card__icon--blue" aria-hidden="true">M</div>
+            <h3 class="card__title" data-i18n="sol2Title">متابعة صحة الآلات</h3>
+            <p class="card__text" data-i18n="sol2Text">مراقبة حالة التشغيل الظاهرة والإشارات المرتبطة بالمعدات لدعم فرق الصيانة والتشغيل مبكراً.</p>
+          </article>
+          <article class="card card--tint reveal">
+            <div class="card__icon card__icon--amber" aria-hidden="true">H</div>
+            <h3 class="card__title" data-i18n="sol3Title">مراجعة بشرية في قلب النظام</h3>
+            <p class="card__text" data-i18n="sol3Text">كل تنبيه يظهر كـ «مرشّح حدث» مع القاعدة والمصدر والوقت ليؤكده أو يرفضه مراجع بشري.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. How it works -->
+    <section id="how-it-works" aria-labelledby="how-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow eyebrow--blue" data-i18n="howEyebrow">مسار العمل</span>
+          <h2 class="section-title" id="how-title" data-i18n="howTitle">كيف يعمل النظام في أربع خطوات</h2>
+          <p class="section-desc" data-i18n="howDesc">من التقاط الصورة إلى قرار المراجع البشري، كل خطوة موثقة وقابلة للتتبع.</p>
+        </div>
+        <div class="steps-wrapper reveal">
+          <ol class="steps-list">
+            <li class="step-item">
+              <span class="step-item__num" aria-hidden="true">1</span>
+              <h3 class="step-item__title" data-i18n="step1Title">الكاميرا</h3>
+              <p class="step-item__text" data-i18n="step1Text">تستقبل الكاميرات المصرح بها المشهد داخل نطاقات المصنع ومناطق العمل المعرّفة.</p>
+            </li>
+            <li class="step-item">
+              <span class="step-item__num" aria-hidden="true">2</span>
+              <h3 class="step-item__title" data-i18n="step2Title">الكشف</h3>
+              <p class="step-item__text" data-i18n="step2Text">وحدات الرؤية الحاسوبية (قيد التطوير) ترصد العناصر والحركة ضمن المناطق الآمنة والخطرة.</p>
+            </li>
+            <li class="step-item">
+              <span class="step-item__num" aria-hidden="true">3</span>
+              <h3 class="step-item__title" data-i18n="step3Title">مرشّح حدث</h3>
+              <p class="step-item__text" data-i18n="step3Text">تولّد القواعد مرشّح حدث مرفقاً بالثقة والوقت واسم الكاميرا والقاعدة المُشغِّلة.</p>
+            </li>
+            <li class="step-item step-item--human">
+              <span class="step-item__num" aria-hidden="true">4</span>
+              <h3 class="step-item__title" data-i18n="step4Title">المراجعة البشرية</h3>
+              <p class="step-item__text" data-i18n="step4Text">يفحص المشغل الدليل ويسجّل قراره (تأكيد أو استبعاد)؛ لا يُعد المرشّح مخالفة تلقائياً.</p>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Dashboard preview -->
+    <section id="preview" aria-labelledby="preview-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow eyebrow--blue" data-i18n="previewEyebrow">واجهة التشغيل الفعلية</span>
+          <h2 class="section-title" id="preview-title" data-i18n="previewTitle">لقطات من داشبورد Lumen</h2>
+          <p class="section-desc" data-i18n="previewDesc">لقطات حقيقية من تطبيق Streamlit الحالي توضح تنظيم النظرة العامة وصف انتظار المراجعة.</p>
+        </div>
+
+        <div class="honesty-note reveal" role="note">
+          <span class="honesty-note__dot" aria-hidden="true"></span>
+          <span data-i18n="honestyBanner">
+            تنويه الشفافية: تعرض واجهة الداشبورد حالياً بيانات تجريبية محددة مسبقاً (Mock Data) لأغراض بناء الواجهة، بينما لا يزال خط معالجة الرؤية الحاسوبية قيد التطوير ولا توجد كاميرات حية متصلة بعد.
+          </span>
+        </div>
+
+        <div class="shots-grid">
+          <figure class="shot-frame shot-frame--wide reveal">
+            <div class="shot-frame__bar">
+              <span class="shot-frame__dots" aria-hidden="true">
+                <span class="shot-frame__dot shot-frame__dot--amber"></span>
+                <span class="shot-frame__dot"></span>
+                <span class="shot-frame__dot"></span>
+              </span>
+              <span class="shot-frame__title" data-i18n="shot1Title">النظرة العامة — Overview</span>
+            </div>
+            <img class="shot-frame__img" src="shot-overview.png" alt="لقطة شاشة من صفحة النظرة العامة في داشبورد Lumen تعرض بيانات تجريبية" data-alt-key="shot1Alt">
+            <figcaption class="shot-frame__caption" data-i18n="shot1Caption">
+              ملخص الكاميرات والمناطق ومرشّحات الأحداث بانتظار المراجعة باستخدام بيانات تجريبية واضحة الوسم.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame reveal">
+            <div class="shot-frame__bar">
+              <span class="shot-frame__dots" aria-hidden="true">
+                <span class="shot-frame__dot shot-frame__dot--amber"></span>
+                <span class="shot-frame__dot"></span>
+                <span class="shot-frame__dot"></span>
+              </span>
+              <span class="shot-frame__title" data-i18n="shot2Title">الأحداث والمراجعة — Events & Review</span>
+            </div>
+            <img class="shot-frame__img" src="shot-events.png" alt="لقطة شاشة من صفحة الأحداث والمراجعة البشرية في داشبورد Lumen" data-alt-key="shot2Alt">
+            <figcaption class="shot-frame__caption" data-i18n="shot2Caption">
+              جدول مرشّحات الأحداث حيث يراجع المشغل التفاصيل ويسجّل القرار البشري.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-frame reveal">
+            <div class="shot-frame__bar">
+              <span class="shot-frame__dots" aria-hidden="true">
+                <span class="shot-frame__dot shot-frame__dot--amber"></span>
+                <span class="shot-frame__dot"></span>
+                <span class="shot-frame__dot"></span>
+              </span>
+              <span class="shot-frame__title" data-i18n="shot3Title">المناطق ومحطات العمل — Zones & Workstations</span>
+            </div>
+            <img class="shot-frame__img" src="shot-zones.png" alt="لقطة شاشة من صفحة المناطق ومحطات العمل في داشبورد Lumen" data-alt-key="shot3Alt">
+            <figcaption class="shot-frame__caption" data-i18n="shot3Caption">
+              تهيئة ملفات المناطق ومحطات العمل قبل ربط مصادر التخزين والتكوين الفعلية.
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Team (4 editable placeholder cards) -->
+    <section aria-labelledby="team-title">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow eyebrow--amber" data-i18n="teamEyebrow">الفريق</span>
+          <h2 class="section-title" id="team-title" data-i18n="teamTitle">أعضاء مشروع Lumen</h2>
+          <p class="section-desc" data-i18n="teamDesc">بطاقات تمهيدية يمكن تعديل أسمائها وأدوارها بسهولة من قاموس النصوص داخل الملف.</p>
+        </div>
+        <!-- Team placeholders: edit names & roles in the I18N object inside <script> -->
+        <div class="cards-4">
+          <article class="card team-card reveal">
+            <div class="team-card__avatar" aria-hidden="true">01</div>
+            <h3 class="team-card__name" data-i18n="member1Name">عضو الفريق ١</h3>
+            <p class="team-card__role" data-i18n="member1Role">الكاميرات وإعداد البيانات</p>
+          </article>
+          <article class="card team-card reveal">
+            <div class="team-card__avatar team-card__avatar--mint" aria-hidden="true">02</div>
+            <h3 class="team-card__name" data-i18n="member2Name">عضو الفريق ٢</h3>
+            <p class="team-card__role" data-i18n="member2Role">الكشف والتتبع البصري</p>
+          </article>
+          <article class="card team-card reveal">
+            <div class="team-card__avatar team-card__avatar--amber" aria-hidden="true">03</div>
+            <h3 class="team-card__name" data-i18n="member3Name">عضو الفريق ٣</h3>
+            <p class="team-card__role" data-i18n="member3Role">تحليل الوضعيات والأنشطة</p>
+          </article>
+          <article class="card team-card reveal">
+            <div class="team-card__avatar team-card__avatar--coral" aria-hidden="true">04</div>
+            <h3 class="team-card__name" data-i18n="member4Name">عضو الفريق ٤</h3>
+            <p class="team-card__role" data-i18n="member4Role">التكامل والأحداث والداشبورد</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. Bottom CTA section -->
+    <section class="cta-section" aria-labelledby="cta-title">
+      <div class="container">
+        <div class="cta-box reveal">
+          <img class="cta-box__mark" src="logo-07.png" alt="أيقونة Lumen" data-alt-key="markAlt">
+          <h2 class="cta-box__title" id="cta-title" data-i18n="ctaTitle">جرّب واجهة المراجعة والداشبورد الآن</h2>
+          <p class="cta-box__text" data-i18n="ctaText">
+            افتح داشبورد Lumen لاستكشاف الصفحات الثماني وتجربة مسار مراجعة الأحداث على البيانات التجريبية.
+          </p>
+          <a class="btn-cta" id="cta-dashboard" href="http://localhost:8501" data-i18n="ctaButton">افتح الداشبورد</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 9. Footer -->
+  <footer class="footer">
+    <div class="container footer__inner">
+      <div class="footer__brand">
+        <img class="footer__logo" src="logo-01.png" alt="شعار Lumen" data-alt-key="logoAlt">
+        <span class="footer__name">Lumen</span>
+      </div>
+      <p class="footer__note" data-i18n="footerNote">مشروع تطويري لسلامة بيئات العمل بالرؤية الحاسوبية — معاينة ببيانات تجريبية.</p>
+      <span class="footer__year" data-i18n="footerYear">2026</span>
+    </div>
+  </footer>
+
+  <script>
+    const DASHBOARD_URL = "http://localhost:8501";
+
+    const I18N = {
+      ar: {
+        pageTitle: "Lumen — نظام رؤية حاسوبية لسلامة بيئات العمل",
+        navAria: "التنقل العلوي",
+        sceneAria: "تصور توضيحي لمناطق Lumen",
+        logoAlt: "شعار Lumen",
+        markAlt: "أيقونة Lumen",
+        topbarTagline: "محرك الذكاء البصري الصناعي",
+        langToggleLabel: "English",
+        langBadge: "EN",
+        langToggleAria: "Switch language to English",
+
+        heroEyebrow: "قيد التطوير · معاينة ببيانات تجريبية",
+        heroTitle: "سلامة بيئة العمل، برؤية أوضح ومراجعة بشرية.",
+        heroSubtitle: "Lumen هو نظام متكامل للرؤية الحاسوبية لسلامة بيئات العمل؛ يراقب المواقع، ويميّز المناطق الآمنة عن مناطق الخطر، ويتابع صحة الآلات، مع مراجعة بشرية لكل حدث يتم رصده.",
+        heroHowLink: "كيف يعمل النظام",
+        heroPreviewLink: "معاينة الداشبورد",
+
+        sceneTitle: "مشهد المراقبة الميدانية",
+        sceneSub: "تصور توضيحي لتقسيم المناطق",
+        sceneModeChip: "نموذج أوّلي",
+        safeChip: "منطقة آمنة",
+        safeZoneTitle: "ممر الحركة المعتمد",
+        safeZoneMeta: "نطاق مخصص للعبور",
+        dangerChip: "منطقة خطر",
+        dangerZoneTitle: "محيط الماكينة النشطة",
+        dangerZoneMeta: "دخول مقيّد بالقواعد",
+        sceneMachineLabel: "متابعة صحة الآلات",
+        sceneReviewChip: "بانتظار المراجعة البشرية",
+        sceneCaption: "ملاحظة: يعرض الداشبورد حالياً بيانات تجريبية (Mock Data) بينما لا يزال خط معالجة الرؤية الحاسوبية قيد التطوير.",
+
+        problemEyebrow: "التحدي في المواقع الصناعية",
+        problemTitle: "لماذا تحتاج فرق السلامة إلى دعم بصري منظم؟",
+        problemDesc: "الاعتماد على المتابعة اليدوية وحدها يترك فجوات واضحة في سرعة الانتباه والتوثيق.",
+        prob1Title: "المراقبة اليدوية بطيئة",
+        prob1Text: "متابعة عدة شاشات وكاميرات على مدار الوردية تُرهق المشغلين وتؤخر الانتباه للملاحظات المتكررة.",
+        prob2Title: "أخطار تمر دون ملاحظة",
+        prob2Text: "الاقتراب من مناطق الخطر أو تجاوز المسارات الآمنة قد يحدث في ثوانٍ دون تسجيل واضح للسياق.",
+        prob3Title: "أعطال الآلات تظهر متأخرة",
+        prob3Text: "غياب المؤشرات المبكرة لحالة المعدات يجعل الأعطال تُكتشف بعد توقف العمل أو تفاقم الخلل.",
+
+        solutionEyebrow: "ما يبنيه Lumen",
+        solutionTitle: "ثلاث ركائز هادئة لسلامة الموقع",
+        solutionDesc: "يقترح النظام الإشارات والمرشحات بوضوح، ويبقى القرار النهائي دائماً بيد المراجع البشري.",
+        sol1Title: "مناطق آمنة ومناطق خطر",
+        sol1Text: "تعريف ملفات المناطق ومحطات العمل لتمييز مسارات الحركة الآمنة عن النطاقات عالية الخطورة.",
+        sol2Title: "متابعة صحة الآلات",
+        sol2Text: "مراقبة حالة التشغيل الظاهرة والإشارات المرتبطة بالمعدات لدعم فرق الصيانة والتشغيل مبكراً.",
+        sol3Title: "مراجعة بشرية في قلب النظام",
+        sol3Text: "كل تنبيه يظهر كـ «مرشّح حدث» مع القاعدة والمصدر والوقت ليؤكده أو يرفضه مراجع بشري.",
+
+        howEyebrow: "مسار العمل",
+        howTitle: "كيف يعمل النظام في أربع خطوات",
+        howDesc: "من التقاط الصورة إلى قرار المراجع البشري، كل خطوة موثقة وقابلة للتتبع.",
+        step1Title: "الكاميرا",
+        step1Text: "تستقبل الكاميرات المصرح بها المشهد داخل نطاقات المصنع ومناطق العمل المعرّفة.",
+        step2Title: "الكشف",
+        step2Text: "وحدات الرؤية الحاسوبية (قيد التطوير) ترصد العناصر والحركة ضمن المناطق الآمنة والخطرة.",
+        step3Title: "مرشّح حدث",
+        step3Text: "تولّد القواعد مرشّح حدث مرفقاً بالثقة والوقت واسم الكاميرا والقاعدة المُشغِّلة.",
+        step4Title: "المراجعة البشرية",
+        step4Text: "يفحص المشغل الدليل ويسجّل قراره (تأكيد أو استبعاد)؛ لا يُعد المرشّح مخالفة تلقائياً.",
+
+        previewEyebrow: "واجهة التشغيل الفعلية",
+        previewTitle: "لقطات من داشبورد Lumen",
+        previewDesc: "لقطات حقيقية من تطبيق Streamlit الحالي توضح تنظيم النظرة العامة وصف انتظار المراجعة.",
+        honestyBanner: "تنويه الشفافية: تعرض واجهة الداشبورد حالياً بيانات تجريبية محددة مسبقاً (Mock Data) لأغراض بناء الواجهة، بينما لا يزال خط معالجة الرؤية الحاسوبية قيد التطوير ولا توجد كاميرات حية متصلة بعد.",
+        shot1Title: "النظرة العامة — Overview",
+        shot1Alt: "لقطة شاشة من صفحة النظرة العامة في داشبورد Lumen تعرض بيانات تجريبية",
+        shot1Caption: "ملخص الكاميرات والمناطق ومرشّحات الأحداث بانتظار المراجعة باستخدام بيانات تجريبية واضحة الوسم.",
+        shot2Title: "الأحداث والمراجعة — Events & Review",
+        shot2Alt: "لقطة شاشة من صفحة الأحداث والمراجعة البشرية في داشبورد Lumen",
+        shot2Caption: "جدول مرشّحات الأحداث حيث يراجع المشغل التفاصيل ويسجّل القرار البشري.",
+        shot3Title: "المناطق ومحطات العمل — Zones & Workstations",
+        shot3Alt: "لقطة شاشة من صفحة المناطق ومحطات العمل في داشبورد Lumen",
+        shot3Caption: "تهيئة ملفات المناطق ومحطات العمل قبل ربط مصادر التخزين والتكوين الفعلية.",
+
+        teamEyebrow: "الفريق",
+        teamTitle: "أعضاء مشروع Lumen",
+        teamDesc: "بطاقات تمهيدية يمكن تعديل أسمائها وأدوارها بسهولة من قاموس النصوص داخل الملف.",
+        member1Name: "عضو الفريق ١",
+        member1Role: "الكاميرات وإعداد البيانات",
+        member2Name: "عضو الفريق ٢",
+        member2Role: "الكشف والتتبع البصري",
+        member3Name: "عضو الفريق ٣",
+        member3Role: "تحليل الوضعيات والأنشطة",
+        member4Name: "عضو الفريق ٤",
+        member4Role: "التكامل والأحداث والداشبورد",
+
+        ctaTitle: "جرّب واجهة المراجعة والداشبورد الآن",
+        ctaText: "افتح داشبورد Lumen لاستكشاف الصفحات الثماني وتجربة مسار مراجعة الأحداث على البيانات التجريبية.",
+        ctaButton: "افتح الداشبورد",
+
+        footerNote: "مشروع تطويري لسلامة بيئات العمل بالرؤية الحاسوبية — معاينة ببيانات تجريبية.",
+        footerYear: "2026"
+      },
+      en: {
+        pageTitle: "Lumen — Computer-Vision Workplace Safety System",
+        navAria: "Top navigation",
+        sceneAria: "Conceptual Lumen zone monitor preview",
+        logoAlt: "Lumen logo",
+        markAlt: "Lumen app mark",
+        topbarTagline: "Human Intelligence Engine",
+        langToggleLabel: "العربية",
+        langBadge: "AR",
+        langToggleAria: "التبديل إلى اللغة العربية",
+
+        heroEyebrow: "In development · Mock data preview",
+        heroTitle: "Workplace safety, seen clearly and reviewed by people.",
+        heroSubtitle: "Lumen is a complete computer-vision safety system that watches workplaces, tells Safe Zones from Danger Zones, and tracks machine health, with humans reviewing every detected event.",
+        heroHowLink: "How it works",
+        heroPreviewLink: "Dashboard preview",
+
+        sceneTitle: "Site monitoring concept",
+        sceneSub: "Illustrative zone separation layout",
+        sceneModeChip: "Early preview",
+        safeChip: "Safe Zone",
+        safeZoneTitle: "Approved walkway",
+        safeZoneMeta: "Designated transit lane",
+        dangerChip: "Danger Zone",
+        dangerZoneTitle: "Active machine perimeter",
+        dangerZoneMeta: "Rule-restricted access",
+        sceneMachineLabel: "Machine health tracking",
+        sceneReviewChip: "Awaiting human review",
+        sceneCaption: "Note: the dashboard currently shows mock data while the computer-vision pipeline is in development.",
+
+        problemEyebrow: "The industrial challenge",
+        problemTitle: "Why safety teams need structured visual support",
+        problemDesc: "Manual observation alone leaves natural gaps in response speed and clear documentation.",
+        prob1Title: "Manual monitoring is slow",
+        prob1Text: "Watching multiple camera feeds across long shifts fatigues operators and delays routine checks.",
+        prob2Title: "Hazards are missed",
+        prob2Text: "Brief entries near restricted equipment or walkway crossings can go unnoticed without structured context.",
+        prob3Title: "Machine failures appear late",
+        prob3Text: "Without early visual indicators around equipment status, faults are often noticed only after downtime begins.",
+
+        solutionEyebrow: "What Lumen is building",
+        solutionTitle: "Three calm pillars for workplace visibility",
+        solutionDesc: "The system surfaces observable signals and rule-based candidates while keeping people in charge.",
+        sol1Title: "Safe vs Danger zones",
+        sol1Text: "Configurable zone and workstation profiles separate safe transit corridors from high-risk perimeters.",
+        sol2Title: "Machine health",
+        sol2Text: "Track visible operational state and equipment-related signals to help maintenance teams spot issues earlier.",
+        sol3Title: "Human-in-the-loop review",
+        sol3Text: "Every alert arrives as an event candidate with rule, camera, and timestamp for a human reviewer to decide.",
+
+        howEyebrow: "Workflow",
+        howTitle: "How it works in four connected steps",
+        howDesc: "From camera frame to human decision, each stage preserves context and accountability.",
+        step1Title: "Camera",
+        step1Text: "Authorized feeds observe configured industrial bays and clearly defined work areas.",
+        step2Title: "Detection",
+        step2Text: "Vision modules (in development) identify people, tracks, and activity across safe and danger zones.",
+        step3Title: "Event candidate",
+        step3Text: "Rules generate an event candidate carrying confidence, timestamp, camera reference, and triggering rule.",
+        step4Title: "Human review",
+        step4Text: "An operator inspects the evidence and records confirm or dismiss; a candidate is never an automatic violation.",
+
+        previewEyebrow: "Real interface preview",
+        previewTitle: "Screenshots from the Lumen dashboard",
+        previewDesc: "Captured from the live Streamlit foundation interface showing the Overview and Events & Review workflow.",
+        honestyBanner: "Transparency note: the dashboard currently displays deterministic mock data for interface development while the computer-vision pipeline is still in development. No live cameras or production streams are connected yet.",
+        shot1Title: "Overview",
+        shot1Alt: "Screenshot of the Lumen Overview dashboard page displaying clearly labeled mock data",
+        shot1Caption: "Summary of mock cameras, configured zones, and event candidates awaiting human review.",
+        shot2Title: "Events & Review",
+        shot2Alt: "Screenshot of the Lumen Events & Review page showing the candidate queue",
+        shot2Caption: "Rule-generated event candidate queue where a named reviewer inspects evidence and records a decision.",
+        shot3Title: "Zones & Workstations",
+        shot3Alt: "Screenshot of the Lumen Zones & Workstations configuration page",
+        shot3Caption: "Zone and workstation profile layout prepared for upcoming configuration storage.",
+
+        teamEyebrow: "Team",
+        teamTitle: "Lumen project contributors",
+        teamDesc: "Placeholder cards ready to edit directly in the script dictionary.",
+        member1Name: "Team Member 1",
+        member1Role: "Cameras & Data Ingestion",
+        member2Name: "Team Member 2",
+        member2Role: "Detection & Tracking",
+        member3Name: "Team Member 3",
+        member3Role: "Pose & Activity Analysis",
+        member4Name: "Team Member 4",
+        member4Role: "Integration, Events & Dashboard",
+
+        ctaTitle: "Explore the Lumen dashboard",
+        ctaText: "Open the local dashboard to browse all eight pages and walk through the mock-data human review workflow.",
+        ctaButton: "Open the dashboard",
+
+        footerNote: "Computer-vision workplace safety project — mock-data foundation preview.",
+        footerYear: "2026"
+      }
+    };
+
+    const STORAGE_KEY = "lumen_landing_lang";
+
+    function readSavedLang() {
+      try {
+        const stored = window.localStorage.getItem(STORAGE_KEY);
+        return stored === "en" || stored === "ar" ? stored : "ar";
+      } catch (_err) {
+        return "ar";
+      }
+    }
+
+    function saveLang(lang) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, lang);
+      } catch (_err) {
+        /* Ignore storage blocks */
+      }
+    }
+
+    function applyLanguage(lang) {
+      const dict = I18N[lang] || I18N.ar;
+      const root = document.documentElement;
+      root.setAttribute("lang", lang);
+      root.setAttribute("dir", lang === "ar" ? "rtl" : "ltr");
+      document.title = dict.pageTitle;
+
+      const nav = document.querySelector("nav.topbar");
+      if (nav) nav.setAttribute("aria-label", dict.navAria);
+
+      const scene = document.querySelector("aside.hero-scene");
+      if (scene) scene.setAttribute("aria-label", dict.sceneAria);
+
+      const toggle = document.getElementById("lang-toggle");
+      if (toggle) toggle.setAttribute("aria-label", dict.langToggleAria);
+
+      const badge = document.getElementById("lang-badge");
+      if (badge) badge.textContent = dict.langBadge;
+
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.getAttribute("data-i18n");
+        if (Object.prototype.hasOwnProperty.call(dict, key)) {
+          el.textContent = dict[key];
+        }
+      });
+
+      document.querySelectorAll("[data-alt-key]").forEach((img) => {
+        const key = img.getAttribute("data-alt-key");
+        if (Object.prototype.hasOwnProperty.call(dict, key)) {
+          img.setAttribute("alt", dict[key]);
+        }
+      });
+    }
+
+    (function initPage() {
+      const cta = document.getElementById("cta-dashboard");
+      if (cta) {
+        cta.setAttribute("href", DASHBOARD_URL);
+      }
+
+      let currentLang = readSavedLang();
+      applyLanguage(currentLang);
+
+      const toggle = document.getElementById("lang-toggle");
+      if (toggle) {
+        toggle.addEventListener("click", () => {
+          currentLang = currentLang === "ar" ? "en" : "ar";
+          saveLang(currentLang);
+          applyLanguage(currentLang);
+        });
+      }
+
+      const prefersReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const revealNodes = document.querySelectorAll(".reveal");
+      if (prefersReduced || !("IntersectionObserver" in window)) {
+        revealNodes.forEach((node) => node.classList.add("is-visible"));
+      } else {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                entry.target.classList.add("is-visible");
+                observer.unobserve(entry.target);
+              }
+            });
+          },
+          { threshold: 0.12, rootMargin: "0px 0px -24px 0px" }
+        );
+        revealNodes.forEach((node) => observer.observe(node));
+      }
+    })();
+  </script>
+</body>
+</html>
