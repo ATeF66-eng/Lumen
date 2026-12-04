@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from lumen.schemas import (
@@ -588,3 +588,14 @@ class Repository:
         with self._database.session() as session:
             rows = session.scalars(stmt).all()
             return [MachineStateRecord.model_validate_json(row.record_json) for row in rows]
+
+    def clear_all(self) -> int:
+        """Delete all persisted runs, events, clips, audit entries, and telemetry rows."""
+        with self._database.session() as session:
+            deleted_runs = int(session.scalar(select(func.count()).select_from(RunRow)) or 0)
+            session.execute(delete(ClipRow))
+            session.execute(delete(AuditRow))
+            session.execute(delete(EventRow))
+            session.execute(delete(MachineStateRow))
+            session.execute(delete(RunRow))
+            return deleted_runs

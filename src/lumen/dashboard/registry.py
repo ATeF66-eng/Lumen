@@ -18,6 +18,7 @@ __all__ = [
     "DEMO_PAGES",
     "EXPECTED_PAGE_COUNT",
     "PAGES",
+    "TOOL_PAGES",
     "PageDefinition",
     "validate_demo_pages",
     "validate_pages",
@@ -101,6 +102,18 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         icon=":material/settings:",
         purpose="Append-only repository audit trail, read-only runtime settings, privacy defaults, and access status.",
         group="Configuration",
+    ),
+)
+
+#: Interactive upload & processing workspace page alongside the 8 core pages.
+TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
+    PageDefinition(
+        slug="upload-run",
+        module_name="upload_run",
+        title="Upload & Run",
+        icon=":material/upload_file:",
+        purpose="Upload a video clip, choose pipeline configuration/zones, run inference, and inspect results.",
+        group="Workspace",
     ),
 )
 

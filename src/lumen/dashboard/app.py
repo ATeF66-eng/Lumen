@@ -17,6 +17,7 @@ from lumen.dashboard.registry import (
     DEFAULT_PAGE_SLUG,
     DEMO_PAGES,
     PAGES,
+    TOOL_PAGES,
     PageDefinition,
     validate_demo_pages,
     validate_pages,
@@ -47,9 +48,10 @@ def _to_st_page(page: PageDefinition) -> st.Page:
 
 
 def build_navigation() -> dict[str, list[st.Page]]:
-    """Return core and Demo Mode pages grouped for ``st.navigation``."""
+    """Return core, upload/process, and Demo Mode pages grouped for ``st.navigation``."""
     return {
         "Core Operations": [_to_st_page(page) for page in PAGES],
+        "Upload & Process": [_to_st_page(page) for page in TOOL_PAGES],
         "Demo Mode (Replay)": [_to_st_page(page) for page in DEMO_PAGES],
     }
 
@@ -95,7 +97,10 @@ def main() -> None:
         initial_sidebar_state="auto",
     )
 
-    problems = [*validate_pages(PAGES), *validate_demo_pages(DEMO_PAGES)]
+    problems = [
+        *validate_pages(PAGES),
+        *validate_demo_pages((*TOOL_PAGES, *DEMO_PAGES)),
+    ]
     if problems:
         st.error(
             "The dashboard page registry is invalid: " + "; ".join(problems),
