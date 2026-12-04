@@ -20,7 +20,6 @@ from streamlit.testing.v1 import AppTest
 
 from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
 from kai_dashboard.components.page import PAGE_UNAVAILABLE_LABEL
-from kai_dashboard.components.showcase import SHOWCASE_LABEL
 from kai_dashboard.config.pages import (
     DEFAULT_PAGE_SLUG,
     EXPECTED_PAGE_COUNT,
@@ -287,21 +286,6 @@ def test_default_route_renders_overview() -> None:
     html = " ".join(element.value for element in at.html)
     overview = next(page for page in PAGES if page.slug == DEFAULT_PAGE_SLUG)
     assert f'class="kai-page-header__title">{escape(overview.title)}</h2>' in html
-    assert SHOWCASE_LABEL in [subheader.value for subheader in at.subheader]
-
-
-@pytest.mark.parametrize(
-    "page",
-    [page for page in PAGES if page.slug != DEFAULT_PAGE_SLUG],
-    ids=lambda page: page.slug,
-)
-def test_showcase_renders_only_on_the_default_page(page) -> None:
-    at = _run_page(page.slug)
-    subheaders = [subheader.value for subheader in at.subheader]
-
-    assert SHOWCASE_LABEL not in subheaders
-    assert "Design tokens" not in subheaders
-    assert "Milestone scope" not in subheaders
 
 
 # --------------------------------------------------------------------------- #
@@ -373,9 +357,7 @@ def test_pages_do_not_use_forbidden_interpretation_language(page) -> None:
 def test_page_and_showcase_copy_has_no_fabricated_metric_counts() -> None:
     """No digit-plus-unit measurement may be hardcoded in delivered copy."""
 
-    sources = _page_modules() + [
-        PROJECT_ROOT / "kai_dashboard" / "components" / "showcase.py"
-    ]
+    sources = _page_modules()
     for path in sources:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -403,33 +385,6 @@ def test_milestone_is_current_in_header_and_footer() -> None:
 # --------------------------------------------------------------------------- #
 # M1.3 polish
 # --------------------------------------------------------------------------- #
-def test_showcase_foundation_badge_shares_the_status_row_flow() -> None:
-    """The foundation badge is one of the showcase status_row badges."""
-
-    source = (
-        "from kai_dashboard.components import render_component_showcase\n"
-        "render_component_showcase()\n"
-    )
-    at = AppTest.from_string(source).run(timeout=60)
-
-    assert not at.exception, [str(exception.value) for exception in at.exception]
-    rendered = [element.value for element in at.markdown]
-    for label in (
-        "Component library available",
-        "Design tokens loaded",
-        "Foundation preview",
-        "Camera ingestion not connected",
-        "Event engine not connected",
-        "Backend services not connected",
-    ):
-        assert any(label in value for value in rendered), label
-    # The foundation tone maps to the gray badge slot, proving it is rendered by
-    # status_indicator() rather than as standalone markup.
-    assert any(
-        "Foundation preview" in value and "gray-badge" in value for value in rendered
-    )
-
-
 def test_polish_typography_and_hero_wrapping_are_bounded() -> None:
     """Empty-state copy stays small and the hero description stays short."""
 

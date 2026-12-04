@@ -14,7 +14,6 @@ Public API::
     empty_state
     mock_data_notice, candidate_status_label, candidate_status_tone
     build_candidate_frame, build_decision_frame, render_candidate_detail
-    render_component_showcase
 """
 
 from __future__ import annotations
@@ -37,12 +36,6 @@ from kai_dashboard.components.mockdata import (
 )
 from kai_dashboard.components.page import render_page_header, render_standard_section
 from kai_dashboard.components.panels import panel
-from kai_dashboard.components.showcase import (
-    SHOWCASE_KPI_CARDS,
-    SHOWCASE_LABEL,
-    empty_event_table_frame,
-    render_component_showcase,
-)
 from kai_dashboard.components.status import (
     badge_color_for_tone,
     status_indicator,
@@ -57,8 +50,6 @@ __all__ = [
     "MOCK_DATA_LABEL",
     "MOCK_DATA_NOTE",
     "MOCK_DATA_STATUS_LABEL",
-    "SHOWCASE_KPI_CARDS",
-    "SHOWCASE_LABEL",
     "STATUS_LEGEND",
     "UNAVAILABLE_VALUE",
     "apply_kai_layout",
@@ -68,7 +59,6 @@ __all__ = [
     "candidate_status_label",
     "candidate_status_tone",
     "data_table",
-    "empty_event_table_frame",
     "empty_state",
     "kpi_card",
     "kpi_row",
@@ -76,7 +66,6 @@ __all__ = [
     "panel",
     "plotly_chart",
     "render_candidate_detail",
-    "render_component_showcase",
     "render_page_header",
     "render_standard_section",
     "selectable_table",

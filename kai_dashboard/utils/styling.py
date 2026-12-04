@@ -9,7 +9,7 @@ Three responsibilities, deliberately kept in one presentation module:
 2. ``build_stylesheet`` turns the centralized design tokens into the small CSS
    bridge for KAI-owned classes (pure, testable, no Streamlit side effects).
 3. Small HTML builders for branded chrome that has no native Streamlit
-   equivalent (hero header, token swatches, scope lists, footer).
+   equivalent (hero header, footer).
 
 Everything else is composed with native Streamlit elements in ``app.py``.
 The KAI-owned rules in this module reference only ``--kai-*`` custom properties
@@ -28,7 +28,6 @@ import streamlit as st
 
 from kai_dashboard.config.settings import Settings
 from kai_dashboard.config.theme import (
-    COLOR_TOKENS,
     DESIGN_TOKENS,
     DesignTokens,
     css_custom_properties,
@@ -40,28 +39,11 @@ __all__ = [
     "inject_global_styles",
     "render_brand_header_html",
     "render_footer_html",
-    "render_scope_html",
-    "render_token_grid_html",
 ]
 
 #: Single Brand Kit stylesheet. Loaded from the repository checkout.
 _DESIGN_CSS_PATH: Path = (
     Path(__file__).resolve().parents[2] / "design" / "tokens.css"
-)
-
-#: Human-readable labels for palette tokens. Order controls display order.
-_COLOR_LABELS: tuple[tuple[str, str], ...] = (
-    ("background", "Cloud · page background"),
-    ("surface", "Surface · cards"),
-    ("surface_elevated", "Sky soft · inset panels"),
-    ("border", "Line · borders"),
-    ("text_primary", "Soft Ink · text"),
-    ("text_muted", "Muted · secondary text"),
-    ("accent_blue", "Lumen Blue · primary"),
-    ("accent_cyan", "Blue dark · links"),
-    ("success", "Mint ink · success"),
-    ("warning", "Amber ink · pending"),
-    ("critical", "Coral ink · alert"),
 )
 
 _BASE_STYLES: str = """
@@ -193,99 +175,6 @@ _BASE_STYLES: str = """
   color: var(--kai-color-text-muted);
   font-size: var(--kai-font-size-body);
   line-height: var(--kai-line-height-body);
-}
-
-/* ---------- Design token grid ---------- */
-.kai-token-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: var(--kai-space-inline);
-  margin-top: var(--kai-space-grid);
-}
-
-.kai-token {
-  display: flex;
-  align-items: center;
-  gap: var(--kai-space-inline);
-  padding: var(--kai-space-inline) var(--kai-space-tag-x);
-  border: 1px solid var(--kai-color-border);
-  border-radius: var(--kai-radius-button);
-  background: var(--kai-color-surface);
-}
-
-.kai-token__chip {
-  flex: 0 0 1.25rem;
-  width: 1.25rem;
-  height: 1.25rem;
-  border: 1px solid var(--kai-color-border);
-  border-radius: var(--kai-radius-swatch);
-}
-
-.kai-token__text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.kai-token__name {
-  color: var(--kai-color-text);
-  font-size: var(--kai-font-size-chip);
-  font-weight: var(--kai-font-weight-semibold);
-  line-height: 1.3;
-}
-
-.kai-token__hex {
-  color: var(--kai-color-text-muted);
-  font-family: var(--kai-font-mono);
-  font-size: var(--kai-font-size-eyebrow);
-  line-height: 1.3;
-}
-
-/* ---------- Scope lists ---------- */
-.kai-scope {
-  display: flex;
-  flex-direction: column;
-  gap: var(--kai-space-tight);
-  margin: var(--kai-space-inline) 0 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.kai-scope li {
-  display: flex;
-  gap: var(--kai-space-tight);
-  color: var(--kai-color-text);
-  font-size: var(--kai-font-size-body);
-  line-height: 1.6;
-}
-
-.kai-scope__marker {
-  flex: 0 0 0.4rem;
-  width: 0.4rem;
-  height: 0.4rem;
-  margin-top: 0.5rem;
-  border-radius: 50%;
-}
-
-.kai-scope--included .kai-scope__marker {
-  background: var(--kai-color-mint);
-}
-
-.kai-scope--deferred .kai-scope__marker {
-  background: var(--kai-color-muted);
-}
-
-.kai-scope__heading {
-  margin: var(--kai-space-grid) 0 0 0;
-  color: var(--kai-color-text-muted);
-  font-size: var(--kai-font-size-eyebrow);
-  font-weight: var(--kai-font-weight-semibold);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.kai-scope__heading:first-child {
-  margin-top: 0;
 }
 
 /* ---------- Footer ---------- */
@@ -628,52 +517,6 @@ def render_brand_header_html(settings: Settings) -> str:
     <span class="kai-chip">{escape(settings.milestone)}</span>
   </div>
 </header>"""
-
-
-def render_token_grid_html() -> str:
-    """Return the palette swatch grid built from the approved tokens."""
-
-    items = []
-    for token_name, label in _COLOR_LABELS:
-        value = getattr(COLOR_TOKENS, token_name)
-        items.append(
-            f"""    <div class="kai-token">
-      <span class="kai-token__chip" style="background:{escape(value)}" aria-hidden="true"></span>
-      <span class="kai-token__text">
-        <span class="kai-token__name">{escape(label)}</span>
-        <span class="kai-token__hex">{escape(value)}</span>
-      </span>
-    </div>"""
-        )
-    return '<div class="kai-token-grid">\n' + "\n".join(items) + "\n</div>"
-
-
-def _scope_list_html(items: tuple[str, ...], modifier: str) -> str:
-    entries = "\n".join(
-        f'      <li><span class="kai-scope__marker" aria-hidden="true"></span>'
-        f"<span>{escape(item)}</span></li>"
-        for item in items
-    )
-    return (
-        f'    <ul class="kai-scope kai-scope--{modifier}">\n{entries}\n    </ul>'
-    )
-
-
-def render_scope_html(settings: Settings) -> str:
-    """Return the milestone scope lists.
-
-    ``deferred_scope`` items are explicitly labelled as not implemented so the
-    page never implies capabilities that do not exist yet.
-    """
-
-    return "\n".join(
-        (
-            '<p class="kai-scope__heading">Included in this milestone</p>',
-            _scope_list_html(settings.implemented_scope, "included"),
-            '<p class="kai-scope__heading">Not connected yet</p>',
-            _scope_list_html(settings.deferred_scope, "deferred"),
-        )
-    )
 
 
 def render_footer_html(settings: Settings) -> str:

@@ -22,7 +22,6 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from kai_dashboard.components.kpi import UNAVAILABLE_VALUE
 from kai_dashboard.components.mockdata import MOCK_DATA_LABEL, MOCK_DATA_STATUS_LABEL
 from kai_dashboard.config.settings import (
     DEFAULT_SETTINGS,
@@ -42,8 +41,6 @@ from kai_dashboard.utils.styling import (
     build_stylesheet,
     render_brand_header_html,
     render_footer_html,
-    render_scope_html,
-    render_token_grid_html,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -140,26 +137,17 @@ def test_notice_states_no_live_connections() -> None:
     assert "upstream services connected" in notice
 
 
-def test_shell_renders_milestone_sections(app: AppTest) -> None:
-    subheaders = [element.value for element in app.subheader]
-
-    assert "Design tokens" in subheaders
-    assert "Milestone scope" in subheaders
-
-
 def test_shell_has_no_invented_operational_metrics(app: AppTest) -> None:
-    """Only labeled Mock Data may appear as a value; the showcase stays empty.
+    """Only labeled Mock Data may appear as a value.
 
     The Overview computes its KPI row from the deterministic mock repository and
-    labels the page as Mock Data. The illustrative showcase keeps the explicit
-    unavailable placeholder, and no chart may present data.
+    labels the page as Mock Data, and no chart may present data.
     """
 
     assert not app.exception, [str(exception.value) for exception in app.exception]
 
     metrics = list(app.metric)
-    assert len(metrics) == 8, "four Overview cards plus four showcase cards"
-    overview, showcase = metrics[:4], metrics[4:]
+    assert len(metrics) == 4, "four Overview cards"
 
     dataset = build_mock_dataset()
     expected = {
@@ -174,8 +162,7 @@ def test_shell_has_no_invented_operational_metrics(app: AppTest) -> None:
             sum(1 for candidate in dataset.candidates if candidate.status != "pending")
         ),
     }
-    assert {metric.label: metric.value for metric in overview} == expected
-    assert {metric.value for metric in showcase} == {UNAVAILABLE_VALUE}
+    assert {metric.label: metric.value for metric in metrics} == expected
 
     # The values above are only acceptable because the page labels them with
     # exactly one Mock Data badge: the header status label.
@@ -334,12 +321,11 @@ def test_stylesheet_avoids_brittle_streamlit_selectors() -> None:
 
 
 def test_milestone_labels_describe_the_current_milestone() -> None:
-    """Header, footer, and scope copy must not claim a past milestone."""
+    """Header and footer copy must not claim a past milestone."""
 
     expected_milestone = "M1.4 — Mock data and review workflow"
     header = render_brand_header_html(DEFAULT_SETTINGS)
     footer = render_footer_html(DEFAULT_SETTINGS)
-    scope = render_scope_html(DEFAULT_SETTINGS)
 
     assert DEFAULT_SETTINGS.milestone == expected_milestone
     assert expected_milestone in header
@@ -354,19 +340,14 @@ def test_milestone_labels_describe_the_current_milestone() -> None:
     assert "kpi cards" in joined_scope
     assert "empty states" in joined_scope
     assert "component showcase" in joined_scope
-    assert "component library" in scope.lower()
 
 
 def test_shell_html_builders_include_brand_content() -> None:
     header = render_brand_header_html(DEFAULT_SETTINGS)
-    tokens = render_token_grid_html()
-    scope = render_scope_html(DEFAULT_SETTINGS)
     footer = render_footer_html(DEFAULT_SETTINGS)
 
     assert DEFAULT_SETTINGS.product_name in header
     assert DEFAULT_SETTINGS.foundation_label in header
-    assert COLOR_TOKENS.background in tokens
-    assert all(item in scope for item in DEFAULT_SETTINGS.deferred_scope)
     assert DEFAULT_SETTINGS.footer_identity in footer
 
 
@@ -386,12 +367,10 @@ def test_shell_html_escapes_settings_text() -> None:
     )
 
     header = render_brand_header_html(unsafe)
-    scope = render_scope_html(unsafe)
 
     assert "<script>" not in header
     assert "&lt;script&gt;" in header
     assert "<b>KAI</b>" not in header
-    assert "<x>" not in scope
 
 
 # --------------------------------------------------------------------------- #
@@ -518,7 +497,6 @@ def test_delivered_modules_stay_within_foundation_scope() -> None:
         "kai_dashboard/components/mockdata.py",
         "kai_dashboard/components/page.py",
         "kai_dashboard/components/panels.py",
-        "kai_dashboard/components/showcase.py",
         "kai_dashboard/components/status.py",
         "kai_dashboard/components/tables.py",
         "kai_dashboard/data/__init__.py",

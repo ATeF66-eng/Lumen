@@ -25,15 +25,12 @@ from kai_dashboard.components import (
     CHART_COLORWAY,
     MOCK_DATA_LABEL,
     MOCK_DATA_STATUS_LABEL,
-    SHOWCASE_KPI_CARDS,
-    SHOWCASE_LABEL,
     UNAVAILABLE_VALUE,
     KpiCard,
     apply_kai_layout,
     badge_color_for_tone,
     build_candidate_frame,
     data_table,
-    empty_event_table_frame,
     empty_state,
     panel,
     status_indicator,
@@ -76,10 +73,6 @@ FORBIDDEN_IMPORTS = {
     "minio",
 }
 
-
-#: Independent copy of the exact review label. Hardcoded on purpose: if the
-#: production constant drifts, this test must fail rather than agree with it.
-EXPECTED_SHOWCASE_LABEL = "Reusable Component Preview — Illustrative UI Only"
 
 #: Import prelude for every generated component script.
 _COMPONENT_PRELUDE: str = (
@@ -567,50 +560,14 @@ def test_empty_state_rejects_empty_title_and_invalid_tone() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Showcase
-# --------------------------------------------------------------------------- #
-def test_showcase_runs_without_exception_and_is_labeled() -> None:
-    at = _run(
-        "from kai_dashboard.components import render_component_showcase\n"
-        "render_component_showcase()\n"
-    )
-
-    assert not at.exception
-    assert SHOWCASE_LABEL == EXPECTED_SHOWCASE_LABEL
-    assert EXPECTED_SHOWCASE_LABEL in [subheader.value for subheader in at.subheader]
-
-
-def test_showcase_kpi_values_are_all_unavailable() -> None:
-    assert SHOWCASE_KPI_CARDS, "showcase must define KPI cards"
-    assert all(card.value is None for card in SHOWCASE_KPI_CARDS)
-    assert all(card.unavailable_reason for card in SHOWCASE_KPI_CARDS)
-
-
-def test_showcase_event_table_has_schema_but_no_rows() -> None:
-    frame = empty_event_table_frame()
-
-    assert isinstance(frame, pd.DataFrame)
-    assert frame.empty
-    assert list(frame.columns) == ["Event ID", "Camera", "Zone", "Rule", "Review status"]
-
-
-# --------------------------------------------------------------------------- #
 # Application integration and preserved M1.1 behaviour
 # --------------------------------------------------------------------------- #
-def test_application_runs_with_component_showcase(app: AppTest) -> None:
-    assert not app.exception, [str(exception.value) for exception in app.exception]
-    assert EXPECTED_SHOWCASE_LABEL in [
-        subheader.value for subheader in app.subheader
-    ]
-
-
 def test_application_kpi_values_are_labeled_mock_or_placeholders(app: AppTest) -> None:
-    """Overview values come from labeled Mock Data; the showcase stays empty."""
+    """Overview values come from labeled Mock Data."""
 
     metrics = list(app.metric)
-    assert len(metrics) == 8, "four Overview cards plus four showcase cards"
-    assert {metric.value for metric in metrics[4:]} == {UNAVAILABLE_VALUE}
-    assert all(metric.value.isdigit() for metric in metrics[:4])
+    assert len(metrics) == 4, "four Overview cards"
+    assert all(metric.value.isdigit() for metric in metrics)
     # Exactly one Mock Data badge: the Overview header status label.
     mock_badges = [
         element.value for element in app.markdown if MOCK_DATA_LABEL in element.value
@@ -633,14 +590,6 @@ def test_application_renders_one_selectable_mock_table_and_no_charts(
         "Dismissed by reviewer",
     }
     assert len(app.get("plotly_chart")) == 0
-
-
-def test_application_renders_empty_states(app: AppTest) -> None:
-    markup = " ".join(element.value for element in app.html)
-
-    assert "kai-empty" in markup
-    assert "No event candidates" in markup
-    assert "No activity series" in markup
 
 
 def test_candidate_frame_carries_source_and_decision_columns_for_csv_export() -> None:
@@ -671,10 +620,6 @@ def test_candidate_frame_carries_source_and_decision_columns_for_csv_export() ->
 
 
 def test_m1_1_shell_and_notice_remain(app: AppTest) -> None:
-    subheaders = [subheader.value for subheader in app.subheader]
-
-    assert "Design tokens" in subheaders
-    assert "Milestone scope" in subheaders
     # The notice is now one compact caption line, not an st.info callout.
     notice = "Foundation Preview — No live camera feeds or upstream services connected."
     captions = [caption.value for caption in app.caption]
@@ -715,7 +660,6 @@ def test_expected_component_modules_exist() -> None:
         "mockdata.py",
         "page.py",
         "panels.py",
-        "showcase.py",
         "status.py",
         "tables.py",
     }
@@ -791,12 +735,3 @@ def test_components_do_not_access_network_or_files() -> None:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         }
         assert not (called & forbidden_calls), f"{source.name} performs I/O"
-
-
-def test_showcase_declares_no_operational_values_other_than_placeholders() -> None:
-    source = (COMPONENTS_DIR / "showcase.py").read_text(encoding="utf-8")
-
-    for fabricated_hint in ("fps", "worker", "confidence", "productivity", "track_id"):
-        assert fabricated_hint not in source.lower(), (
-            f"showcase.py must not reference {fabricated_hint!r}"
-        )
