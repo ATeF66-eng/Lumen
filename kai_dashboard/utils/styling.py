@@ -456,6 +456,95 @@ span.stMarkdownBadge {
 [data-testid="stSidebarNavLink"]:not([aria-current="page"]) p {
   color: var(--lumen-ink);
 }
+
+/* Header "Lumen" mark: keep high-contrast ink on sky and size to fit wordmark. */
+.kai-mark {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 2.75rem;
+  padding: 0 var(--lumen-space-inline);
+  white-space: nowrap;
+  border-color: var(--lumen-sky-gradient-start);
+  background: var(--lumen-sky);
+  color: var(--lumen-blue-ink);
+  font-size: var(--lumen-text-body);
+  letter-spacing: 0.05em;
+}
+
+/* Streamlit skip link: hidden until focused, then high-contrast Lumen chip. */
+[data-testid="stSkipToContent"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+[data-testid="stSkipToContent"]:focus,
+[data-testid="stSkipToContent"]:focus-visible {
+  position: fixed;
+  top: var(--lumen-space-inline);
+  left: var(--lumen-space-inline);
+  z-index: 1000060;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: var(--lumen-space-tight) var(--lumen-space-tag-x);
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: normal;
+  background-color: var(--lumen-blue-ink);
+  color: var(--lumen-surface);
+  border-radius: var(--lumen-radius-button);
+  font-family: var(--lumen-font-latin);
+  font-size: var(--lumen-text-chip);
+  font-weight: var(--lumen-weight-bold);
+  line-height: 1.5;
+  text-decoration: none;
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* Align page title to the Lumen heading scale (30px, above 28px subheadings). */
+.kai-page-header__title {
+  font-size: var(--lumen-text-heading);
+}
+
+/* Empty-state dot: 12px size and accessible Lumen ink/dark tone colors. */
+.kai-empty__marker {
+  width: var(--lumen-space-inline);
+  height: var(--lumen-space-inline);
+  background: var(--lumen-muted);
+}
+
+.kai-empty--neutral .kai-empty__marker {
+  background: var(--lumen-muted);
+}
+
+.kai-empty--info .kai-empty__marker,
+.kai-empty--foundation .kai-empty__marker,
+.kai-empty--accent .kai-empty__marker {
+  background: var(--lumen-blue-dark);
+}
+
+.kai-empty--success .kai-empty__marker {
+  background: var(--lumen-mint-ink);
+}
+
+.kai-empty--warning .kai-empty__marker {
+  background: var(--lumen-amber-ink);
+}
+
+.kai-empty--critical .kai-empty__marker {
+  background: var(--lumen-coral-ink);
+}
 """
 
 

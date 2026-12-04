@@ -63,8 +63,8 @@ class Settings:
 
 
 DEFAULT_SETTINGS: Final[Settings] = Settings(
-    app_name="KAI",
-    product_name="KAI Human Intelligence Engine",
+    app_name="Lumen",
+    product_name="Lumen Human Intelligence Engine",
     short_description=(
         "A modular computer-vision operations platform for industrial "
         "environments. Operators review observable signals and decide what "
@@ -79,7 +79,7 @@ DEFAULT_SETTINGS: Final[Settings] = Settings(
     implemented_scope=(
         # Only capabilities that exist in this repository right now. Do not add
         # an entry until the corresponding file exists and is verified.
-        "Application shell with KAI brand identity",
+        "Application shell with Lumen brand identity",
         "Centralized Lumen Brand Kit design tokens",
         "Eight-page callable navigation over the registered page set",
         "Operational page shells that name the missing data source instead of "
