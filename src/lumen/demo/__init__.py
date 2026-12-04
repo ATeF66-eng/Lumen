@@ -1,5 +1,13 @@
 """Offline synthetic demo and multi-camera Demo Mode seeding."""
 
+from lumen.demo.features import (
+    DEFAULT_FEATURES_PATH,
+    FeatureCatalog,
+    FeatureEntry,
+    FeatureStatus,
+    feature_status_counts,
+    load_feature_catalog,
+)
 from lumen.demo.notifications import (
     DEFAULT_NOTIFICATION_FEED_PATH,
     ConsoleNotificationBackend,
@@ -43,6 +51,7 @@ from lumen.demo.templates import (
 
 __all__ = [
     "DEFAULT_DEMO_MANIFEST",
+    "DEFAULT_FEATURES_PATH",
     "DEFAULT_NOTIFICATION_FEED_PATH",
     "DEMO_CAMERA_ID",
     "DEMO_DURATION_S",
@@ -60,6 +69,9 @@ __all__ = [
     "DemoResult",
     "DemoSeedCameraResult",
     "DemoSeedSession",
+    "FeatureCatalog",
+    "FeatureEntry",
+    "FeatureStatus",
     "FileFeedNotificationBackend",
     "LanguageCode",
     "NotificationBackend",
@@ -69,8 +81,10 @@ __all__ = [
     "TelegramNotificationBackend",
     "build_detection_script",
     "build_phone_preview_html",
+    "feature_status_counts",
     "format_alert_message",
     "load_demo_manifest",
+    "load_feature_catalog",
     "read_notification_feed",
     "render_source_video",
     "run_demo",

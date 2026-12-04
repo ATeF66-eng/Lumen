@@ -918,6 +918,8 @@ Deliverables:
 
 ### D4 - Feature Map Page (`docs/features.yaml`)
 
+Status: complete on 2026-12-05 (D-048).
+
 Deliverables:
 
 - Canonical capability inventory `docs/features.yaml` covering all Lumen modules/capabilities with exact status enum:

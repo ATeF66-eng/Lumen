@@ -1,0 +1,236 @@
+schema_version: "1.0"
+title: "Lumen Capability & Readiness Matrix"
+reviewed_at: "2026-12-05"
+disclaimer: >
+  Honest capability inventory rendered directly from docs/features.yaml. Statuses must be reviewed
+  explicitly; simulated Demo Mode replays and planned roadmap items are not active production
+  capabilities. Lumen never outputs face recognition, worker scores, or automated disciplinary verdicts.
+
+features:
+  - id: video_and_stream_ingestion
+    name: "Recorded Video & Reconnect-Safe Stream Ingestion"
+    category: "Ingestion"
+    status: implemented
+    phase: "Phase 1 / 1.5"
+    summary: >
+      Deterministic sampling, inference resize with native-pixel back-mapping, timestamp provenance
+      (cli, container_metadata, video_relative, synthetic), static camera motion check, and
+      lumen stream / run_multi_stream runner.
+    evidence_paths:
+      - "src/lumen/ingestion/video.py"
+      - "src/lumen/ingestion/stream.py"
+      - "src/lumen/camera/motion.py"
+      - "tests/test_stream.py"
+    limitations: >
+      Live Monitoring in the core 8-page dashboard stays offline for recorded runs; 24/7 RTSP daemon
+      orchestration requires external service supervision.
+
+  - id: person_detection_pose_tracking
+    name: "2D Person Detection, COCO-17 Pose & Tracking"
+    category: "Perception"
+    status: implemented
+    phase: "Phase 1"
+    summary: >
+      YOLO11 person detection with class thresholds and geometry plausibility filters, COCO-17 pose
+      estimation, ByteTrack / BoT-SORT tracking (ReID disabled), optional motion-only stitching,
+      and sliding-window posture/movement features.
+    evidence_paths:
+      - "src/lumen/perception/detector.py"
+      - "src/lumen/perception/pose.py"
+      - "src/lumen/perception/tracker.py"
+      - "src/lumen/perception/stitching.py"
+      - "src/lumen/features/movement.py"
+    limitations: >
+      Track IDs are temporary per camera and per run; no cross-camera re-identification or face
+      recognition is performed.
+
+  - id: native_pixel_zones_and_restricted
+    name: "Native-Pixel Polygon Zones & Restricted-Zone Entry"
+    category: "Context & Rules"
+    status: implemented
+    phase: "Phase 1 / 1.5"
+    summary: >
+      Interactive polygon drawing (lumen zones draw --kind/--append), resolution-locked validation,
+      foot-point containment, zone_entry observations, and dedicated restricted_zone_entry rule for
+      ZoneKind.RESTRICTED areas.
+    evidence_paths:
+      - "src/lumen/context/zones.py"
+      - "src/lumen/context/draw.py"
+      - "src/lumen/events/rules/zone_entry.py"
+      - "tests/test_zones.py"
+    limitations: >
+      Requires fixed camera mounts; significant camera movement logs a warning and may invalidate
+      2D pixel zone polygons.
+
+  - id: absence_and_inactivity_exceptions
+    name: "Scheduled Absence & Machine-Wait-Aware Inactivity Rules"
+    category: "Context & Rules"
+    status: implemented
+    phase: "Phase 1 / 2 Bridge"
+    summary: >
+      Workstation schedules, stationary_task and allowed_wait exceptions, dynamic MachineStateIndex
+      suppression synced to POST /telemetry/machine-state, and shared EventEngine debounce/hysteresis/cooldown.
+    evidence_paths:
+      - "src/lumen/events/rules/absence.py"
+      - "src/lumen/events/rules/inactivity.py"
+      - "src/lumen/context/telemetry.py"
+      - "tests/test_telemetry.py"
+    limitations: >
+      Default inactivity rule remains disabled unless a site validates workstation profiles and
+      trusted wall-clock timestamps.
+
+  - id: privacy_evidence_and_review
+    name: "Head-Blurred Evidence Clips, Shared DB & Audited Review"
+    category: "Privacy & Storage"
+    status: implemented
+    phase: "Phase 1 / 1.5"
+    summary: >
+      H.264 evidence clips and keyframes with head blur enabled by default, SQLite/PostgreSQL
+      repository, append-only review/purge audit trail, retention purge, FastAPI RBAC endpoints, and
+      8-page Streamlit operations dashboard.
+    evidence_paths:
+      - "src/lumen/evidence/blur.py"
+      - "src/lumen/storage/repository.py"
+      - "src/lumen/api/app.py"
+      - "src/lumen/api/auth.py"
+      - "src/lumen/dashboard/app.py"
+    limitations: >
+      Head blur is a privacy minimization measure, not guaranteed mathematical anonymization;
+      SQLite is local single-node unless DATABASE_URL points to PostgreSQL.
+
+  - id: phone_upper_detection_prototype
+    name: "Upper-Body Phone Detection & Temporal Confirmation"
+    category: "Perception"
+    status: prototype
+    phase: "Phase 1+"
+    summary: >
+      Dedicated person_upper / hand_roi / tiled / auto phone detection stage with global
+      nearest-wrist association, N-of-M per-track confirmation, and possible_phone_use rule.
+    evidence_paths:
+      - "src/lumen/perception/phone.py"
+      - "src/lumen/events/rules/phone_use.py"
+      - "tests/test_phone.py"
+      - "tests/test_phone_pipeline.py"
+    limitations: >
+      Validated on pilot clips with local fpi_phone_yolo11s_v2.pt weights; still needs larger site
+      labeled --events-gt ground truth and hard-negative tuning per camera angle.
+
+  - id: person_crop_ppe_prototype
+    name: "Person-Crop PPE Compliance Check (Helmet & Vest)"
+    category: "Perception"
+    status: prototype
+    phase: "Phase 1+"
+    summary: >
+      In-memory per-person crop inspection emitting helmet/no_helmet/vest/no_vest tags and
+      explicit-negative possible_missing_ppe candidates.
+    evidence_paths:
+      - "src/lumen/perception/ppe.py"
+      - "src/lumen/events/rules/missing_ppe.py"
+      - "tests/test_ppe.py"
+    limitations: >
+      Dependent on local ppe_yolo11s.pt weights, high-visibility garment colors, and camera angle;
+      small head crops at distance reduce recall.
+
+  - id: bilingual_alert_and_telegram
+    name: "English/Arabic Candidate Templates & Notification Backends"
+    category: "Notifications"
+    status: prototype
+    phase: "Demo Mode D2/D3"
+    summary: >
+      EN and Arabic (RTL) candidate-for-review templates, phone-style HTML preview, Console and
+      JSONL FileFeed backends, plus default-OFF Telegram adapter via env credentials.
+    evidence_paths:
+      - "src/lumen/demo/templates.py"
+      - "src/lumen/demo/notifications.py"
+      - "tests/test_demo_notifications.py"
+    limitations: >
+      Telegram delivery is OFF by default and requires manual bot token, chat id, and operational
+      alert-fatigue review before pilot rollout.
+
+  - id: demo_camera_wall_replay
+    name: "Multi-Camera Synchronized Replay Wall (Demo Mode)"
+    category: "Demo Mode"
+    status: simulated
+    phase: "Demo Mode D0/D1"
+    summary: >
+      lumen demo seed projects multiple recorded runs onto one shared synthetic clock and drives a
+      2-6 tile HTML video wall with people count, status chips, and SIMULATED / DEMO REPLAY badges.
+    evidence_paths:
+      - "demo/demo.yaml"
+      - "src/lumen/demo/seed.py"
+      - "src/lumen/dashboard/app_pages/demo_camera_wall.py"
+      - "tests/test_demo_wall.py"
+    limitations: >
+      Synchronized replay of pre-processed MP4 artifacts, not live low-latency RTSP streaming.
+
+  - id: demo_alert_center_replay
+    name: "Clock-Driven Alert Center Replay & Toast Queue"
+    category: "Demo Mode"
+    status: simulated
+    phase: "Demo Mode D2"
+    summary: >
+      Replays candidate events onto the shared demo clock with toast popups, severity filtering,
+      inline clip inspection, and live human review writes back into the real repository.
+    evidence_paths:
+      - "src/lumen/dashboard/app_pages/demo_alert_center.py"
+      - "src/lumen/dashboard/demo_data.py"
+      - "tests/test_demo_alerts.py"
+    limitations: >
+      Clock synchronization simulates real-time alert arrival over recorded clips for screen-recorded
+      demonstration.
+
+  - id: stage2_machine_telemetry_sim
+    name: "Simulated Machine Vibration / Current Telemetry & ESP32 Docs"
+    category: "Stage 2 Vision"
+    status: planned
+    phase: "Demo Mode D5"
+    summary: >
+      Deterministic fault-curve simulator (vibration RMS, temperature, current), SIMULATED - Stage 2
+      Machines dashboard page, and ESP32 sensor telemetry guide.
+    evidence_paths:
+      - "PLAN.md"
+      - "src/lumen/api/app.py"
+    limitations: >
+      Not built yet (scheduled after D4); real hardware ESP32 bridge will push via authenticated API.
+
+  - id: remote_access_architecture_docs
+    name: "On-Prem Edge vs Remote Review Architecture & Plant Floor Map"
+    category: "Deployment & UX"
+    status: planned
+    phase: "Demo Mode D6/D7"
+    summary: >
+      Deployment docs guaranteeing raw video stays on-site while only events and head-blurred clips
+      replicate remotely, plus optional floor plan camera overlay.
+    evidence_paths:
+      - "PLAN.md"
+      - "docs/PRIVACY.md"
+    limitations: >
+      Documentation and optional layout milestone pending completion of D4 and D5.
+
+  - id: multi_view_3d_and_hoi
+    name: "Workstation HOI Action Cues, 3D Calibration & Digital Twin"
+    category: "Post-Pilot Roadmap"
+    status: planned
+    phase: "Phases 2-4"
+    summary: >
+      Industrial human-object interaction action labels, camera extrinsics/RGB-D depth fusion,
+      factory-coordinate proximity, and 3D digital twin synchronization.
+    evidence_paths:
+      - "docs/PROJECT_BLUEPRINT.md"
+    limitations: >
+      Explicitly excluded from Phase 1 MVP; gated on calibrated multi-camera hardware, NTP/PTP
+      sync, and site-specific labeled HOI datasets.
+
+  - id: license_and_compliance_clearance
+    name: "Open-Source / Commercial License & AGPL-3.0 Legal Review"
+    category: "Governance"
+    status: planned
+    phase: "Phase 1 DoD"
+    summary: >
+      Resolve deployment licensing obligations around Ultralytics YOLO AGPL-3.0 before any external
+      commercial distribution.
+    evidence_paths:
+      - "DECISIONS.md"
+      - "docs/PROJECT_BLUEPRINT.md"
+    limitations: >
+      No LICENSE file is shipped in the repository yet.

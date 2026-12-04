@@ -674,3 +674,16 @@ and writes `Confirm` / `Dismiss` / `Uncertain` decisions with mandatory rational
 
 `build_phone_preview_html` renders a Brand-Kit mobile messenger card supporting English (LTR) and
 Arabic (RTL) with mandatory `DEMO REPLAY` and candidate-for-review framing inside Alert Center.
+
+
+## D-048 - Truthful Feature Map backed by docs/features.yaml (D4)
+
+- Date: 2026-12-05
+- Status: accepted
+
+`docs/features.yaml` stores Lumen's explicit capability inventory categorized strictly as
+`implemented`, `prototype`, `simulated`, or `planned` (`FeatureCatalog` / `FeatureEntry` in
+`src/lumen/demo/features.py`). Automated tests verify schema integrity and confirm that every
+listed `evidence_paths` target exists in the repository. `demo_feature_map.py` renders this
+matrix under Demo Mode with live status/category filters and explicit limitations so stakeholders
+review readiness without confusing simulated replays or planned milestones with active capabilities.

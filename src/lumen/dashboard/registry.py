@@ -122,6 +122,14 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         purpose="Clock-driven candidate alert popups, bilingual templates, and inline clip review.",
         group="Demo Mode",
     ),
+    PageDefinition(
+        slug="demo-feature-map",
+        module_name="demo_feature_map",
+        title="Feature Map",
+        icon=":material/checklist:",
+        purpose="Truthful capability matrix loaded from docs/features.yaml for operator/stakeholder review.",
+        group="Demo Mode",
+    ),
 )
 
 #: Number of registered pages. Kept explicit so a page-set change is deliberate.
