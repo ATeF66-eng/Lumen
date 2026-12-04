@@ -15,9 +15,11 @@ from typing import Final
 
 __all__ = [
     "DEFAULT_PAGE_SLUG",
+    "DEMO_PAGES",
     "EXPECTED_PAGE_COUNT",
     "PAGES",
     "PageDefinition",
+    "validate_demo_pages",
     "validate_pages",
 ]
 
@@ -102,6 +104,18 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
     ),
 )
 
+#: Demo Mode pages mounted alongside the eight core pages under a dedicated section.
+DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
+    PageDefinition(
+        slug="demo-camera-wall",
+        module_name="demo_camera_wall",
+        title="Camera Wall",
+        icon=":material/grid_view:",
+        purpose="Synchronized 2-6 tile demo replay wall driven by one shared synthetic timeline.",
+        group="Demo Mode",
+    ),
+)
+
 #: Number of registered pages. Kept explicit so a page-set change is deliberate.
 EXPECTED_PAGE_COUNT: Final[int] = 8
 
@@ -109,16 +123,8 @@ EXPECTED_PAGE_COUNT: Final[int] = 8
 DEFAULT_PAGE_SLUG: Final[str] = PAGES[0].slug
 
 
-def validate_pages(pages: Sequence[PageDefinition] = PAGES) -> tuple[str, ...]:
-    """Return configuration problems for ``pages``; empty means valid."""
+def _validate_page_entries(pages: Sequence[PageDefinition]) -> list[str]:
     problems: list[str] = []
-
-    if len(pages) != EXPECTED_PAGE_COUNT:
-        problems.append(
-            f"the registry must contain exactly {EXPECTED_PAGE_COUNT} pages, "
-            f"got {len(pages)}"
-        )
-
     seen_slugs: set[str] = set()
     seen_modules: set[str] = set()
     for page in pages:
@@ -140,5 +146,35 @@ def validate_pages(pages: Sequence[PageDefinition] = PAGES) -> tuple[str, ...]:
             value = getattr(page, field_name)
             if not value or not value.strip():
                 problems.append(f"page {page.slug!r} has an empty {field_name}")
+    return problems
 
+
+def validate_pages(pages: Sequence[PageDefinition] = PAGES) -> tuple[str, ...]:
+    """Return configuration problems for core ``pages``; empty means valid."""
+    problems: list[str] = []
+
+    if len(pages) != EXPECTED_PAGE_COUNT:
+        problems.append(
+            f"the registry must contain exactly {EXPECTED_PAGE_COUNT} pages, "
+            f"got {len(pages)}"
+        )
+
+    problems.extend(_validate_page_entries(pages))
+    return tuple(problems)
+
+
+def validate_demo_pages(
+    pages: Sequence[PageDefinition] = DEMO_PAGES,
+    *,
+    core_pages: Sequence[PageDefinition] = PAGES,
+) -> tuple[str, ...]:
+    """Return configuration problems for Demo Mode pages; empty means valid."""
+    problems = _validate_page_entries(pages)
+    core_slugs = {page.slug for page in core_pages}
+    core_modules = {page.module_name for page in core_pages}
+    for page in pages:
+        if page.slug in core_slugs:
+            problems.append(f"demo page slug collides with core page: {page.slug!r}")
+        if page.module_name in core_modules:
+            problems.append(f"demo module collides with core page: {page.module_name!r}")
     return tuple(problems)

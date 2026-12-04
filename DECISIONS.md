@@ -619,3 +619,21 @@ Typer sub-app callback (`invoke_without_command=True`). When local videos or mod
 absent (e.g. CI or fresh checkouts), fallback to deterministic fake synthesis requires explicit
 `--fallback-synthetic` (`used_synthetic_fallback: true`) rather than failing silently or pretending
 synthetic clips are real footage.
+
+
+## D-045 - Demo Mode Camera Wall uses separate DEMO_PAGES group and loopback Range server (D1)
+
+- Date: 2026-12-05
+- Status: accepted
+
+`src/lumen/dashboard/registry.py` preserves `PAGES` (`EXPECTED_PAGE_COUNT = 8`) for the eight
+core operations/review pages and registers Demo Mode pages separately in `DEMO_PAGES` (mounted as
+a `"Demo Mode (Replay)"` navigation group in `st.navigation`). Live Monitoring remains unchanged and
+explicitly reports live RTSP feeds unavailable.
+
+The D1 Camera Wall (`demo_camera_wall.py`) renders 2-6 synchronized `<video>` tiles inside a
+Streamlit HTML component (`build_camera_wall_html`) driven by a shared client-side synthetic demo
+clock (`play/pause/reset/loop/speed` and timeline scrubber), showing per-tile people count, status
+chip, last candidate event, and a persistent `SIMULATED / DEMO REPLAY` badge. Local annotated MP4
+files are served strictly over a loopback `127.0.0.1` allowlisted HTTP `206 Partial Content`
+Range server (`LocalMediaServer`) with no new third-party dependencies.

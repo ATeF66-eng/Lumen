@@ -13,7 +13,14 @@ import streamlit as st
 
 from lumen import __version__
 from lumen.dashboard.components import status_indicator
-from lumen.dashboard.registry import DEFAULT_PAGE_SLUG, PAGES, validate_pages
+from lumen.dashboard.registry import (
+    DEFAULT_PAGE_SLUG,
+    DEMO_PAGES,
+    PAGES,
+    PageDefinition,
+    validate_demo_pages,
+    validate_pages,
+)
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.styling import (
     inject_global_styles,
@@ -28,19 +35,23 @@ _APP_PAGES_DIR = _DASHBOARD_DIR / "app_pages"
 _ICON_LOGO_PATH = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
 
 
-def build_navigation() -> list[st.Page]:
-    """Return the eight registered Lumen pages as ``st.Page`` entries."""
-    return [
-        st.Page(
-            str(_APP_PAGES_DIR / f"{page.module_name}.py"),
-            title=page.title,
-            icon=page.icon,
-            url_path=page.slug,
-            default=page.slug == DEFAULT_PAGE_SLUG,
-            help=page.purpose,
-        )
-        for page in PAGES
-    ]
+def _to_st_page(page: PageDefinition) -> st.Page:
+    return st.Page(
+        str(_APP_PAGES_DIR / f"{page.module_name}.py"),
+        title=page.title,
+        icon=page.icon,
+        url_path=page.slug,
+        default=page.slug == DEFAULT_PAGE_SLUG,
+        help=page.purpose,
+    )
+
+
+def build_navigation() -> dict[str, list[st.Page]]:
+    """Return core and Demo Mode pages grouped for ``st.navigation``."""
+    return {
+        "Core Operations": [_to_st_page(page) for page in PAGES],
+        "Demo Mode (Replay)": [_to_st_page(page) for page in DEMO_PAGES],
+    }
 
 
 def _render_brand_chrome() -> None:
@@ -84,7 +95,7 @@ def main() -> None:
         initial_sidebar_state="auto",
     )
 
-    problems = validate_pages(PAGES)
+    problems = [*validate_pages(PAGES), *validate_demo_pages(DEMO_PAGES)]
     if problems:
         st.error(
             "The dashboard page registry is invalid: " + "; ".join(problems),

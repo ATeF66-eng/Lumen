@@ -867,6 +867,8 @@ Deliverables:
 
 ### D1 - Camera Wall Page (`SIMULATED / DEMO REPLAY`)
 
+Status: complete on 2026-12-05 (D-045).
+
 Deliverables:
 
 - Dashboard registry extension in `src/lumen/dashboard/registry.py`: add `DEMO_PAGES` separately from `PAGES` (8 core pages untouched) and render a `"Demo Mode"` section in `src/lumen/dashboard/app.py` via `st.navigation`.
