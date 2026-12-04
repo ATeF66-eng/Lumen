@@ -1,7 +1,8 @@
-"""Dashboard helpers and a Streamlit AppTest smoke test for the review flow."""
+"""Dashboard helpers, multipage navigation, and AppTest verification."""
 
 from __future__ import annotations
 
+import ast
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -12,21 +13,28 @@ from streamlit.testing.v1 import AppTest
 from lumen.config import get_settings
 from lumen.dashboard.data import (
     artifact_path,
+    discover_workstation_configs,
+    discover_zone_configs,
     event_label,
     event_time_label,
     format_confidence,
     frame_latency_summary,
+    load_detections,
+    load_movement_features,
+    redact_database_url,
     review_counts,
     run_processing_fps,
     safe_artifact,
 )
+from lumen.dashboard.registry import EXPECTED_PAGE_COUNT, PAGES, validate_pages
 from lumen.demo import DemoResult, run_demo
 from lumen.schemas import ReviewStatus
 from lumen.storage import Repository, StoredRun
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_PATH = ROOT / "src" / "lumen" / "dashboard" / "app.py"
+DASHBOARD_DIR = ROOT / "src" / "lumen" / "dashboard"
+APP_PATH = DASHBOARD_DIR / "app.py"
 DEMO_CONFIG = ROOT / "configs" / "demo.yaml"
 
 
@@ -109,6 +117,90 @@ def test_review_counts_are_scoped_to_a_run(repository: Repository, tmp_path: Pat
     assert review_counts(repository, run_id="missing")[ReviewStatus.PENDING] == 0
 
 
+def test_registry_defines_eight_valid_pages_and_modules() -> None:
+    assert validate_pages(PAGES) == ()
+    assert len(PAGES) == EXPECTED_PAGE_COUNT == 8
+    assert [page.title for page in PAGES] == [
+        "Overview",
+        "Live Monitoring",
+        "Detection & Tracking",
+        "Events & Review",
+        "Zones & Workstations",
+        "Analytics & Reports",
+        "System Health",
+        "Settings & Access",
+    ]
+    for page in PAGES:
+        assert (DASHBOARD_DIR / "app_pages" / f"{page.module_name}.py").is_file()
+
+
+def test_redact_database_url_hides_credentials() -> None:
+    assert redact_database_url("sqlite:///./lumen.db") == "sqlite:///./lumen.db"
+    redacted = redact_database_url("postgresql+psycopg://lumen:super-secret@db.internal:5432/lumen")
+    assert "super-secret" not in redacted
+    assert "lumen:***@" in redacted
+    assert "db.internal:5432/lumen" in redacted
+
+
+def test_load_detections_and_features_skip_invalid_lines(tmp_path: Path) -> None:
+    det_path = tmp_path / "detections.jsonl"
+    det_path.write_text(
+        "\n".join(
+            [
+                '{"class_id":0,"class_name":"person","bbox":[1,2,10,20],"confidence":0.9,"track_id":1,"model":{"name":"m"},"run_id":"r1","camera_id":"c1","frame_index":0,"video_time_s":0.0,"timestamp":"2026-01-01T08:00:00Z","timestamp_source":"synthetic"}',
+                "corrupt json",
+                '{"bad":"schema"}',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    detections, det_total = load_detections(det_path)
+    assert det_total == 1
+    assert detections[0].class_name == "person"
+
+    feat_path = tmp_path / "features.jsonl"
+    feat_path.write_text(
+        "\n".join(
+            [
+                '{"run_id":"r1","camera_id":"c1","track_id":1,"window_start_frame":0,"window_end_frame":4,"window_start_video_time_s":0.0,"window_end_video_time_s":1.0,"start_timestamp":"2026-01-01T08:00:00Z","end_timestamp":"2026-01-01T08:00:01Z","timestamp_source":"synthetic","frame_count":5,"pose_frame_count":5,"posture":"standing"}',
+                "not json",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    features, feat_total = load_movement_features(feat_path)
+    assert feat_total == 1
+    assert features[0].posture.value == "standing"
+
+
+def test_discover_zone_and_workstation_configs_reads_workspace_configs() -> None:
+    zones, zone_errors = discover_zone_configs([], repo_root=ROOT)
+    workstations, ws_errors = discover_workstation_configs([], repo_root=ROOT)
+
+    assert zone_errors == []
+    assert ws_errors == []
+    assert any(zfile.camera_id == "demo-cam" for _, zfile in zones)
+    assert any(profile.id == "station_a" for _, profile in workstations)
+
+
+def test_repository_list_recent_audit_returns_newest_first_and_filters(
+    repository: Repository,
+    tmp_path: Path,
+) -> None:
+    seed_run(repository, tmp_path / "run-1", [make_event(event_id="e1")])
+    repository.review_event("e1", ReviewStatus.CONFIRMED, note="First check.", actor="local")
+    repository.review_event("e1", ReviewStatus.UNCERTAIN, note="Re-evaluating.", actor="local")
+    repository.purge(365, dry_run=False, actor="local")
+
+    all_entries = repository.list_recent_audit(limit=10)
+    assert [entry.action for entry in all_entries] == ["purge", "review", "review"]
+    assert all_entries[1].note == "Re-evaluating."
+
+    only_reviews = repository.list_recent_audit(limit=10, action="review")
+    assert len(only_reviews) == 2
+    assert all(entry.action == "review" for entry in only_reviews)
+
+
 def _element_with_key(elements: Any, key: str) -> Any:
     return next(element for element in elements if element.key == key)
 
@@ -125,6 +217,8 @@ def _open_demo_dashboard(
     tmp_path: Path,
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    page_path: str | None = "app_pages/events_review.py",
 ) -> tuple[AppTest, str, DemoResult]:
     result = run_demo(
         config_path=DEMO_CONFIG,
@@ -138,6 +232,8 @@ def _open_demo_dashboard(
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
     at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    if page_path is not None:
+        at = at.switch_page(page_path).run(timeout=60)
     return at, events[0].event_id, result
 
 
@@ -149,7 +245,9 @@ def test_dashboard_smoke_and_human_review(
     try:
         at, event_id, result = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
-        assert at.title[0].value == "Lumen review"
+        html = " ".join(element.value for element in at.html)
+        assert "Events &amp; Review" in html
+
         selector = _element_with_key(at.selectbox, "event_selector")
         assert selector.value == event_id
 
@@ -158,9 +256,7 @@ def test_dashboard_smoke_and_human_review(
         assert not at.exception
 
         note = "Person remained inside the zone."
-        _review_note_element(at, event_id).set_value(note).run(
-            timeout=60
-        )
+        _review_note_element(at, event_id).set_value(note).run(timeout=60)
         assert not at.exception
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
@@ -202,9 +298,7 @@ def test_review_rationale_is_required_and_recorded(
         at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
 
-        _review_note_element(at, event_id).set_value(note).run(
-            timeout=60
-        )
+        _review_note_element(at, event_id).set_value(note).run(timeout=60)
         assert not at.exception
         _element_with_key(at.button, button_key).click().run(timeout=60)
         assert not at.exception
@@ -375,3 +469,131 @@ def test_dashboard_review_note_respects_api_character_limit(
     reviewed = repository.get_event(event_id)
     assert reviewed is not None
     assert reviewed.review_note == "x" * 2000
+
+
+def test_overview_and_events_review_render_brand_kit_and_kpis(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        at, _, _ = _open_demo_dashboard(
+            tmp_path, repository, monkeypatch, page_path=None
+        )
+        assert not at.exception
+
+        overview_html = " ".join(element.value for element in at.html)
+        assert "kai-hero" in overview_html
+        assert "data:image/png;base64," in overview_html
+        assert "Lumen Human Intelligence Engine" in overview_html
+        assert "Overview" in overview_html
+        assert "kai-footer" in overview_html
+
+        markdown_text = " ".join(element.value for element in at.markdown)
+        assert "--lumen-blue" in markdown_text
+        assert "--kai-color-background" in markdown_text
+        assert "Database: ok" in markdown_text
+
+        overview_metrics = [metric.label for metric in at.metric]
+        for expected in (
+            "Recorded runs",
+            "Cameras observed",
+            "Pending candidates",
+            "Reviewed outcomes",
+        ):
+            assert expected in overview_metrics
+        assert len(at.dataframe) == 2
+
+        at = at.switch_page("app_pages/events_review.py").run(timeout=60)
+        assert not at.exception
+        events_html = " ".join(element.value for element in at.html)
+        assert "Events &amp; Review" in events_html
+        assert "triggering-rule-detail" in events_html
+        assert "No review actions yet" in events_html
+
+        review_metrics = [metric.label for metric in at.metric]
+        for expected in (
+            "Run candidates",
+            "Pending review",
+            "Reviewed outcomes",
+            "Run throughput",
+            "Confidence",
+            "Temporary track",
+            "Zone",
+            "Start time",
+        ):
+            assert expected in review_metrics
+        assert len(at.dataframe) == 1
+        assert len(at.dataframe[0].value) == 3
+    finally:
+        get_settings.cache_clear()
+
+
+def test_all_eight_pages_render_with_demo_data_and_empty_repository(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
+    try:
+        empty_at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        assert not empty_at.exception
+        assert "No runs yet" in " ".join(element.value for element in empty_at.html)
+
+        for page in PAGES[1:]:
+            empty_at = empty_at.switch_page(f"app_pages/{page.module_name}.py").run(timeout=60)
+            assert not empty_at.exception, f"{page.slug} failed on empty repo: {empty_at.exception}"
+
+        at, _, _ = _open_demo_dashboard(
+            tmp_path, repository, monkeypatch, page_path=None
+        )
+        assert not at.exception
+
+        expected_snippets = {
+            "live_monitoring": ("Live RTSP ingestion not connected",),
+            "detection_tracking": ("Detection &amp; Tracking", "detections.jsonl"),
+            "events_review": ("Events &amp; Review", "triggering-rule-detail"),
+            "zones_workstations": ("Zones &amp; Workstations", "Browser zone editing unavailable"),
+            "analytics_reports": ("Analytics &amp; Reports", "Report archive not connected"),
+            "system_health": ("System Health", "Live camera connection telemetry unavailable"),
+            "settings_access": ("Settings &amp; Access", "Access roles not configured"),
+        }
+        for module_name, snippets in expected_snippets.items():
+            at = at.switch_page(f"app_pages/{module_name}.py").run(timeout=60)
+            assert not at.exception, f"{module_name} raised exception: {at.exception}"
+            rendered_text = " ".join(
+                [
+                    *(element.value for element in at.html),
+                    *(element.value for element in at.subheader),
+                    *(element.value for element in at.caption),
+                ]
+            )
+            for snippet in snippets:
+                assert snippet in rendered_text, f"{module_name} missing expected text: {snippet}"
+
+        at = at.switch_page("app_pages/events_review.py").run(timeout=60)
+        _element_with_key(at.selectbox, "status_filter").select("confirmed").run(timeout=60)
+        assert not at.exception
+        assert "No events match the current filters" in " ".join(el.value for el in at.html)
+    finally:
+        get_settings.cache_clear()
+
+
+def test_dashboard_modules_have_no_kai_mock_or_plotly_and_use_navigation() -> None:
+    forbidden = {"kai_dashboard", "mock_dataset", "mock_repository", "plotly"}
+    for py_file in sorted(DASHBOARD_DIR.rglob("*.py")):
+        source = py_file.read_text(encoding="utf-8")
+        assert "use_container_width" not in source, f"{py_file} uses deprecated use_container_width"
+        tree = ast.parse(source)
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+        assert not (imported & forbidden), f"{py_file} imports forbidden module(s): {imported & forbidden}"
+
+    app_source = APP_PATH.read_text(encoding="utf-8")
+    assert "st.navigation" in app_source
+    assert "st.Page" in app_source

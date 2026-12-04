@@ -1,0 +1,144 @@
+"""Dashboard page registry.
+
+Single source of truth for the eight registered Lumen dashboard pages.
+Navigation, shell chrome, and tests read from this module so a page cannot
+silently drift out of the registered page set.
+
+Configuration only: no Streamlit imports, no markup, and no data access.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Final
+
+__all__ = [
+    "DEFAULT_PAGE_SLUG",
+    "EXPECTED_PAGE_COUNT",
+    "PAGES",
+    "PageDefinition",
+    "validate_pages",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class PageDefinition:
+    """Immutable definition of one dashboard page."""
+
+    slug: str
+    module_name: str
+    title: str
+    icon: str
+    purpose: str
+    group: str
+
+
+#: Exactly eight pages, in registered order.
+PAGES: Final[tuple[PageDefinition, ...]] = (
+    PageDefinition(
+        slug="overview",
+        module_name="overview",
+        title="Overview",
+        icon=":material/dashboard:",
+        purpose="Operational summary of recorded runs, camera coverage, and pending event candidates.",
+        group="Operations",
+    ),
+    PageDefinition(
+        slug="live-monitoring",
+        module_name="live_monitoring",
+        title="Live Monitoring",
+        icon=":material/live_tv:",
+        purpose="Recorded annotated run playback and live RTSP ingestion availability status.",
+        group="Operations",
+    ),
+    PageDefinition(
+        slug="detection-tracking",
+        module_name="detection_tracking",
+        title="Detection & Tracking",
+        icon=":material/person_search:",
+        purpose="Persisted person/object detections, temporary per-run tracks, and movement feature windows.",
+        group="Operations",
+    ),
+    PageDefinition(
+        slug="events-review",
+        module_name="events_review",
+        title="Events & Review",
+        icon=":material/fact_check:",
+        purpose="Rule-generated event candidates, supporting evidence, human review decisions, and audit history.",
+        group="Review",
+    ),
+    PageDefinition(
+        slug="zones-workstations",
+        module_name="zones_workstations",
+        title="Zones & Workstations",
+        icon=":material/layers:",
+        purpose="Configured static polygon zones and workstation task profiles loaded from YAML.",
+        group="Configuration",
+    ),
+    PageDefinition(
+        slug="analytics-reports",
+        module_name="analytics_reports",
+        title="Analytics & Reports",
+        icon=":material/insights:",
+        purpose="Review-based rule precision, candidate activity timelines, runtime latency, and evaluation status.",
+        group="Analytics",
+    ),
+    PageDefinition(
+        slug="system-health",
+        module_name="system_health",
+        title="System Health",
+        icon=":material/monitor_heart:",
+        purpose="Repository health, run runtime metrics, model provenance, and camera motion diagnostics.",
+        group="Operations",
+    ),
+    PageDefinition(
+        slug="settings-access",
+        module_name="settings_access",
+        title="Settings & Access",
+        icon=":material/settings:",
+        purpose="Append-only repository audit trail, read-only runtime settings, privacy defaults, and access status.",
+        group="Configuration",
+    ),
+)
+
+#: Number of registered pages. Kept explicit so a page-set change is deliberate.
+EXPECTED_PAGE_COUNT: Final[int] = 8
+
+#: Default entry route. Derived from the registry so the slug is never duplicated.
+DEFAULT_PAGE_SLUG: Final[str] = PAGES[0].slug
+
+
+def validate_pages(pages: Sequence[PageDefinition] = PAGES) -> tuple[str, ...]:
+    """Return configuration problems for ``pages``; empty means valid."""
+    problems: list[str] = []
+
+    if len(pages) != EXPECTED_PAGE_COUNT:
+        problems.append(
+            f"the registry must contain exactly {EXPECTED_PAGE_COUNT} pages, "
+            f"got {len(pages)}"
+        )
+
+    seen_slugs: set[str] = set()
+    seen_modules: set[str] = set()
+    for page in pages:
+        if not page.slug.strip():
+            problems.append("every page needs a non-empty slug")
+        elif page.slug in seen_slugs:
+            problems.append(f"duplicate page slug {page.slug!r}")
+        else:
+            seen_slugs.add(page.slug)
+
+        if not page.module_name.strip():
+            problems.append(f"page {page.slug!r} has an empty module_name")
+        elif page.module_name in seen_modules:
+            problems.append(f"duplicate module_name {page.module_name!r}")
+        else:
+            seen_modules.add(page.module_name)
+
+        for field_name in ("title", "icon", "purpose", "group"):
+            value = getattr(page, field_name)
+            if not value or not value.strip():
+                problems.append(f"page {page.slug!r} has an empty {field_name}")
+
+    return tuple(problems)

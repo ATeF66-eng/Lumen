@@ -23,6 +23,8 @@ dependencies = [
     "lap>=0.5.12,<2",
     "numpy>=1.26,<3",
     "opencv-python>=4.9,<5.1",
+    # FastAPI <=0.165.1 telemetry calls opentelemetry._logs.get_logger positionally, breaking on 1.46+
+    "opentelemetry-api<1.46",
     "pandas>=2.2,<4",
     "psutil>=5.9,<8",
     "pydantic>=2.7,<3",
