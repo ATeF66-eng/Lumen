@@ -6,5 +6,5 @@
  */
 window.LUMEN_CONFIG = Object.freeze({
   dashboardUrl: "https://lumen-demo.streamlit.app",
-  demoVideoUrl: "https://youtu.be/GGfKVyqtatI",
+  demoVideoUrl: "",
 });
