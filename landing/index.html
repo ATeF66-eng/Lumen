@@ -1115,6 +1115,10 @@
       line-height: 1.75;
     }
 
+    .btn-cta[hidden] {
+      display: none !important;
+    }
+
     .btn-cta {
       display: inline-flex;
       align-items: center;
@@ -1807,12 +1811,12 @@
           <img class="cta-box__mark" src="logo-07.png" alt="أيقونة Lumen" data-alt-key="markAlt">
           <h2 class="cta-box__title" id="cta-title" data-i18n="ctaTitle">افتح لوحة تحكم Lumen</h2>
           <p class="cta-box__text" data-i18n="ctaText">
-            انتقل إلى لوحة تحكم Lumen المحلية المكوّنة من ثماني صفحات لاستعراض التشغيلات المسجّلة، وتهيئة المناطق، وسجل المراجعة البشرية (تعمل محلياً على المنفذ 8766).
+            افتح لوحة تحكم Lumen التفاعلية لاستعراض التشغيلات التجريبية، ومراجعة الأحداث، والاطلاع على الأدلة المرتبطة بها.
           </p>
           <a
             class="btn-cta"
             id="cta-dashboard"
-            href="http://localhost:8766"
+            hidden
             target="_blank"
             rel="noopener noreferrer"
             aria-label="افتح لوحة التحكم"
@@ -1867,10 +1871,46 @@
     </div>
   </dialog>
 
+  <script src="config.js"></script>
   <script>
-    const DASHBOARD_URL = "http://localhost:8766";
+    const LUMEN_CONFIG = window.LUMEN_CONFIG && typeof window.LUMEN_CONFIG === "object"
+      ? window.LUMEN_CONFIG
+      : {};
+    const DASHBOARD_URL = (() => {
+      const rawUrl = LUMEN_CONFIG.dashboardUrl;
+      if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+      try {
+        const parsed = new URL(rawUrl.trim());
+        const hostname = parsed.hostname.toLowerCase();
+        const isLocalHost =
+          hostname === "localhost" ||
+          hostname.endsWith(".localhost") ||
+          hostname === "[::1]" ||
+          hostname.startsWith("127.") ||
+          hostname.startsWith("10.") ||
+          hostname.startsWith("192.168.") ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(hostname) ||
+          hostname === "0.0.0.0";
+        const isTemporaryTunnel =
+          hostname === "trycloudflare.com" ||
+          hostname.endsWith(".trycloudflare.com");
+
+        if (
+          parsed.protocol !== "https:" ||
+          parsed.username ||
+          parsed.password ||
+          isLocalHost ||
+          isTemporaryTunnel
+        ) return "";
+        return parsed.href;
+      } catch (_err) {
+        return "";
+      }
+    })();
     const REPO_URL = "https://github.com/ATeF66-eng/Lumen";
-    const DEMO_VIDEO_URL = "";
+    const DEMO_VIDEO_URL = typeof LUMEN_CONFIG.demoVideoUrl === "string"
+      ? LUMEN_CONFIG.demoVideoUrl.trim()
+      : "";
 
     const I18N = {
       ar: {
@@ -1980,7 +2020,7 @@
         member4LinkedinAria: "حساب LinkedIn الخاص بخالد بشار",
 
         ctaTitle: "افتح لوحة تحكم Lumen",
-        ctaText: "انتقل إلى لوحة تحكم Lumen المحلية المكوّنة من ثماني صفحات لاستعراض التشغيلات المسجّلة، وتهيئة المناطق، وسجل المراجعة البشرية (تعمل محلياً على المنفذ 8766).",
+        ctaText: "افتح لوحة تحكم Lumen التفاعلية لاستعراض التشغيلات التجريبية، ومراجعة الأحداث، والاطلاع على الأدلة المرتبطة بها.",
         ctaButton: "افتح لوحة التحكم",
         ctaAria: "افتح لوحة التحكم",
         ctaRepoLink: "عرض الكود المصدري على GitHub",
@@ -2096,7 +2136,7 @@
         member4LinkedinAria: "LinkedIn profile for Khaled Bashar",
 
         ctaTitle: "Open the Lumen Dashboard",
-        ctaText: "Launch the eight-page local Streamlit dashboard to inspect recorded runs, zone configurations, and human-in-the-loop event reviews (runs locally on port 8766).",
+        ctaText: "Explore the interactive Lumen dashboard to review demo runs, event candidates, and their supporting evidence.",
         ctaButton: "Open Dashboard",
         ctaAria: "Open Dashboard",
         ctaRepoLink: "View source repository on GitHub",
@@ -2312,7 +2352,13 @@
     (function initPage() {
       const dashboardCta = document.getElementById("cta-dashboard");
       if (dashboardCta) {
-        dashboardCta.setAttribute("href", DASHBOARD_URL);
+        if (DASHBOARD_URL) {
+          dashboardCta.setAttribute("href", DASHBOARD_URL);
+          dashboardCta.hidden = false;
+        } else {
+          dashboardCta.removeAttribute("href");
+          dashboardCta.hidden = true;
+        }
       }
 
       const repoLink = document.getElementById("cta-repo");
