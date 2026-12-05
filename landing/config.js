@@ -5,6 +5,6 @@
  * empty to keep its corresponding call-to-action hidden.
  */
 window.LUMEN_CONFIG = Object.freeze({
-  dashboardUrl: "",
-  demoVideoUrl: "",
+  dashboardUrl: "https://lumen-demo.streamlit.app",
+  demoVideoUrl: "https://youtu.be/GGfKVyqtatI",
 });
