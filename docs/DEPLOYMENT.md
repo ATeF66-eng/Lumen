@@ -1,12 +1,15 @@
 # Deploying the dashboard
 
-The dashboard is a Streamlit app and needs a long-running container with a
-persistent volume. Vercel is not suitable: it does not run Streamlit's
-WebSocket server, has no writable persistent filesystem, and does not provide a
-GPU.
+The dashboard is a Streamlit app and needs a long-running container. A durable
+deployment also needs a persistent volume. Vercel is not suitable: it does not
+run Streamlit's WebSocket server, has no writable persistent filesystem, and
+does not provide a GPU.
 
 The included `Dockerfile` builds a CPU-only image and stores the database and
-run artifacts under `/data`.
+run artifacts under `/data` when a volume is mounted there. The checked-in
+`render.yaml` currently deploys Render's free plan without a volume, so its
+`/data` contents are ephemeral; see the Render section for the trade-off and
+how to enable durable storage.
 
 This guide deploys the full review dashboard. The repository also contains a
 separate read-only public-demo configuration (`LUMEN_DEMO_MODE=public`, the
@@ -29,25 +32,28 @@ uploads, review decisions, database controls, or Draw Zones.
   `LUMEN_DASHBOARD_PASSWORD`.
 - Locks privacy head blur on (`LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`), so the upload
   page cannot disable it.
-- Keeps Draw Zones YAMLs on the persistent volume: built-in zones are copied
-  once to `/data/configs/zones`, and `/app/configs/zones` is linked there.
+- Keeps Draw Zones YAMLs with the container data: when a volume is mounted,
+  built-in zones are copied once to `/data/configs/zones` and
+  `/app/configs/zones` is linked there. Without a volume, authored zones reset
+  with the container.
 - Exposes `/_stcore/health` for platform health checks.
 
 ## Required environment
 
 | Variable | Value | Purpose |
 |---|---|---|
-| `LUMEN_DATABASE_URL` | `sqlite:////data/lumen.db` | Persistent SQLite database |
+| `LUMEN_DATABASE_URL` | `sqlite:////data/lumen.db` | SQLite database (durable only with a volume) |
 | `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts, uploads, annotated video |
 | `LUMEN_DASHBOARD_PASSWORD` | a strong secret | Shared login password |
 | `LUMEN_REQUIRE_DASHBOARD_AUTH` | `1` | Fail closed when the password is missing |
 | `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Keep head blur mandatory |
 | `MAX_UPLOAD_MB` | `200` | Streamlit upload limit |
-| `YOLO_CONFIG_DIR` | `/data/ultralytics` | Persistent Ultralytics settings |
+| `YOLO_CONFIG_DIR` | `/data/ultralytics` | Ultralytics settings |
 | `PORT` | set by the platform | HTTP port; the entrypoint honors it |
 
 The dashboard process runs as an unprivileged user. Uploaded files land in
-`/data/outputs/uploads`; run artifacts land in `/data/outputs/<run_id>`.
+`/data/outputs/uploads`; run artifacts land in `/data/outputs/<run_id>`. These
+paths survive restarts only when `/data` is a mounted volume.
 
 ## Render
 
@@ -55,9 +61,15 @@ The dashboard process runs as an unprivileged user. Uploaded files land in
 2. In Render, choose **New → Blueprint** and select the repository.
 3. Render reads `render.yaml`. Apply the blueprint and enter a strong
    `LUMEN_DASHBOARD_PASSWORD` when prompted.
-4. The disk `lumen-data` is mounted at `/data`. Use at least the Standard
-   (2 GB) instance; the 512 MB Starter instance is too small for
-   torch/OpenCV/Streamlit and can be OOM-killed during a run.
+4. The checked-in blueprint uses the **Free** plan with no disk, which costs
+   $0 while it is within Render's free-instance limit. The dashboard, login
+   gate, and Draw Zones UI work, but the SQLite database, uploads, outputs, and
+   authored zones reset on every deploy, restart, or spin-down. The 512 MB
+   instance can also be OOM-killed by torch/OpenCV during real inference.
+   For durable storage and predictable inference, change `plan: free` to
+   `plan: standard` and uncomment the `disk` block in `render.yaml`. The
+   Standard (2 GB) plan currently costs $25/month plus $0.25/GB/month for the
+   10 GB disk.
 
 The service starts only after the password is set. If the Blueprint is applied
 without it, the container exits with a clear error in the logs.
@@ -152,14 +164,20 @@ It writes the camera runs to the same database the dashboard reads.
 - **Single instance.** SQLite on a mounted volume is suitable for one
   dashboard instance. Do not scale to multiple replicas without moving to
   PostgreSQL and shared object storage.
+- **Free Render plan.** Free instances spin down after inactivity, cold-start
+  slowly, have 512 MB RAM, and cannot attach a disk. Treat data as disposable
+  and keep demo clips short. Use Standard plus a disk when persistence or
+  inference reliability matters.
 - **Upload size.** The entrypoint defaults to 200 MB. Raise `MAX_UPLOAD_MB`
   deliberately; the browser also buffers uploads in memory.
 - **Database reset.** The Upload page's **Clear Database** action deletes runs,
   events, clips, telemetry, and audit rows. It does not delete files under
   `/data/outputs`. Back up the volume before destructive maintenance.
-- **Backups.** Back up `/data/lumen.db`, `/data/outputs`, and
-  `/data/configs/zones`; the database points at artifacts in the output
-  directory, and Draw Zones writes its YAML files to the zones directory.
-- **Draw Zones.** The page is included in the dashboard. Authored zones are
-  written under `/data/configs/zones`, so they survive restarts and redeploys.
-  Built-in examples are copied into that directory on first start.
+- **Backups.** With a mounted volume, back up `/data/lumen.db`,
+  `/data/outputs`, and `/data/configs/zones`; the database points at artifacts
+  in the output directory, and Draw Zones writes its YAML files to the zones
+  directory. The free Render plan has no volume to back up.
+- **Draw Zones.** The page is included in the dashboard. With a mounted volume,
+  authored zones are written under `/data/configs/zones`, so they survive
+  restarts and redeploys. Built-in examples are copied into that directory on
+  first start. Without a volume, they reset with the container.
