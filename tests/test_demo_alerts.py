@@ -172,6 +172,13 @@ def test_alert_center_apptest_empty_and_human_review_flow(
         at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         at = at.switch_page("app_pages/demo_alert_center.py").run(timeout=60)
         assert not at.exception
+        assert at.slider[0].value == pytest.approx(0.0)
+        assert len(at.toast) == 0
+        assert "No alerts at this clock time" in " ".join(el.value for el in at.html)
+
+        end_btn = next(b for b in at.button if b.key == "demo_alert_end_btn")
+        at = end_btn.click().run(timeout=60)
+        assert not at.exception
         html_text = " ".join(el.value for el in at.html)
         assert "Candidate for review" in html_text
         assert "مرشح للمراجعة البشرية" in html_text
@@ -194,5 +201,119 @@ def test_alert_center_apptest_empty_and_human_review_flow(
         assert updated.review_status is ReviewStatus.CONFIRMED
         assert updated.review_note == "Confirmed phone candidate in Bay 1."
         assert len(repository.list_audit(event_id)) == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_alert_center_clock_progression_dedup_and_filters_apptest(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = tmp_path / "demo.yaml"
+    manifest_path.write_text(
+        yaml.safe_dump(
+            {
+                "demo_id": "alert-progress",
+                "timeline_start": "2026-12-05T08:00:00Z",
+                "loop_duration_s": 25.0,
+                "cameras": [
+                    {
+                        "id": "cam01",
+                        "display_name": "Assembly Bench 01",
+                        "area": "Assembly Hall A",
+                        "video_path": "missing_1.mp4",
+                        "config_path": str((ROOT / "demo" / "configs" / "cam01_phone_ppe.yaml").resolve()),
+                        "zones_file": str((ROOT / "demo" / "zones" / "cam01.yaml").resolve()),
+                        "loop_length_s": 20.0,
+                        "offset_s": 0.0,
+                        "max_frames": 200,
+                    },
+                    {
+                        "id": "cam02",
+                        "display_name": "Work Zone Floor",
+                        "area": "Machining Bay B",
+                        "video_path": "missing_2.mp4",
+                        "config_path": str((ROOT / "demo" / "configs" / "cam02_workzone.yaml").resolve()),
+                        "zones_file": str((ROOT / "demo" / "zones" / "cam02.yaml").resolve()),
+                        "loop_length_s": 20.0,
+                        "offset_s": 4.0,
+                        "max_frames": 200,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    seed_dir = tmp_path / "seed_progress"
+    seed_demo_manifest(
+        manifest_path=manifest_path,
+        output_dir=seed_dir,
+        force_synthetic=True,
+        repository=repository,
+    )
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.setattr(
+        "lumen.dashboard.demo_data.DEFAULT_DEMO_SESSION_PATH",
+        seed_dir / "demo_session.json",
+    )
+    monkeypatch.setattr(
+        "lumen.dashboard.app_pages.demo_alert_center.DEFAULT_DEMO_SESSION_PATH",
+        seed_dir / "demo_session.json",
+    )
+    monkeypatch.setattr(
+        "lumen.dashboard.app_pages.demo_camera_wall.DEFAULT_DEMO_SESSION_PATH",
+        seed_dir / "demo_session.json",
+    )
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at = at.switch_page("app_pages/demo_alert_center.py").run(timeout=60)
+        assert not at.exception
+        assert at.slider[0].value == pytest.approx(0.0)
+        assert len(at.toast) == 0
+
+        # +2.0s -> still before cam01 zone_entry (+3.4s)
+        at = next(b for b in at.button if b.key == "demo_alert_step_btn").click().run(timeout=60)
+        assert at.slider[0].value == pytest.approx(2.0)
+        assert len(at.toast) == 0
+
+        # +4.0s -> cam01 zone_entry (+3.4s) fires one toast
+        at = next(b for b in at.button if b.key == "demo_alert_step_btn").click().run(timeout=60)
+        assert at.slider[0].value == pytest.approx(4.0)
+        assert len(at.toast) == 1
+        assert "Assembly Bench 01: zone_entry" in at.toast[0].value
+
+        # Rerun via language filter change must not duplicate the toast
+        lang_box = next(s for s in at.selectbox if s.key == "demo_alert_language")
+        at = lang_box.set_value("en").run(timeout=60)
+        assert len(at.toast) == 0
+
+        # Navigating away and back preserves deduplication across navigation
+        at = at.switch_page("app_pages/demo_camera_wall.py").run(timeout=60)
+        assert not at.exception
+        at = at.switch_page("app_pages/demo_alert_center.py").run(timeout=60)
+        assert not at.exception
+        assert len(at.toast) == 0
+        at = next(b for b in at.button if b.key == "demo_alert_step_btn").click().run(timeout=60)
+        at = next(b for b in at.button if b.key == "demo_alert_step_btn").click().run(timeout=60)
+        assert at.slider[0].value == pytest.approx(4.0)
+        assert len(at.toast) == 0
+
+        # End of loop triggers remaining events (including HIGH restricted_zone_entry)
+        at = next(b for b in at.button if b.key == "demo_alert_end_btn").click().run(timeout=60)
+        assert at.slider[0].value == pytest.approx(25.0)
+        assert any("[HIGH]" in t.value and "restricted_zone_entry" in t.value for t in at.toast)
+
+        # Severity filter isolates high-severity restricted_zone_entry
+        sev_box = next(s for s in at.selectbox if s.key == "demo_alert_severity_filter")
+        at = sev_box.set_value("high").run(timeout=60)
+        assert not at.exception
+        assert any("Candidate feed (1)" in el.value for el in at.subheader)
+        assert any("restricted_zone_entry" in el.value for el in at.subheader)
+
+        # Reset 0s clears clock and seen IDs for loop replay
+        at = next(b for b in at.button if b.key == "demo_alert_reset_btn").click().run(timeout=60)
+        assert at.slider[0].value == pytest.approx(0.0)
+        assert len(at.toast) == 0
+        assert len(at.session_state["demo_alert_seen_ids"]) == 0
     finally:
         get_settings.cache_clear()

@@ -17,9 +17,10 @@ from lumen.demo import (
     DemoSeedSession,
     load_demo_manifest,
     seed_demo_manifest,
+    severity_for_event,
 )
-from lumen.schemas import TimestampSource, ZoneKind, ZonesFile
-from lumen.storage import Repository
+from lumen.schemas import Event, EventType, ReviewStatus, TimestampSource, ZoneKind, ZonesFile
+from lumen.storage import EventFilter, Repository
 
 ROOT = Path(__file__).resolve().parents[1]
 runner = CliRunner()
@@ -314,3 +315,63 @@ def test_normal_mode_seed_force_replaces_dedicated_dir_and_rejects_shared_dirs(
             fallback_synthetic=True,
             repository=repository,
         )
+
+
+def test_committed_demo_manifest_synthetic_generates_restricted_zone_entry_with_evidence(
+    tmp_path: Path, repository: Repository
+) -> None:
+    out_dir = tmp_path / "full_synthetic_seed"
+    session = seed_demo_manifest(
+        manifest_path=ROOT / DEFAULT_DEMO_MANIFEST,
+        output_dir=out_dir,
+        force_synthetic=True,
+        repository=repository,
+    )
+    assert len(session.cameras) == 4
+    assert all(cam.used_synthetic_fallback for cam in session.cameras)
+
+    events, total = repository.list_events(EventFilter(limit=100))
+    assert total == 7
+    counts_by_type: dict[EventType, int] = {}
+    for ev in events:
+        counts_by_type[ev.event_type] = counts_by_type.get(ev.event_type, 0) + 1
+    assert counts_by_type == {
+        EventType.ZONE_ENTRY: 4,
+        EventType.POSSIBLE_PHONE_USE: 2,
+        EventType.RESTRICTED_ZONE_ENTRY: 1,
+    }
+
+    restricted = [ev for ev in events if ev.event_type is EventType.RESTRICTED_ZONE_ENTRY]
+    assert len(restricted) == 1
+    ev = restricted[0]
+    assert severity_for_event(ev.event_type) == "high"
+    assert ev.camera_id == "cam02"
+    assert ev.zone_id == "hv_panel_restricted"
+    assert ev.track_id == 1
+    assert ev.review_status is ReviewStatus.PENDING
+    assert ev.timestamp_source is TimestampSource.SYNTHETIC
+
+    # Verify the event was emitted by the normal pipeline into events.jsonl as well.
+    cam02_jsonl = [
+        Event.model_validate_json(line)
+        for line in (out_dir / "cam02" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(
+        item.event_id == ev.event_id and item.event_type is EventType.RESTRICTED_ZONE_ENTRY
+        for item in cam02_jsonl
+    )
+
+    # Verify evidence clip and keyframes exist on disk.
+    assert ev.evidence.clip_path is not None
+    clip_record = repository.get_clip(ev.event_id)
+    assert clip_record is not None
+    clip_path = repository.resolve_clip_path(clip_record)
+    assert clip_path is not None and clip_path.is_file() and clip_path.stat().st_size > 0
+
+    run = repository.get_run(ev.run_id)
+    assert run is not None
+    assert ev.evidence.keyframe_paths
+    for rel_kf in ev.evidence.keyframe_paths:
+        kf_path = Path(run.output_dir) / rel_kf
+        assert kf_path.is_file() and kf_path.stat().st_size > 0

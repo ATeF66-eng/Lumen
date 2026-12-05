@@ -103,6 +103,16 @@ class ConsoleNotificationBackend:
                 language=message.language,
                 simulated=simulated,
             )
+        if get_settings().is_public_demo:
+            return DeliveryResult(
+                backend=self.name,
+                status="skipped",
+                detail="Console dispatch is disabled in the public demonstration.",
+                dispatched_at=now,
+                event_id=message.event_id,
+                language=message.language,
+                simulated=simulated,
+            )
         prefix = "[SIMULATED / DEMO REPLAY] " if simulated else ""
         line = (
             f"{prefix}[{message.severity.upper()}] {message.title} | "

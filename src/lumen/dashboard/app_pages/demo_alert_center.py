@@ -393,7 +393,7 @@ def render() -> None:
     )
     max_clock = max(1.0, float(max_clock))
     if _CLOCK_KEY not in st.session_state:
-        st.session_state[_CLOCK_KEY] = max_clock
+        st.session_state[_CLOCK_KEY] = 0.0
     if _SEEN_KEY not in st.session_state:
         st.session_state[_SEEN_KEY] = set()
 

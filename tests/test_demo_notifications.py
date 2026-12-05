@@ -166,6 +166,9 @@ def test_alert_center_dispatches_to_file_feed_in_apptest(
         at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         at = at.switch_page("app_pages/demo_alert_center.py").run(timeout=60)
         assert not at.exception
+        end_btn = next(b for b in at.button if b.key == "demo_alert_end_btn")
+        at = end_btn.click().run(timeout=60)
+        assert not at.exception
         assert "Lumen Alert Preview" in " ".join(el.value for el in at.html)
 
         btn = next(b for b in at.button if b.key == "demo_notify_dispatch_btn")
@@ -176,3 +179,58 @@ def test_alert_center_dispatches_to_file_feed_in_apptest(
         assert "DEMO REPLAY" in " ".join(el.value for el in at.html)
     finally:
         get_settings.cache_clear()
+
+
+def test_public_mode_skips_console_file_feed_and_telegram_backends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg = _sample_message("en")
+    stream = io.StringIO()
+    feed_path = tmp_path / "public_feed.jsonl"
+    telegram_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_transport(url: str, payload: dict[str, Any]) -> tuple[int, str]:
+        telegram_calls.append((url, payload))
+        return 200, '{"ok":true}'
+
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'op.db').as_posix()}")
+    get_settings.cache_clear()
+    try:
+        console = ConsoleNotificationBackend(enabled=True, stream=stream)
+        file_feed = FileFeedNotificationBackend(feed_path, enabled=True)
+        telegram = TelegramNotificationBackend(
+            enabled=True,
+            bot_token="12345:test-token",
+            chat_id="-100999",
+            transport=fake_transport,
+        )
+
+        console_res = console.send(msg, simulated=True)
+        file_res = file_feed.send(msg, simulated=True)
+        tg_res = telegram.send(msg, simulated=True)
+
+        assert console_res.status == "skipped"
+        assert "public demonstration" in console_res.detail.lower()
+        assert file_res.status == "skipped"
+        assert "public demonstration" in file_res.detail.lower()
+        assert tg_res.status == "skipped"
+        assert "public demonstration" in tg_res.detail.lower()
+
+        dispatcher = NotificationDispatcher([console, file_feed, telegram])
+        batch = dispatcher.dispatch(msg, simulated=True)
+        assert [res.status for res in batch] == ["skipped", "skipped", "skipped"]
+        assert stream.getvalue() == ""
+        assert not feed_path.exists()
+        assert telegram_calls == []
+    finally:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+        get_settings.cache_clear()
+
+    # Normal mode preserves console dispatch behavior.
+    normal_stream = io.StringIO()
+    normal_console = ConsoleNotificationBackend(enabled=True, stream=normal_stream)
+    normal_res = normal_console.send(msg, simulated=True)
+    assert normal_res.status == "sent"
+    assert "SIMULATED / DEMO REPLAY" in normal_stream.getvalue()

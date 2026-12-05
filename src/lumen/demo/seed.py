@@ -287,6 +287,16 @@ def _override_camera_config(
     return rebuilt
 
 
+def _scale_polygon_to_demo(
+    polygon: list[tuple[float, float]],
+    source_resolution: tuple[int, int],
+) -> list[tuple[float, float]]:
+    src_w, src_h = source_resolution
+    scale_x = DEMO_WIDTH / float(src_w)
+    scale_y = DEMO_HEIGHT / float(src_h)
+    return [(round(float(x) * scale_x, 1), round(float(y) * scale_y, 1)) for x, y in polygon]
+
+
 def _synthetic_fallback_config(
     loaded: LoadedConfig,
     *,
@@ -330,22 +340,43 @@ def _synthetic_fallback_config(
         if existing_zones is not None and existing_zones.zones
         else ZoneKind.WORK_AREA
     )
+    fallback_zone_list: list[Zone] = [
+        Zone(
+            id="demo_zone_1",
+            name=f"{camera.area} Zone",
+            camera_id=camera.id,
+            resolution=(DEMO_WIDTH, DEMO_HEIGHT),
+            polygon=list(DEMO_ZONE_POLYGON),
+            kind=zone_kind,
+            emit_entry=True,
+            enabled=True,
+            notes="Synthetic fallback polygon for offline Demo Mode seeding.",
+        )
+    ]
+    if existing_zones is not None and len(existing_zones.zones) > 1:
+        for extra_zone in existing_zones.zones[1:]:
+            if extra_zone.kind is not ZoneKind.RESTRICTED or not extra_zone.enabled:
+                continue
+            fallback_zone_list.append(
+                Zone(
+                    id=extra_zone.id,
+                    name=extra_zone.name,
+                    camera_id=camera.id,
+                    resolution=(DEMO_WIDTH, DEMO_HEIGHT),
+                    polygon=_scale_polygon_to_demo(
+                        extra_zone.polygon,
+                        existing_zones.resolution,
+                    ),
+                    kind=ZoneKind.RESTRICTED,
+                    emit_entry=extra_zone.emit_entry,
+                    enabled=extra_zone.enabled,
+                    notes=extra_zone.notes,
+                )
+            )
     fallback_zones = ZonesFile(
         camera_id=camera.id,
         resolution=(DEMO_WIDTH, DEMO_HEIGHT),
-        zones=[
-            Zone(
-                id="demo_zone_1",
-                name=f"{camera.area} Zone",
-                camera_id=camera.id,
-                resolution=(DEMO_WIDTH, DEMO_HEIGHT),
-                polygon=list(DEMO_ZONE_POLYGON),
-                kind=zone_kind,
-                emit_entry=True,
-                enabled=True,
-                notes="Synthetic fallback polygon for offline Demo Mode seeding.",
-            )
-        ],
+        zones=fallback_zone_list,
     )
     return LoadedConfig(
         config=updated_cfg,
@@ -484,13 +515,23 @@ def seed_demo_manifest(
                     "seeding camera with synthetic fallback footage",
                     extra={"context": {"camera_id": camera.id, "missing_video": str(video_path)}},
                 )
-                fallback_video = cam_out_dir / "source_synthetic.mp4"
-                render_source_video(fallback_video)
                 cam_cfg = _synthetic_fallback_config(
                     loaded,
                     camera=camera,
                     existing_zones=zones_override,
                 )
+                restricted_zone = next(
+                    (
+                        zone
+                        for zone in (cam_cfg.zones.zones if cam_cfg.zones is not None else ())
+                        if zone.kind is ZoneKind.RESTRICTED
+                        and zone.enabled
+                        and zone.id != "demo_zone_1"
+                    ),
+                    None,
+                )
+                fallback_video = cam_out_dir / "source_synthetic.mp4"
+                render_source_video(fallback_video, restricted_zone=restricted_zone)
                 run_result = run_ingestion(
                     video_path=fallback_video,
                     camera_id=camera.id,
@@ -500,7 +541,7 @@ def seed_demo_manifest(
                     max_frames=camera.max_frames,
                     run_id=run_id,
                     probe_container=False,
-                    detector=FakeDetector(build_detection_script()),
+                    detector=FakeDetector(build_detection_script(restricted_zone=restricted_zone)),
                     tracker=FakeTracker(),
                     pose_estimator=FakePose(),
                     repository=active_repo,

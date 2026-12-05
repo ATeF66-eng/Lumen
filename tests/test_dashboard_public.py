@@ -147,6 +147,23 @@ def test_public_alert_center_disables_review_and_dispatch(
     at = _open("app_pages/demo_alert_center.py")
 
     assert not at.exception
+    assert at.slider[0].value == pytest.approx(0.0)
+    assert len(at.toast) == 0
+    assert not [area for area in at.text_area if area.key.startswith("demo_alert_note_")]
+    assert not [
+        button
+        for button in at.button
+        if button.key.startswith("demo_review_") or button.key == "demo_notify_dispatch_btn"
+    ]
+    assert not [box for box in at.checkbox if box.key == "demo_notify_file_feed"]
+    assert not [box for box in at.checkbox if box.key == "demo_notify_telegram"]
+    initial_text = _text(at)
+    assert "No review, notification, or network dispatch is accepted" in initial_text
+    assert PUBLIC_DEMO_LABEL in initial_text
+
+    end_btn = next(b for b in at.button if b.key == "demo_alert_end_btn")
+    at = end_btn.click().run(timeout=120)
+    assert not at.exception
     assert not [area for area in at.text_area if area.key.startswith("demo_alert_note_")]
     assert not [
         button
@@ -159,7 +176,14 @@ def test_public_alert_center_disables_review_and_dispatch(
     assert "No review, notification, or network dispatch is accepted" in text
     assert "Candidate review controls are disabled" in text
     assert "Dispatch disabled" in text
+    assert "Restricted zone entry candidate" in text
     assert PUBLIC_DEMO_LABEL in text
+
+    sev_box = next(s for s in at.selectbox if s.key == "demo_alert_severity_filter")
+    at = sev_box.set_value("high").run(timeout=120)
+    assert not at.exception
+    assert any("restricted_zone_entry" in el.value for el in at.subheader)
+    assert any("Candidate feed (1)" in el.value for el in at.subheader)
 
 
 def test_public_camera_wall_uses_same_origin_media_urls(
