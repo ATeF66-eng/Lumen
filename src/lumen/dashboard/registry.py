@@ -1,8 +1,8 @@
 """Dashboard page registry.
 
-Single source of truth for the eight registered Lumen dashboard pages.
-Navigation, shell chrome, and tests read from this module so a page cannot
-silently drift out of the registered page set.
+Single source of truth for Lumen's eight core dashboard pages, workspace tool
+pages, and Demo Mode pages. Navigation, shell chrome, and tests read from this
+module so a page cannot silently drift out of the registered page set.
 
 Configuration only: no Streamlit imports, no markup, and no data access.
 """
@@ -113,6 +113,14 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         title="Upload & Run",
         icon=":material/upload_file:",
         purpose="Upload a video clip, choose pipeline configuration/zones, run inference, and inspect results.",
+        group="Workspace",
+    ),
+    PageDefinition(
+        slug="draw-zones",
+        module_name="draw_zones",
+        title="Draw Zones",
+        icon=":material/polyline:",
+        purpose="Draw native-pixel polygon zones on a video frame and save validated YAML files.",
         group="Workspace",
     ),
 )

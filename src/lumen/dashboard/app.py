@@ -1,12 +1,14 @@
 """Lumen Streamlit multipage dashboard entry point.
 
-Configures the eight-page KAI/Lumen navigation shell over Lumen's shared
-repository and run artifacts (D-007). No KAI mock datasets are used; missing
-backend capabilities render explicit unavailable or empty states.
+Configures the core, upload/process, and Demo Mode navigation groups over
+Lumen's shared repository and run artifacts (D-007). No KAI mock datasets are
+used; missing backend capabilities render explicit unavailable or empty states.
 """
 
 from __future__ import annotations
 
+import hmac
+import os
 import sys
 from pathlib import Path
 
@@ -38,11 +40,41 @@ from lumen.dashboard.styling import (  # noqa: E402
 )
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL  # noqa: E402
 
-__all__ = ["build_navigation", "main"]
+__all__ = ["build_navigation", "dashboard_password_matches", "main"]
 
 _DASHBOARD_DIR = Path(__file__).resolve().parent
 _APP_PAGES_DIR = _DASHBOARD_DIR / "app_pages"
 _ICON_LOGO_PATH = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
+
+_DASHBOARD_PASSWORD_ENV = "LUMEN_DASHBOARD_PASSWORD"
+_AUTH_SESSION_KEY = "_lumen_dashboard_authenticated"
+_AUTH_INPUT_KEY = "lumen_dashboard_password_input"
+_AUTH_SUBMIT_KEY = "lumen_dashboard_sign_in"
+
+
+def dashboard_password_matches(candidate: str, expected: str) -> bool:
+    """Constant-time shared-password check; an unset expected password disables auth."""
+    if not expected:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _require_dashboard_auth() -> None:
+    """Block the dashboard behind ``LUMEN_DASHBOARD_PASSWORD`` when it is configured."""
+    expected = os.environ.get(_DASHBOARD_PASSWORD_ENV, "")
+    if not expected or st.session_state.get(_AUTH_SESSION_KEY):
+        return
+
+    st.title("Lumen")
+    st.caption("Sign in to review candidate observations and evidence.")
+    password = st.text_input("Dashboard password", type="password", key=_AUTH_INPUT_KEY)
+    if st.button("Sign in", type="primary", key=_AUTH_SUBMIT_KEY):
+        if dashboard_password_matches(password, expected):
+            st.session_state[_AUTH_SESSION_KEY] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password.")
+    st.stop()
 
 
 def _to_st_page(
@@ -127,6 +159,9 @@ def main() -> None:
         initial_sidebar_state="auto",
     )
 
+    inject_global_styles()
+    _require_dashboard_auth()
+
     problems = [
         *validate_pages(PAGES),
         *validate_demo_pages((*TOOL_PAGES, *DEMO_PAGES)),
@@ -138,9 +173,7 @@ def main() -> None:
         )
         st.stop()
 
-    inject_global_styles()
-    settings = get_settings()
-    public_demo = settings.is_public_demo
+    public_demo = get_settings().is_public_demo
     if public_demo:
         _render_public_demo_banner()
 
@@ -167,6 +200,11 @@ def main() -> None:
         )
         runs = repository.list_runs(limit=200)
         st.caption(f"Persisted runs: {len(runs)}")
+        if os.environ.get(_DASHBOARD_PASSWORD_ENV):
+            st.divider()
+            if st.button("Sign out", key="lumen_dashboard_sign_out"):
+                st.session_state.pop(_AUTH_SESSION_KEY, None)
+                st.rerun()
 
     if current_page.url_path == "":
         _render_brand_chrome()

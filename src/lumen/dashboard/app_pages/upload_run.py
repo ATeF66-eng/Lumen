@@ -32,12 +32,13 @@ from lumen.dashboard.data import (
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.runtime import ACTIVE_RUN_KEY, load_repository
 from lumen.dashboard.upload_runner import (
-    DEFAULT_UPLOADS_DIR,
+    default_uploads_dir,
     discover_presets,
     discover_run_configs,
     discover_zone_catalog,
     execute_uploaded_run,
     find_repo_root,
+    head_blur_toggle_allowed,
     prepare_uploaded_config,
     probe_uploaded_video,
     sanitize_upload_filename,
@@ -67,7 +68,8 @@ def _persist_uploaded_bytes(name: str, data: bytes, uploads_dir: Path) -> Path:
 
 def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
     manifest: RunManifest = stored_run.manifest
-    events, _ = repository.list_events(EventFilter(run_id=manifest.run_id, limit=200))
+    events, event_total = repository.list_events(EventFilter(run_id=manifest.run_id, limit=200))
+    elapsed_s = (manifest.finished_at - manifest.started_at).total_seconds()
 
     with panel(
         f"Latest Run Results · {manifest.run_id}",
@@ -87,15 +89,22 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                 ),
                 KpiCard(
                     "Candidate events",
-                    value=len(events),
-                    context="Observations ready for human review.",
-                    tone="warning" if events else "success",
-                    tone_label="Needs review" if events else "No alerts",
+                    value=event_total,
+                    context=(
+                        "Observations ready for human review."
+                        if event_total <= len(events)
+                        else f"Showing the first {len(events)} of {event_total}."
+                    ),
+                    tone="warning" if event_total else "success",
+                    tone_label="Needs review" if event_total else "No alerts",
                 ),
                 KpiCard(
-                    "Run duration",
-                    value=f"{manifest.duration_s:.1f}s",
-                    context=f"Timestamp source: {manifest.timestamp_source.value}",
+                    "Processing time",
+                    value=f"{elapsed_s:.1f}s",
+                    context=(
+                        f"Clip duration {manifest.duration_s:.1f}s · "
+                        f"{manifest.timestamp_source.value}"
+                    ),
                 ),
                 KpiCard(
                     "Compute device",
@@ -250,7 +259,10 @@ def render() -> None:
     with panel(
         "1. Upload video clip",
         eyebrow="Source media",
-        description="Files stay local under `outputs/uploads/` and are never sent externally.",
+        description=(
+            "Files stay local under the configured output directory "
+            "(`outputs/uploads/` by default) and are never sent externally."
+        ),
         key="upload_video_panel",
     ):
         uploaded = st.file_uploader(
@@ -269,7 +281,7 @@ def render() -> None:
                 saved = _persist_uploaded_bytes(
                     uploaded.name,
                     uploaded.getvalue(),
-                    DEFAULT_UPLOADS_DIR,
+                    default_uploads_dir(),
                 )
                 st.session_state[_UPLOAD_SIG_KEY] = sig
                 st.session_state[_UPLOAD_PATH_KEY] = str(saved)
@@ -371,8 +383,21 @@ def render() -> None:
             )
 
         opt_cols = st.columns(3)
+        allow_blur_toggle = head_blur_toggle_allowed()
         with opt_cols[0]:
-            head_blur = st.checkbox("Privacy head blur ON", value=True, key="upload_head_blur")
+            head_blur = st.checkbox(
+                "Privacy head blur ON",
+                value=True,
+                disabled=not allow_blur_toggle,
+                help=(
+                    "Head blur is enforced by this deployment."
+                    if not allow_blur_toggle
+                    else "Blur faces and heads in annotated video and evidence clips."
+                ),
+                key="upload_head_blur",
+            )
+            if not allow_blur_toggle:
+                head_blur = True
         with opt_cols[1]:
             auto_res = st.checkbox(
                 "Auto-fit resolution / skip mismatched zones",

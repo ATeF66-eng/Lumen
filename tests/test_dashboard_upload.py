@@ -10,10 +10,12 @@ from streamlit.testing.v1 import AppTest
 from lumen.config import get_settings
 from lumen.dashboard.registry import TOOL_PAGES, validate_demo_pages
 from lumen.dashboard.upload_runner import (
+    default_uploads_dir,
     discover_presets,
     discover_run_configs,
     discover_zone_catalog,
     execute_uploaded_run,
+    head_blur_toggle_allowed,
     prepare_uploaded_config,
     probe_uploaded_video,
     sanitize_upload_filename,
@@ -60,6 +62,53 @@ def test_discover_configs_and_prepare_auto_skips_mismatched_zones() -> None:
     assert loaded.config.output.annotated_video is True
 
 
+def test_prepare_uploaded_config_hash_tracks_selected_zones() -> None:
+    no_zones, _ = prepare_uploaded_config(
+        ROOT / "configs" / "demo.yaml",
+        camera_id="hash_cam",
+        zones_choice="__none__",
+        auto_match_resolution=False,
+        head_blur=True,
+        repo_root=ROOT,
+    )
+    demo_zones, _ = prepare_uploaded_config(
+        ROOT / "configs" / "demo.yaml",
+        camera_id="hash_cam",
+        zones_choice=str(ROOT / "configs" / "zones" / "demo.yaml"),
+        auto_match_resolution=False,
+        head_blur=True,
+        repo_root=ROOT,
+    )
+    assert no_zones.zones is None
+    assert demo_zones.zones is not None
+    assert demo_zones.zones.camera_id == "hash_cam"
+    assert no_zones.config_hash != demo_zones.config_hash
+
+
+def test_upload_artifact_dir_follows_output_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        assert default_uploads_dir() == tmp_path / "uploads"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_head_blur_toggle_can_be_locked_for_hosted_deployments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", raising=False)
+    assert head_blur_toggle_allowed() is True
+    for value in ("0", "false", "NO", "off"):
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", value)
+        assert head_blur_toggle_allowed() is False
+    for value in ("1", "true", "yes", "on"):
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", value)
+        assert head_blur_toggle_allowed() is True
+
+
 def test_execute_uploaded_run_persists_and_clear_all_resets_db(
     synthetic_video: Path, repository: Repository, tmp_path: Path
 ) -> None:
@@ -100,6 +149,7 @@ def test_upload_run_apptest_renders_and_clears_database(
     assert len(repository.list_runs()) == 1
 
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.delenv("LUMEN_DASHBOARD_PASSWORD", raising=False)
     monkeypatch.setattr(
         "lumen.dashboard.demo_data.DEFAULT_DEMO_SESSION_PATH",
         tmp_path / "missing_demo_session.json",

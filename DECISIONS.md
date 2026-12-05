@@ -687,3 +687,20 @@ Arabic (RTL) with mandatory `DEMO REPLAY` and candidate-for-review framing insid
 listed `evidence_paths` target exists in the repository. `demo_feature_map.py` renders this
 matrix under Demo Mode with live status/category filters and explicit limitations so stakeholders
 review readiness without confusing simulated replays or planned milestones with active capabilities.
+
+
+## D-049 - Dashboard deploys as a Streamlit container; Vercel is not a target
+
+- Date: 2026-12-05
+- Status: accepted
+
+The review dashboard is a long-running Streamlit server with WebSocket sessions and local
+SQLite/artifacts, so it cannot run on Vercel's request-scoped serverless runtime. Deployment uses
+the included `Dockerfile` on Render/Fly/Railway with `/data` as a persistent volume, CPU-only
+torch, preloaded YOLO weights, and `LUMEN_OUTPUT_DIR`/`LUMEN_DATABASE_URL` pointing at the
+volume.
+
+Hosted deployments fail closed without `LUMEN_DASHBOARD_PASSWORD`
+(`LUMEN_REQUIRE_DASHBOARD_AUTH=1`) and set `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` so the Upload
+page cannot turn off privacy blur. This is a shared-password gate, not per-user identity; public
+exposure should sit behind Cloudflare Access, Tailscale, or an OIDC proxy.

@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: lumen-dashboard
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: standard
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: LUMEN_DATABASE_URL
+        value: sqlite:////data/lumen.db
+      - key: LUMEN_OUTPUT_DIR
+        value: /data/outputs
+      - key: YOLO_CONFIG_DIR
+        value: /data/ultralytics
+      - key: MAX_UPLOAD_MB
+        value: "200"
+      - key: LUMEN_LOG_LEVEL
+        value: INFO
+      - key: LUMEN_REQUIRE_DASHBOARD_AUTH
+        value: "1"
+      - key: LUMEN_ALLOW_HEAD_BLUR_DISABLE
+        value: "0"
+      # Prompted when the blueprint is created; never commit a real password.
+      - key: LUMEN_DASHBOARD_PASSWORD
+        sync: false
+    disk:
+      name: lumen-data
+      mountPath: /data
+      sizeGB: 10

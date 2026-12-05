@@ -1,0 +1,3 @@
+# Keep Linux container scripts LF-only, even when edited on Windows.
+deploy/*.sh text eol=lf
+Dockerfile text eol=lf

@@ -1,0 +1,48 @@
+# Local environment and generated data
+.venv/
+venv/
+.git/
+.gitignore
+.env
+.env.*
+data/
+models/
+outputs/
+reports/
+*.db
+*.sqlite
+*.sqlite3
+lumen.db*
+
+# Local media and model artifacts
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tflite
+*.weights
+
+# Development-only files
+tests/
+docs/*
+!docs/features.yaml
+schemas/
+*.md
+!README.md
+
+# Python caches
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/

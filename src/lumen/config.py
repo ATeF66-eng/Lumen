@@ -16,7 +16,7 @@ import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import yaml
 from pydantic import (
@@ -1190,26 +1190,52 @@ def render_config_text(config: AppConfig, *, comment: str | None = None) -> str:
     return text
 
 
+_CONTEXT_UNSET: object = object()
+
+
 def with_config(
     loaded: LoadedConfig,
     config: AppConfig,
     *,
     comment: str | None = None,
+    zones: ZonesFile | None | object = _CONTEXT_UNSET,
+    zones_path: Path | None | object = _CONTEXT_UNSET,
+    workstations: tuple[WorkstationProfile, ...] | object = _CONTEXT_UNSET,
+    workstation_paths: tuple[Path, ...] | object = _CONTEXT_UNSET,
 ) -> LoadedConfig:
-    """Return a loaded configuration with replaced settings and a recomputed content hash."""
+    """Return a loaded configuration with replaced settings and a recomputed content hash.
+
+    Context overrides let callers substitute zones or workstation profiles while keeping the
+    manifest hash aligned with the context actually used for the run. Omitted arguments keep
+    the values from ``loaded``.
+    """
+    resolved_zones = loaded.zones if zones is _CONTEXT_UNSET else cast(ZonesFile | None, zones)
+    resolved_zones_path = (
+        loaded.zones_path if zones_path is _CONTEXT_UNSET else cast(Path | None, zones_path)
+    )
+    resolved_workstations = (
+        loaded.workstations
+        if workstations is _CONTEXT_UNSET
+        else cast(tuple[WorkstationProfile, ...], workstations)
+    )
+    resolved_workstation_paths = (
+        loaded.workstation_paths
+        if workstation_paths is _CONTEXT_UNSET
+        else cast(tuple[Path, ...], workstation_paths)
+    )
     return LoadedConfig(
         config=config,
         path=loaded.path,
         config_hash=_config_hash(
             config,
-            loaded.zones,
-            loaded.workstations,
+            resolved_zones,
+            resolved_workstations,
             loaded.machine_telemetry,
         ),
-        zones=loaded.zones,
-        zones_path=loaded.zones_path,
-        workstations=loaded.workstations,
-        workstation_paths=loaded.workstation_paths,
+        zones=resolved_zones,
+        zones_path=resolved_zones_path,
+        workstations=tuple(resolved_workstations),
+        workstation_paths=tuple(resolved_workstation_paths),
         config_text=render_config_text(config, comment=comment),
         machine_telemetry=loaded.machine_telemetry,
         machine_telemetry_path=loaded.machine_telemetry_path,

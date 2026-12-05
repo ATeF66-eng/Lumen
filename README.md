@@ -660,6 +660,13 @@ Evidence paths are confined to the registered run directory, and null timestamps
 are shown as `n/a`, never filled in. The dashboard does not display identity, intent, or worker
 scores.
 
+### Deploying the dashboard
+
+The dashboard is a long-running Streamlit server, not a Vercel-compatible serverless app. A
+CPU-only `Dockerfile`, a Render blueprint, and a Fly.io configuration are included for
+Render/Fly/Railway. Hosted deployments require `LUMEN_DASHBOARD_PASSWORD` and a persistent
+volume for `/data`; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ### Evaluation
 
 `lumen eval report` reads a completed run directory and writes a deterministic Markdown report. It
@@ -808,4 +815,5 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - container deployment on Render/Fly/Railway
 - [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample

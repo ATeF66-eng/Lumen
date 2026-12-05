@@ -1,0 +1,44 @@
+# Fly.io deployment for the Lumen dashboard.
+# Change `app` to a globally unique name before `fly launch`/`fly deploy`.
+# Create the volume first:
+#   fly volumes create lumen_data --size 10 --region iad
+# Set the dashboard password as a secret:
+#   fly secrets set LUMEN_DASHBOARD_PASSWORD="replace-with-a-long-random-password"
+
+app = "lumen-dashboard"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  LUMEN_DATABASE_URL = "sqlite:////data/lumen.db"
+  LUMEN_OUTPUT_DIR = "/data/outputs"
+  YOLO_CONFIG_DIR = "/data/ultralytics"
+  MAX_UPLOAD_MB = "200"
+  PORT = "8501"
+  LUMEN_REQUIRE_DASHBOARD_AUTH = "1"
+  LUMEN_ALLOW_HEAD_BLUR_DISABLE = "0"
+
+[http_service]
+  internal_port = 8501
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[http_service.checks]]
+  grace_period = "60s"
+  interval = "30s"
+  method = "GET"
+  path = "/_stcore/health"
+  timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "4gb"
+
+[[mounts]]
+  source = "lumen_data"
+  destination = "/data"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -11,10 +12,9 @@ from pydantic import ValidationError
 from lumen.config import (
     ConfigError,
     LoadedConfig,
-    apply_preset,
+    get_settings,
     load_config,
     load_preset,
-    render_config_text,
     with_config,
 )
 from lumen.context.zones import ZoneError, read_zones_file
@@ -29,7 +29,25 @@ from lumen.storage import Repository
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _ALLOWED_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+
+#: Legacy cwd-relative upload directory used by the Draw Zones tool.
+#: New code should call :func:`default_uploads_dir` so ``LUMEN_OUTPUT_DIR`` is honored.
 DEFAULT_UPLOADS_DIR = Path("outputs/uploads")
+
+
+def default_uploads_dir() -> Path:
+    """Return the configured artifact root's ``uploads`` subdirectory."""
+    return Path(get_settings().output_dir) / "uploads"
+
+
+def head_blur_toggle_allowed() -> bool:
+    """Return whether operators may disable privacy head blur.
+
+    Hosted deployments set ``LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`` so blur stays on
+    for uploaded footage regardless of the selected YAML.
+    """
+    raw = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 
 
 def find_repo_root(start: Path | None = None) -> Path:
@@ -210,31 +228,20 @@ def prepare_uploaded_config(
     except ValidationError as exc:
         raise ConfigError(f"invalid uploaded run configuration:\n{exc}") from exc
 
-    rebuilt = with_config(loaded, updated_cfg, comment="Dashboard upload configuration")
-    if preset is not None:
-        rebuilt = with_config(
-            rebuilt,
-            apply_preset(rebuilt.config, preset),
-            comment="Dashboard upload configuration with preset",
-        )
-    return (
-        LoadedConfig(
-            config=rebuilt.config,
-            path=rebuilt.path,
-            config_hash=rebuilt.config_hash,
-            zones=zones_override,
-            zones_path=zones_path,
-            workstations=workstations,
-            workstation_paths=workstation_paths,
-            config_text=render_config_text(
-                rebuilt.config,
-                comment="Dashboard upload configuration",
-            ),
-            machine_telemetry=loaded.machine_telemetry,
-            machine_telemetry_path=loaded.machine_telemetry_path,
+    rebuilt = with_config(
+        loaded,
+        updated_cfg,
+        comment=(
+            "Dashboard upload configuration with preset"
+            if preset is not None
+            else "Dashboard upload configuration"
         ),
-        notes,
+        zones=zones_override,
+        zones_path=zones_path,
+        workstations=workstations,
+        workstation_paths=workstation_paths,
     )
+    return rebuilt, notes
 
 
 def execute_uploaded_run(
