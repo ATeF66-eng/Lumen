@@ -18,6 +18,7 @@ from lumen.dashboard.data import (
 )
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
 
 PAGE = next(page for page in PAGES if page.slug == "settings-access")
 
@@ -26,26 +27,47 @@ def render() -> None:
     """Render the Settings & Access page."""
     repository = load_repository()
     settings = get_settings()
+    public_demo = settings.is_public_demo
     runs = repository.list_runs(limit=50)
 
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="Read-only settings · live audit trail connected",
-        status_tone="info",
+        status_label=(
+            "Read-only public demonstration · isolated audit history"
+            if public_demo
+            else "Read-only settings · live audit trail connected"
+        ),
+        status_tone="warning" if public_demo else "info",
         notice=(
-            "Runtime settings and privacy defaults are displayed read-only. Secrets are never "
-            "shown; edits happen via YAML configs, environment variables, and the `lumen` CLI."
+            (
+                f"{PUBLIC_DEMO_LABEL}. Database locations, filesystem paths, credentials, "
+                "and secrets are hidden. This is not an industrial pilot."
+            )
+            if public_demo
+            else (
+                "Runtime settings and privacy defaults are displayed read-only. Secrets are never "
+                "shown; edits happen via YAML configs, environment variables, and the `lumen` CLI."
+            )
         ),
         show_logo=True,
     )
 
     st.info(
-        "Audit records are read live from the repository's append-only `audit_log` table. "
-        "Access role management and interactive retention editing are not enabled in Phase 1.",
-        icon=":material/settings:",
+        (
+            "Audit records are read live from the isolated synthetic demo repository. "
+            "Review, retention, and role-management controls are disabled."
+            if public_demo
+            else (
+                "Audit records are read live from the repository's append-only `audit_log` table. "
+                "Access role management and interactive retention editing are not enabled in Phase 1."
+            )
+        ),
+        icon=":material/lock:" if public_demo else ":material/settings:",
     )
+    if public_demo:
+        st.caption(PUBLIC_DEMO_FOOTNOTE)
 
     with panel(
         "Repository audit trail",
@@ -101,22 +123,44 @@ def render() -> None:
         description="Active `LUMEN_*` settings with sensitive values redacted.",
         key="settings_env_panel",
     ):
-        env_rows = [
-            {"Setting": "Database URL", "Value": redact_database_url(settings.database_url)},
-            {"Setting": "Output directory", "Value": str(settings.output_dir)},
-            {"Setting": "API host", "Value": settings.host},
-            {"Setting": "API port", "Value": str(settings.port)},
-            {"Setting": "Dashboard port", "Value": str(settings.dashboard_port)},
-            {
-                "Setting": "API key",
-                "Value": (
-                    "Configured (hidden)"
-                    if settings.api_key is not None
-                    else "Not set (loopback-only local mode)"
-                ),
-            },
-            {"Setting": "Log level / format", "Value": f"{settings.log_level} / {settings.log_format}"},
-        ]
+        if public_demo:
+            env_rows = [
+                {
+                    "Setting": "Demo mode",
+                    "Value": "Public demonstration (read-only, synthetic data)",
+                },
+                {
+                    "Setting": "Database URL / path",
+                    "Value": "Hidden (isolated read-only demo repository)",
+                },
+                {
+                    "Setting": "Output / filesystem paths",
+                    "Value": "Hidden (isolated demo storage)",
+                },
+                {"Setting": "API service", "Value": "Disabled in public demonstration mode"},
+                {"Setting": "Credentials / secrets", "Value": "Not displayed"},
+                {"Setting": "Automatic demo seeding", "Value": "on" if settings.demo_auto_seed else "off"},
+            ]
+        else:
+            env_rows = [
+                {"Setting": "Database URL", "Value": redact_database_url(settings.database_url)},
+                {"Setting": "Output directory", "Value": str(settings.output_dir)},
+                {"Setting": "API host", "Value": settings.host},
+                {"Setting": "API port", "Value": str(settings.port)},
+                {"Setting": "Dashboard port", "Value": str(settings.dashboard_port)},
+                {
+                    "Setting": "API key",
+                    "Value": (
+                        "Configured (hidden)"
+                        if settings.api_key is not None
+                        else "Not set (loopback-only local mode)"
+                    ),
+                },
+                {
+                    "Setting": "Log level / format",
+                    "Value": f"{settings.log_level} / {settings.log_format}",
+                },
+            ]
         data_table(
             pd.DataFrame(env_rows),
             key="settings_env_table",

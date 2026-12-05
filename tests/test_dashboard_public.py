@@ -1,0 +1,235 @@
+"""Streamlit AppTests for the read-only public demonstration experience."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from lumen.config import Settings, get_settings
+from lumen.dashboard.app import build_navigation
+from lumen.dashboard.registry import DEMO_PAGES, PAGES
+from lumen.demo.public import PUBLIC_DEMO_LABEL, ensure_public_demo
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_PATH = ROOT / "src" / "lumen" / "dashboard" / "app.py"
+
+
+@pytest.fixture
+def public_demo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Settings, str, str]]:
+    demo_dir = tmp_path / "demo_public"
+    operational_db = tmp_path / "operational.db"
+    operational_outputs = tmp_path / "outputs"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_AUTO_SEED", "true")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(demo_dir))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{operational_db.as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(operational_outputs))
+    get_settings.cache_clear()
+    settings = get_settings()
+    ensure_public_demo(settings)
+    try:
+        yield settings, str(operational_db), str(operational_outputs)
+    finally:
+        get_settings.cache_clear()
+
+
+def _open(page_path: str | None = None) -> AppTest:
+    at = AppTest.from_file(str(APP_PATH)).run(timeout=120)
+    if page_path is not None:
+        at = at.switch_page(page_path).run(timeout=120)
+    return at
+
+
+def _text(at: AppTest) -> str:
+    return " ".join(
+        [
+            *(element.value for element in at.html),
+            *(element.value for element in at.markdown),
+            *(element.value for element in at.caption),
+            *(element.value for element in at.info),
+            *(element.value for element in at.warning),
+            *(element.value for element in at.error),
+        ]
+    )
+
+
+def _dataframes_text(at: AppTest) -> str:
+    chunks: list[str] = []
+    for frame in at.dataframe:
+        value: Any = frame.value
+        chunks.extend(str(item) for item in value.astype(str).to_numpy().ravel())
+    return " ".join(chunks)
+
+
+def test_public_navigation_hides_upload_group_but_keeps_safe_route() -> None:
+    public_groups = build_navigation(public_demo=True)
+    normal_groups = build_navigation(public_demo=False)
+
+    assert set(public_groups) == {"Core Operations", "Demo Mode (Replay)"}
+    assert "Upload & Process" in normal_groups
+    assert len(normal_groups["Upload & Process"]) >= 1
+
+
+@pytest.mark.parametrize(
+    "page_path",
+    [
+        *(f"app_pages/{page.module_name}.py" for page in PAGES),
+        *(f"app_pages/{page.module_name}.py" for page in DEMO_PAGES),
+    ],
+)
+def test_every_allowed_public_page_renders(
+    public_demo: tuple[Settings, str, str], page_path: str
+) -> None:
+    at = _open(page_path)
+
+    assert not at.exception
+    assert PUBLIC_DEMO_LABEL in _text(at)
+
+
+def test_public_dashboard_shows_persistent_label_and_read_only_repository(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    settings, operational_db, _ = public_demo
+    at = _open()
+
+    assert not at.exception
+    assert PUBLIC_DEMO_LABEL in _text(at)
+    sidebar_text = " ".join(
+        [*(element.value for element in at.sidebar.caption)]
+        + [*(element.value for element in at.sidebar.markdown)]
+    )
+    assert PUBLIC_DEMO_LABEL in sidebar_text
+    assert "isolated read-only synthetic demo repository" in sidebar_text
+    assert "Persisted runs: 4" in sidebar_text
+    assert not Path(operational_db).exists()
+    assert settings.public_demo_session_path.is_file()
+
+
+def test_public_upload_page_is_explanatory_and_has_no_write_controls(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    at = _open("app_pages/upload_run.py")
+
+    assert not at.exception
+    assert len(at.file_uploader) == 0
+    assert [button.label for button in at.button] == []
+    text = _text(at)
+    assert "Uploading, running the pipeline" in text
+    assert "disabled in the read-only public demonstration" in text
+    assert "does not accept uploads" in text
+    assert PUBLIC_DEMO_LABEL in text
+
+
+def test_public_events_review_is_view_only(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    at = _open("app_pages/events_review.py")
+
+    assert not at.exception
+    assert not [button for button in at.button if button.key.startswith("review_")]
+    assert not [area for area in at.text_area if area.key.startswith("review_note_")]
+    text = _text(at)
+    assert "Synthetic demo run · read-only" in text
+    assert "new review decisions cannot be recorded" in text
+    assert "Review decisions are not accepted by this instance" in text
+    assert PUBLIC_DEMO_LABEL in text
+
+
+def test_public_alert_center_disables_review_and_dispatch(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    at = _open("app_pages/demo_alert_center.py")
+
+    assert not at.exception
+    assert not [area for area in at.text_area if area.key.startswith("demo_alert_note_")]
+    assert not [
+        button
+        for button in at.button
+        if button.key.startswith("demo_review_") or button.key == "demo_notify_dispatch_btn"
+    ]
+    assert not [box for box in at.checkbox if box.key == "demo_notify_file_feed"]
+    assert not [box for box in at.checkbox if box.key == "demo_notify_telegram"]
+    text = _text(at)
+    assert "No review, notification, or network dispatch is accepted" in text
+    assert "Candidate review controls are disabled" in text
+    assert "Dispatch disabled" in text
+    assert PUBLIC_DEMO_LABEL in text
+
+
+def test_public_camera_wall_uses_same_origin_media_urls(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    at = _open("app_pages/demo_camera_wall.py")
+
+    assert not at.exception
+    rendered_html = " ".join(
+        [
+            *(element.value for element in at.html),
+            *(
+                getattr(getattr(element, "proto", None), "srcdoc", "") or ""
+                for element in at.get("iframe")
+            ),
+        ]
+    )
+    text = _text(at)
+    assert "/media/" in rendered_html
+    assert "127.0.0.1" not in rendered_html
+    assert "localhost" not in rendered_html
+    assert "http://" not in rendered_html
+    assert "https://" not in rendered_html
+    assert all(camera in rendered_html for camera in ("cam01", "cam02", "cam03", "cam04"))
+    assert "SIMULATED / DEMO REPLAY · READ-ONLY" in text
+    assert len(at.dataframe) >= 1
+
+
+@pytest.mark.parametrize(
+    "page_path",
+    ["app_pages/settings_access.py", "app_pages/system_health.py"],
+)
+def test_public_settings_and_health_redact_storage_details(
+    public_demo: tuple[Settings, str, str], page_path: str
+) -> None:
+    settings, operational_db, operational_outputs = public_demo
+    at = _open(page_path)
+
+    assert not at.exception
+    text = _text(at) + " " + _dataframes_text(at)
+    for secret in (
+        str(settings.public_demo_paths.output_dir),
+        str(settings.public_demo_paths.database_path),
+        operational_db,
+        operational_outputs,
+        "sqlite:",
+        "lumen_demo.db",
+    ):
+        assert secret not in text
+    assert "PUBLIC DEMONSTRATION" in text
+    assert "not an industrial pilot" in text
+
+
+def test_public_dashboard_without_auto_seed_fails_safely(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operational_db = tmp_path / "operational.db"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_AUTO_SEED", "false")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{operational_db.as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=120)
+    finally:
+        get_settings.cache_clear()
+
+    assert not at.exception
+    errors = " ".join(error.value for error in at.error)
+    assert "Public demonstration data is unavailable" in errors
+    assert "automatic demo seeding is disabled" in errors
+    assert not operational_db.exists()

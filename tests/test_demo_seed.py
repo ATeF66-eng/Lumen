@@ -163,6 +163,37 @@ def test_seed_demo_manifest_requires_explicit_fallback_for_missing_videos(
         )
 
 
+def test_force_synthetic_ignores_existing_videos_and_weights(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest_path = _write_test_manifest(tmp_path)
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    (videos / "cam_a.mp4").write_bytes(b"real footage")
+    (videos / "cam_b.mp4").write_bytes(b"real footage")
+
+    # Simulate a fully provisioned local installation: real videos exist and
+    # model weights are reported present. Public demonstration bootstrap must
+    # still force deterministic synthetic footage.
+    monkeypatch.setattr(
+        "lumen.demo.seed._needs_local_weights_missing",
+        lambda *_args, **_kwargs: False,
+    )
+
+    session = seed_demo_manifest(
+        manifest_path=manifest_path,
+        output_dir=tmp_path / "forced_demo",
+        force_synthetic=True,
+        fallback_synthetic=False,
+        repository=repository,
+    )
+
+    assert len(session.cameras) == 2
+    assert all(camera.used_synthetic_fallback for camera in session.cameras)
+
+
 def test_seed_demo_manifest_stores_runs_on_shared_synthetic_timeline(
     tmp_path: Path, repository: Repository
 ) -> None:
@@ -254,3 +285,32 @@ def test_cli_demo_seed_runs_with_fallback_synthetic(
     assert "Demo session seed-test: 2 camera(s)" in result.output
     assert "offset=+5.0s" in result.output
     assert (out_dir / "demo_session.json").is_file()
+
+
+def test_normal_mode_seed_force_replaces_dedicated_dir_and_rejects_shared_dirs(
+    tmp_path: Path, repository: Repository
+) -> None:
+    manifest_path = _write_test_manifest(tmp_path)
+    out_dir = tmp_path / "normal_seed"
+    out_dir.mkdir()
+    (out_dir / "stale.txt").write_text("stale", encoding="utf-8")
+
+    session = seed_demo_manifest(
+        manifest_path=manifest_path,
+        output_dir=out_dir,
+        force=True,
+        fallback_synthetic=True,
+        repository=repository,
+    )
+    assert len(session.cameras) == 2
+    assert not (out_dir / "stale.txt").exists()
+    assert (out_dir / "demo_session.json").is_file()
+
+    with pytest.raises(DemoError, match="refusing demo seed output"):
+        seed_demo_manifest(
+            manifest_path=manifest_path,
+            output_dir=Path("/tmp"),
+            force=True,
+            fallback_synthetic=True,
+            repository=repository,
+        )

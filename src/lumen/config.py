@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -29,6 +31,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from shapely.geometry import Polygon
+from sqlalchemy.engine import make_url
 
 from lumen.context.telemetry import TelemetryError, read_machine_telemetry_file
 from lumen.context.zones import ZoneError, validate_zones_file
@@ -736,6 +739,250 @@ class PresetConfig(_ConfigModel):
     perception: PerceptionPreset = Field(default_factory=PerceptionPreset)
 
 
+@dataclass(frozen=True)
+class PublicDemoPaths:
+    """Validated, isolated storage locations for public demonstration mode."""
+
+    output_dir: Path
+    database_url: str
+    database_path: Path
+    session_path: Path
+
+
+def _lexically_absolute(value: Path) -> Path:
+    """Return an absolute normalized path without resolving symlinks."""
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return Path(os.path.abspath(path))
+
+
+def _resolved_path(value: Path) -> Path:
+    return _lexically_absolute(value).resolve()
+
+
+def _detect_workspace_root() -> Path | None:
+    """Locate the repository workspace root from package location or cwd."""
+    for start in (Path(__file__).resolve(), Path.cwd().resolve()):
+        for candidate in (start, *start.parents):
+            if (candidate / "pyproject.toml").is_file() and (candidate / "src" / "lumen").is_dir():
+                return candidate
+    return None
+
+
+def unsafe_demo_output_reason(value: Path) -> str | None:
+    """Return a rejection reason if ``value`` is a shared, system, or symlinked path."""
+    raw_abs = _lexically_absolute(value)
+    if raw_abs.is_symlink():
+        return "demo output directory must not be a symlink"
+    resolved = raw_abs.resolve()
+    if resolved.is_symlink():
+        return "demo output directory must not be a symlink"
+    if resolved == Path(resolved.anchor) or resolved.parent == resolved:
+        return "demo output directory must not be a filesystem root"
+
+    home = Path.home().resolve()
+    cwd = Path.cwd().resolve()
+    workspace_root = _detect_workspace_root()
+
+    if home.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not home or its parent"
+    if cwd.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not the working directory"
+    if workspace_root is not None and workspace_root.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not the repository workspace"
+
+    forbidden_subtrees = (
+        "/bin",
+        "/boot",
+        "/dev",
+        "/etc",
+        "/lib",
+        "/lib64",
+        "/proc",
+        "/sbin",
+        "/sys",
+        "/usr",
+    )
+    for prefix in forbidden_subtrees:
+        prefix_path = Path(prefix)
+        for candidate_prefix in (prefix_path, prefix_path.resolve()):
+            if resolved == candidate_prefix or resolved.is_relative_to(candidate_prefix):
+                return f"demo output directory must not be inside system path {prefix}"
+
+    shared_exact: set[Path] = {
+        home,
+        cwd,
+        Path(tempfile.gettempdir()),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    if home.parent != home:
+        shared_exact.add(home.parent)
+    for env_var in ("TMPDIR", "TEMP", "TMP"):
+        env_val = os.environ.get(env_var)
+        if env_val:
+            env_path = Path(env_val).expanduser()
+            shared_exact.add(env_path)
+            shared_exact.add(env_path.resolve())
+    for shared in (
+        "/tmp",
+        "/private/tmp",
+        "/var",
+        "/var/tmp",
+        "/private/var/tmp",
+        "/var/log",
+        "/var/run",
+        "/var/cache",
+        "/var/lib",
+        "/var/spool",
+        "/dev/shm",
+        "/opt",
+        "/srv",
+        "/home",
+        "/root",
+        "/run",
+        "/media",
+        "/mnt",
+    ):
+        shared_path = Path(shared)
+        shared_exact.add(shared_path)
+        shared_exact.add(shared_path.resolve())
+
+    if resolved in shared_exact or raw_abs in shared_exact:
+        return "demo output must be a dedicated leaf directory, not a shared system directory"
+
+    if workspace_root is not None:
+        protected_repo_dirs = (
+            ".git",
+            ".venv",
+            "configs",
+            "data",
+            "demo",
+            "docs",
+            "landing",
+            "models",
+            "reports",
+            "schemas",
+            "src",
+            "tests",
+        )
+        for name in protected_repo_dirs:
+            repo_subdir = (workspace_root / name).resolve()
+            if _paths_overlap(resolved, repo_subdir):
+                return f"demo output directory must not overlap repository directory {name!r}"
+        if resolved == (workspace_root / "outputs").resolve():
+            return "demo output directory must not be the repository outputs root"
+
+    return None
+
+
+def _sqlite_database_path(
+    database_url: str,
+    *,
+    reject_symlink: bool = False,
+) -> Path | None:
+    """Return a SQLite file path, or ``None`` for non-SQLite/memory URLs."""
+    try:
+        url = make_url(database_url)
+    except Exception as exc:
+        raise ConfigError(f"invalid public demo database URL: {exc}") from exc
+    if url.get_backend_name() != "sqlite":
+        return None
+    database = url.database or ""
+    if database in {"", ":memory:"} or database.startswith("file:"):
+        return None
+    raw_db = _lexically_absolute(Path(database))
+    if reject_symlink and raw_db.is_symlink():
+        raise ConfigError("public demo database path must not be a symlink")
+    return raw_db.resolve()
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    return left == right or left.is_relative_to(right) or right.is_relative_to(left)
+
+
+def public_demo_paths(settings: Settings) -> PublicDemoPaths:
+    """Resolve and validate isolated public-demo storage, failing closed.
+
+    Public mode must never point at operational storage or shared directories. The
+    validation rejects symlinks, filesystem roots, shared OS directories such as
+    ``/tmp``, ``/var``, and ``/usr``, the current workspace, home itself, any path
+    that overlaps ``LUMEN_OUTPUT_DIR``, and SQLite databases that reuse the
+    operational database.
+    """
+    if settings.demo_mode != "public":
+        raise ConfigError("public demo paths are only valid when LUMEN_DEMO_MODE=public")
+
+    unsafe_reason = unsafe_demo_output_reason(settings.demo_output_dir)
+    if unsafe_reason is not None:
+        raise ConfigError(f"public {unsafe_reason}")
+
+    output_dir = _resolved_path(settings.demo_output_dir)
+    if output_dir.exists() and not output_dir.is_dir():
+        raise ConfigError("public demo output path is not a directory")
+
+    operational_output = _resolved_path(settings.output_dir)
+    if _paths_overlap(output_dir, operational_output):
+        raise ConfigError(
+            "public demo output directory must not overlap LUMEN_OUTPUT_DIR"
+        )
+
+    operational_database = _sqlite_database_path(settings.database_url)
+    workspace_root = _detect_workspace_root()
+    if workspace_root is not None and _paths_overlap(
+        output_dir, (workspace_root / "outputs").resolve()
+    ):
+        raise ConfigError(
+            "public demo output directory must not overlap repository outputs"
+        )
+    if operational_database is not None and operational_database.is_relative_to(output_dir):
+        raise ConfigError(
+            "public demo output directory must not contain the operational database"
+        )
+
+    configured_database_url = (
+        settings.demo_database_url.strip()
+        if settings.demo_database_url is not None
+        else f"sqlite:///{(output_dir / 'lumen_demo.db').as_posix()}"
+    )
+    if not configured_database_url:
+        raise ConfigError("LUMEN_DEMO_DATABASE_URL must be a non-empty SQLite URL")
+    database_path = _sqlite_database_path(configured_database_url, reject_symlink=True)
+    if database_path is None:
+        raise ConfigError(
+            "public demo mode requires a file-backed SQLite LUMEN_DEMO_DATABASE_URL"
+        )
+    if database_path.parent == Path(database_path.anchor):
+        raise ConfigError("public demo database must not live in the filesystem root")
+    if database_path == operational_database:
+        raise ConfigError(
+            "public demo database must not reuse the operational database"
+        )
+    if database_path.is_relative_to(operational_output):
+        raise ConfigError(
+            "public demo database must not live under LUMEN_OUTPUT_DIR"
+        )
+    if workspace_root is not None and (
+        database_path == (workspace_root / "lumen.db").resolve()
+        or database_path.is_relative_to((workspace_root / "outputs").resolve())
+    ):
+        raise ConfigError(
+            "public demo database must not reuse repository operational storage"
+        )
+    if database_path.exists() and database_path.is_dir():
+        raise ConfigError("public demo database path is a directory, not a file")
+
+    # Normalize relative SQLite URLs so validation, bootstrap, and read-only
+    # dashboard connections all resolve the exact same isolated file.
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    return PublicDemoPaths(
+        output_dir=output_dir,
+        database_url=database_url,
+        database_path=database_path,
+        session_path=output_dir / "demo_session.json",
+    )
+
+
 class Settings(BaseSettings):
     """Environment-driven settings. No secret is ever written to the repository."""
 
@@ -762,6 +1009,17 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"
 
+    demo_mode: Literal["normal", "public"] = "normal"
+    demo_auto_seed: bool = True
+    demo_output_dir: Path = Path("demo_public")
+    demo_database_url: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_public_demo_storage(self) -> Settings:
+        if self.demo_mode == "public":
+            public_demo_paths(self)
+        return self
+
     @property
     def has_auth_configured(self) -> bool:
         """Return true when at least one API key (single or role-scoped) is set."""
@@ -774,6 +1032,39 @@ class Settings(BaseSettings):
                 self.admin_api_key,
             )
         )
+
+    @property
+    def is_public_demo(self) -> bool:
+        """Return true when the isolated, read-only public demonstration is active."""
+        return self.demo_mode == "public"
+
+    @property
+    def public_demo_paths(self) -> PublicDemoPaths:
+        """Validated public demonstration storage paths."""
+        return public_demo_paths(self)
+
+    @property
+    def public_demo_session_path(self) -> Path:
+        """Completion marker and session index for the public demo dataset."""
+        return self.public_demo_paths.session_path
+
+    @property
+    def effective_database_url(self) -> str:
+        """Operational URL in normal mode, isolated public URL in public mode.
+
+        Public mode intentionally ignores ``DATABASE_URL`` and ``LUMEN_DATABASE_URL``
+        so the demonstration can never connect to the operational repository.
+        """
+        if self.is_public_demo:
+            return self.public_demo_paths.database_url
+        return self.database_url
+
+    @property
+    def effective_output_dir(self) -> Path:
+        """Operational output directory in normal mode, isolated demo storage in public mode."""
+        if self.is_public_demo:
+            return self.public_demo_paths.output_dir
+        return self.output_dir
 
 
 @lru_cache(maxsize=1)

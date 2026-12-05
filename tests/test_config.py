@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from lumen.config import (
     ConfigError,
     DetectorConfig,
     PoseConfig,
     PresetConfig,
+    Settings,
     apply_preset,
     get_settings,
     load_config,
@@ -766,3 +769,181 @@ def test_prefixed_database_url_wins_over_plain(monkeypatch: pytest.MonkeyPatch) 
         assert get_settings().database_url == "sqlite:///./prefixed.db"
     finally:
         get_settings.cache_clear()
+
+
+def _public_settings(tmp_path: Path, **overrides: Any) -> Any:
+    base: dict[str, Any] = {
+        "demo_mode": "public",
+        "demo_output_dir": tmp_path / "demo_public",
+        "database_url": f"sqlite:///{(tmp_path / 'operational.db').as_posix()}",
+        "output_dir": tmp_path / "outputs",
+    }
+    base.update(overrides)
+    return Settings(**base)
+
+
+def test_public_demo_settings_derive_isolated_storage(tmp_path: Path) -> None:
+    settings = _public_settings(tmp_path)
+
+    assert settings.demo_mode == "public"
+    assert settings.is_public_demo is True
+    paths = settings.public_demo_paths
+    assert paths.output_dir == (tmp_path / "demo_public").resolve()
+    assert paths.database_path == paths.output_dir / "lumen_demo.db"
+    assert paths.session_path == paths.output_dir / "demo_session.json"
+    assert settings.effective_database_url == paths.database_url
+    assert settings.effective_output_dir == paths.output_dir
+    # The operational database is never selected in public mode.
+    assert settings.effective_database_url != settings.database_url
+
+
+def test_public_demo_settings_accept_explicit_database_url(tmp_path: Path) -> None:
+    explicit = tmp_path / "isolated" / "demo.sqlite"
+    settings = _public_settings(
+        tmp_path,
+        demo_database_url=f"sqlite:///{explicit.as_posix()}",
+    )
+    assert settings.effective_database_url == f"sqlite:///{explicit.as_posix()}"
+
+
+def test_public_demo_normalizes_relative_database_url(tmp_path: Path) -> None:
+    settings = _public_settings(
+        tmp_path,
+        demo_database_url="sqlite:///relative-public-demo.sqlite",
+    )
+    expected = Path.cwd() / "relative-public-demo.sqlite"
+    assert settings.public_demo_paths.database_path == expected.resolve()
+    assert settings.effective_database_url == f"sqlite:///{expected.resolve().as_posix()}"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"demo_output_dir": Path("/")}, id="filesystem-root"),
+        pytest.param({"demo_output_dir": Path("/tmp")}, id="shared-tmp"),
+        pytest.param({"demo_output_dir": Path("/var")}, id="shared-var"),
+        pytest.param({"demo_output_dir": Path("/var/tmp")}, id="shared-var-tmp"),
+        pytest.param({"demo_output_dir": Path("/usr")}, id="shared-usr"),
+        pytest.param({"demo_output_dir": Path("/usr/local")}, id="inside-usr"),
+        pytest.param(
+            {"demo_output_dir": Path(tempfile.gettempdir())},
+            id="system-tempdir",
+        ),
+        pytest.param({"demo_output_dir": Path.cwd()}, id="workspace-root"),
+        pytest.param(
+            {"demo_output_dir": Path(__file__).resolve().parents[1]},
+            id="detected-repo-root",
+        ),
+        pytest.param(
+            {"demo_output_dir": Path(__file__).resolve().parents[1] / "src"},
+            id="repo-src-dir",
+        ),
+        pytest.param({"demo_output_dir": Path.home()}, id="home-root"),
+        pytest.param(
+            {"demo_database_url": "postgresql://lumen:secret@db.example/lumen"},
+            id="non-sqlite-database",
+        ),
+        pytest.param({"demo_database_url": "sqlite:///:memory:"}, id="memory-database"),
+        pytest.param({"demo_database_url": "   "}, id="blank-database"),
+    ],
+)
+def test_public_demo_settings_fail_closed_on_unsafe_paths(
+    tmp_path: Path,
+    overrides: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        _public_settings(tmp_path, **overrides)
+
+
+def test_public_demo_rejects_symlink_paths_and_repo_root_from_other_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    symlink_dir = tmp_path / "symlink_dir"
+    symlink_dir.symlink_to(target_dir)
+
+    with pytest.raises(ValidationError, match="symlink"):
+        _public_settings(tmp_path, demo_output_dir=symlink_dir)
+
+    target_db = tmp_path / "target.db"
+    target_db.write_bytes(b"")
+    symlink_db = tmp_path / "symlink.db"
+    symlink_db.symlink_to(target_db)
+    with pytest.raises(ValidationError, match="symlink"):
+        _public_settings(
+            tmp_path,
+            demo_database_url=f"sqlite:///{symlink_db.as_posix()}",
+        )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValidationError, match="repository workspace"):
+        _public_settings(tmp_path, demo_output_dir=repo_root)
+
+
+@pytest.mark.parametrize("direction", ["inside", "contains"])
+def test_public_demo_rejects_operational_output_overlap(
+    tmp_path: Path, direction: str
+) -> None:
+    operational = tmp_path / "outputs"
+    demo_output = (
+        operational / "demo_public" if direction == "inside" else tmp_path / "demo_public"
+    )
+    output_setting = operational if direction == "inside" else demo_output / "nested"
+    with pytest.raises(ValidationError, match="must not overlap"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=demo_output,
+            database_url=f"sqlite:///{(tmp_path / 'operational.db').as_posix()}",
+            output_dir=output_setting,
+        )
+
+
+def test_public_demo_rejects_operational_database_reuse(tmp_path: Path) -> None:
+    operational = tmp_path / "operational.db"
+    with pytest.raises(ValidationError, match="must not reuse"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            demo_database_url=f"sqlite:///{operational.as_posix()}",
+            database_url=f"sqlite:///{operational.as_posix()}",
+            output_dir=tmp_path / "outputs",
+        )
+
+
+def test_public_demo_rejects_operational_database_inside_demo_output(
+    tmp_path: Path,
+) -> None:
+    demo_output = tmp_path / "demo_public"
+    with pytest.raises(ValidationError, match="must not contain"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=demo_output,
+            database_url=f"sqlite:///{(demo_output / 'operational.db').as_posix()}",
+            output_dir=tmp_path / "outputs",
+        )
+
+
+def test_public_demo_rejects_database_under_operational_output(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="must not live under"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            demo_database_url=f"sqlite:///{(tmp_path / 'outputs' / 'demo.db').as_posix()}",
+            database_url=f"sqlite:///{(tmp_path / 'operational.db').as_posix()}",
+            output_dir=tmp_path / "outputs",
+        )
+
+
+def test_normal_mode_leaves_operational_storage_unchanged(tmp_path: Path) -> None:
+    settings = Settings(
+        demo_mode="normal",
+        demo_output_dir=Path("/"),
+        database_url=f"sqlite:///{(tmp_path / 'operational.db').as_posix()}",
+        output_dir=tmp_path / "outputs",
+    )
+    assert settings.is_public_demo is False
+    assert settings.effective_database_url == settings.database_url
+    assert settings.effective_output_dir == tmp_path / "outputs"

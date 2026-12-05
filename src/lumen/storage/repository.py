@@ -24,7 +24,7 @@ from lumen.schemas import (
     RunManifest,
     utcnow,
 )
-from lumen.storage.db import Database, StorageError
+from lumen.storage.db import Database, ReadOnlyError, StorageError
 from lumen.storage.models import AuditRow, ClipRow, EventRow, MachineStateRow, RunRow
 
 
@@ -194,24 +194,34 @@ def _audit_model(row: AuditRow) -> AuditEntry:
 class Repository:
     """Persistence operations shared by the pipeline, API, and dashboard."""
 
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, *, read_only: bool | None = None) -> None:
         """Wrap a database engine. Call :meth:`initialize` before use."""
         self._database = database
+        self.read_only = database.read_only if read_only is None else bool(read_only)
 
     @classmethod
-    def from_url(cls, database_url: str) -> Repository:
+    def from_url(cls, database_url: str, *, read_only: bool = False) -> Repository:
         """Create a repository from a SQLAlchemy database URL."""
-        return cls(Database(database_url))
+        return cls(Database(database_url, read_only=read_only))
 
     @property
     def database_url(self) -> str:
         """The configured SQLAlchemy URL."""
         return self._database.database_url
 
+    def _ensure_writable(self, operation: str) -> None:
+        if self.read_only:
+            raise ReadOnlyError(
+                f"{operation} is disabled for the read-only public demonstration repository"
+            )
+
     def initialize(self) -> None:
         """Create missing tables. Safe to call repeatedly."""
+        self._ensure_writable("initialize")
         try:
             self._database.create_all()
+        except ReadOnlyError:
+            raise
         except Exception as exc:
             raise StorageError(f"cannot initialize database: {exc}") from exc
 
@@ -233,6 +243,7 @@ class Repository:
         replace: bool = False,
     ) -> None:
         """Persist one run and its events. With ``replace``, old rows are removed first."""
+        self._ensure_writable("save_run")
         event_list = list(events)
         if any(event.run_id != manifest.run_id for event in event_list):
             raise ValueError("every event must belong to the run being saved")
@@ -379,6 +390,7 @@ class Repository:
         actor: str = "local",
     ) -> tuple[Event, AuditEntry]:
         """Apply a human review and append an audit row."""
+        self._ensure_writable("review_event")
         if review_status is ReviewStatus.PENDING:
             raise InvalidReviewError("review status cannot be set back to pending")
         with self._database.session() as session:
@@ -472,6 +484,7 @@ class Repository:
         now: datetime | None = None,
     ) -> PurgeResult:
         """Delete old events and their clip/keyframe files. Returns counts."""
+        self._ensure_writable("purge")
         if older_than_days < 0:
             raise ValueError("older_than_days must be non-negative")
         now = now or utcnow()
@@ -556,6 +569,7 @@ class Repository:
 
     def save_machine_state(self, record: MachineStateRecord) -> MachineStateRecord:
         """Persist one timestamped KAI machine-state telemetry record."""
+        self._ensure_writable("save_machine_state")
         now_iso = _iso(utcnow()) or ""
         with self._database.session() as session:
             session.add(
@@ -591,6 +605,7 @@ class Repository:
 
     def clear_all(self) -> int:
         """Delete all persisted runs, events, clips, audit entries, and telemetry rows."""
+        self._ensure_writable("clear_all")
         with self._database.session() as session:
             deleted_runs = int(session.scalar(select(func.count()).select_from(RunRow)) or 0)
             session.execute(delete(ClipRow))

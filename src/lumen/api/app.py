@@ -46,7 +46,12 @@ def create_app(
 ) -> FastAPI:
     """Build the API app. Tests inject a temporary settings object and repository."""
     resolved_settings = settings or get_settings()
-    resolved_repository = repository or Repository.from_url(resolved_settings.database_url)
+    if resolved_settings.is_public_demo:
+        raise RuntimeError(
+            "The Lumen API is disabled in public demonstration mode because it exposes "
+            "write endpoints. Unset LUMEN_DEMO_MODE=public to serve the API."
+        )
+    resolved_repository = repository or Repository.from_url(resolved_settings.effective_database_url)
     resolved_repository.initialize()
 
     app = FastAPI(

@@ -21,6 +21,10 @@ class StorageError(RuntimeError):
     """Raised when the database cannot be opened or written."""
 
 
+class ReadOnlyError(StorageError):
+    """Raised when a write is attempted through a read-only repository."""
+
+
 def _sqlite_path(database: str) -> Path | None:
     if database in {"", ":memory:"}:
         return None
@@ -30,7 +34,7 @@ def _sqlite_path(database: str) -> Path | None:
     return path.resolve()
 
 
-def _create_engine(database_url: str) -> Engine:
+def _create_engine(database_url: str, *, read_only: bool = False) -> Engine:
     url = make_url(database_url)
     backend = url.get_backend_name()
     kwargs: dict[str, object] = {"pool_pre_ping": True}
@@ -39,7 +43,13 @@ def _create_engine(database_url: str) -> Engine:
         database = url.database or ""
         is_memory = database in {"", ":memory:"}
         if is_memory:
+            if read_only:
+                raise StorageError("an in-memory SQLite database cannot be read-only")
             kwargs["poolclass"] = StaticPool
+        elif read_only:
+            path = _sqlite_path(database)
+            if path is not None and not path.is_file():
+                raise StorageError("read-only SQLite database does not exist")
         else:
             path = _sqlite_path(database)
             if path is not None:
@@ -56,8 +66,22 @@ def _create_engine(database_url: str) -> Engine:
             try:
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.execute("PRAGMA busy_timeout=5000")
-                if not is_memory:
+                if not is_memory and not read_only:
                     cursor.execute("PRAGMA journal_mode=WAL")
+                if read_only:
+                    # Database-level guard in addition to repository method guards.
+                    cursor.execute("PRAGMA query_only=ON")
+            finally:
+                cursor.close()
+
+    elif backend in {"postgresql", "postgres"} and read_only:
+
+        @event.listens_for(engine, "connect")
+        def _postgres_read_only(dbapi_connection: object, connection_record: object) -> None:
+            del connection_record
+            cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+            try:
+                cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
             finally:
                 cursor.close()
 
@@ -67,17 +91,22 @@ def _create_engine(database_url: str) -> Engine:
 class Database:
     """Own one SQLAlchemy engine and session factory."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, *, read_only: bool = False) -> None:
         """Create an engine for ``database_url``. Tables are created by :meth:`create_all`."""
         self.database_url = database_url
+        self.read_only = bool(read_only)
         try:
-            self.engine = _create_engine(database_url)
+            self.engine = _create_engine(database_url, read_only=self.read_only)
+        except StorageError:
+            raise
         except Exception as exc:
             raise StorageError(f"cannot open database {database_url}: {exc}") from exc
         self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
 
     def create_all(self) -> None:
         """Create missing tables. Safe to call on every startup."""
+        if self.read_only:
+            raise ReadOnlyError("cannot initialize a read-only database")
         Base.metadata.create_all(self.engine)
 
     @contextmanager

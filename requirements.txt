@@ -1,0 +1,14 @@
+# Lightweight runtime dependencies for the public synthetic demo on
+# Streamlit Community Cloud (Option A: no torch, ultralytics, FastAPI, or Typer).
+streamlit==1.68.0
+numpy>=1.26,<3
+pandas>=2.2,<4
+opencv-python-headless>=4.9,<5.1
+imageio-ffmpeg>=0.5,<1
+psutil>=5.9,<8
+pydantic>=2.7,<3
+pydantic-settings>=2.3,<3
+PyYAML>=6.0,<7
+shapely>=2.0,<3
+sqlalchemy>=2.0,<3
+lap>=0.5.12,<2

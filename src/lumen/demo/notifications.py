@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, TextIO
 
+from lumen.config import get_settings
 from lumen.demo.templates import LanguageCode, RenderedAlertMessage
 from lumen.schemas import LumenModel, utcnow
 
@@ -169,6 +170,16 @@ class FileFeedNotificationBackend:
                 language=message.language,
                 simulated=simulated,
             )
+        if get_settings().is_public_demo:
+            return DeliveryResult(
+                backend=self.name,
+                status="skipped",
+                detail="File feed writes are disabled in the public demonstration.",
+                dispatched_at=now,
+                event_id=message.event_id,
+                language=message.language,
+                simulated=simulated,
+            )
         record = NotificationFeedRecord(
             dispatched_at=now,
             backend=self.name,
@@ -260,6 +271,16 @@ class TelegramNotificationBackend:
                 backend=self.name,
                 status="skipped",
                 detail="Telegram backend is OFF by default.",
+                dispatched_at=now,
+                event_id=message.event_id,
+                language=message.language,
+                simulated=simulated,
+            )
+        if get_settings().is_public_demo:
+            return DeliveryResult(
+                backend=self.name,
+                status="skipped",
+                detail="Network dispatch is disabled in the public demonstration.",
                 dispatched_at=now,
                 event_id=message.event_id,
                 language=message.language,

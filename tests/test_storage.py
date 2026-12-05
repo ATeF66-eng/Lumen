@@ -8,13 +8,15 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 
-from lumen.schemas import EventType, ReviewStatus
+from lumen.schemas import EventType, MachineState, MachineStateRecord, ReviewStatus
 from lumen.storage import (
     DuplicateRunError,
     EventFilter,
     EventNotFoundError,
     InvalidReviewError,
+    ReadOnlyError,
     Repository,
+    StorageError,
 )
 from lumen.storage.models import AuditRow, ClipRow
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
@@ -244,3 +246,67 @@ def test_purge_dry_run_then_delete_with_audit_summary(
 
     with pytest.raises(ValueError):
         repository.purge(-1, now=now)
+
+
+def test_read_only_repository_blocks_every_mutation(
+    repository: Repository, tmp_path: Path
+) -> None:
+    seed_run(repository, tmp_path / "run-1", [make_event()])
+    read_only = Repository.from_url(repository.database_url, read_only=True)
+    try:
+        assert read_only.read_only is True
+        assert read_only.ping() is None
+        assert [run.manifest.run_id for run in read_only.list_runs()] == ["run-1"]
+        assert read_only.get_event("event-1") is not None
+
+        with read_only._database.session() as session:
+            assert session.execute(text("PRAGMA query_only")).scalar_one() == 1
+
+        with pytest.raises(ReadOnlyError):
+            read_only.initialize()
+        with pytest.raises(ReadOnlyError):
+            read_only.save_run(make_manifest(), tmp_path / "run-1")
+        with pytest.raises(ReadOnlyError):
+            read_only.review_event("event-1", ReviewStatus.CONFIRMED, note="blocked")
+        with pytest.raises(ReadOnlyError):
+            read_only.purge(30)
+        with pytest.raises(ReadOnlyError):
+            read_only.save_machine_state(
+                MachineStateRecord(
+                    workstation_id="press-1",
+                    camera_id="cam01",
+                    state=MachineState.RUNNING,
+                    timestamp=UTC_START,
+                    source="test",
+                )
+            )
+        with pytest.raises(ReadOnlyError):
+            read_only.clear_all()
+    finally:
+        read_only.dispose()
+
+    # The writable repository is unaffected by read-only access.
+    assert len(repository.list_runs()) == 1
+    assert repository.get_event("event-1").review_status is ReviewStatus.PENDING
+
+
+def test_read_only_repository_requires_existing_sqlite_file(tmp_path: Path) -> None:
+    with pytest.raises(StorageError):
+        Repository.from_url(
+            f"sqlite:///{(tmp_path / 'missing.db').as_posix()}",
+            read_only=True,
+        )
+
+
+def test_read_only_repository_does_not_switch_sqlite_to_wal(
+    repository: Repository,
+) -> None:
+    read_only = Repository.from_url(repository.database_url, read_only=True)
+    try:
+        with read_only._database.session() as session:
+            journal_mode = session.execute(text("PRAGMA journal_mode")).scalar_one()
+            query_only = session.execute(text("PRAGMA query_only")).scalar_one()
+        assert str(journal_mode).lower() == "wal"
+        assert int(query_only) == 1
+    finally:
+        read_only.dispose()

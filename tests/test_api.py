@@ -433,3 +433,14 @@ def test_machine_telemetry_api_round_trip(repository: Repository, tmp_path: Path
     assert listed.status_code == 200
     assert len(listed.json()["items"]) == 1
     assert listed.json()["items"][0]["cycle_id"] == "cyc-42"
+
+
+def test_create_app_refuses_public_demo_mode(tmp_path: Path) -> None:
+    settings = Settings(
+        demo_mode="public",
+        demo_output_dir=tmp_path / "demo_public",
+        database_url=f"sqlite:///{(tmp_path / 'operational.db').as_posix()}",
+        output_dir=tmp_path / "outputs",
+    )
+    with pytest.raises(RuntimeError, match="disabled in public demonstration mode"):
+        create_app(settings=settings)

@@ -6,11 +6,12 @@ selection so page modules never duplicate connection or caching logic.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import streamlit as st
 
-from lumen.config import get_settings
+from lumen.config import Settings, get_settings
 from lumen.dashboard.data import (
     LatencySummary,
     artifact_path,
@@ -22,12 +23,15 @@ from lumen.storage import Repository, StoredRun
 
 ACTIVE_RUN_KEY = "selected_run_id"
 
+logger = logging.getLogger(__name__)
+
 
 @st.cache_resource
-def _open_repository(database_url: str) -> Repository:
+def _open_repository(database_url: str, read_only: bool = False) -> Repository:
     """Create one repository per database URL for this Streamlit process."""
-    repository = Repository.from_url(database_url)
-    repository.initialize()
+    repository = Repository.from_url(database_url, read_only=read_only)
+    if not read_only:
+        repository.initialize()
     return repository
 
 
@@ -52,11 +56,70 @@ def cached_runtime_evaluation(
     return evaluate_runtime(manifest, Path(frames_path) if frames_path is not None else None)
 
 
+def _prepare_public_repository(settings: Settings) -> Repository:
+    """Bootstrap, validate, and open the isolated public demo repository read-only."""
+    from lumen.demo.public import PublicDemoError, ensure_public_demo, public_demo_is_ready
+
+    if settings.demo_auto_seed:
+        try:
+            bootstrap = ensure_public_demo(settings)
+            if bootstrap.seeded:
+                # A rebuild replaces the isolated SQLite file; drop any cached
+                # read-only engine so later reruns cannot keep a deleted inode.
+                _open_repository.clear()
+        except PublicDemoError:
+            logger.exception("public demo bootstrap failed")
+            st.error(
+                "Public demonstration data is unavailable. The isolated synthetic demo "
+                "could not be prepared; no operational storage was used.",
+                icon=":material/error:",
+            )
+            st.stop()
+        except Exception:
+            logger.exception("unexpected public demo bootstrap failure")
+            st.error(
+                "Public demonstration data is unavailable. The isolated synthetic demo "
+                "could not be prepared; no operational storage was used.",
+                icon=":material/error:",
+            )
+            st.stop()
+    elif not public_demo_is_ready(settings):
+        st.error(
+            "Public demonstration data is unavailable and automatic demo seeding is disabled. "
+            "Prepare the isolated demo dataset before opening the dashboard.",
+            icon=":material/error:",
+        )
+        st.stop()
+
+    try:
+        return _open_repository(settings.effective_database_url, read_only=True)
+    except Exception:
+        logger.exception("public demo repository could not be opened read-only")
+        st.error(
+            "The read-only public demonstration repository is unavailable.",
+            icon=":material/error:",
+        )
+        st.stop()
+
+
 def load_repository() -> Repository:
     """Connect to and ping the configured Lumen repository, stopping on failure."""
     settings = get_settings()
+    if settings.is_public_demo:
+        repository = _prepare_public_repository(settings)
+        try:
+            repository.ping()
+        except Exception:
+            logger.exception("public demo repository ping failed")
+            st.error(
+                "The read-only public demonstration repository is unavailable.",
+                icon=":material/error:",
+            )
+            st.stop()
+        return repository
+
     try:
-        repository = _open_repository(settings.database_url)
+        repository = _open_repository(settings.effective_database_url)
         repository.ping()
     except Exception as exc:
         st.error(f"Database unavailable: {exc}", icon=":material/error:")

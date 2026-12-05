@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from lumen.config import get_settings
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -23,9 +24,10 @@ from lumen.dashboard.demo_data import (
     timeline_anchor,
 )
 from lumen.dashboard.demo_wall_component import build_camera_wall_html
-from lumen.dashboard.media import LocalMediaServer
+from lumen.dashboard.media import LocalMediaServer, StreamlitMediaAdapter
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
 
 PAGE = next(page for page in DEMO_PAGES if page.slug == "demo-camera-wall")
 
@@ -39,25 +41,44 @@ def _get_media_server() -> LocalMediaServer:
 def render() -> None:
     """Render the Demo Mode multi-camera synchronized replay wall."""
     repository = load_repository()
+    settings = get_settings()
+    public_demo = settings.is_public_demo
+    session_path = (
+        settings.public_demo_session_path
+        if public_demo
+        else DEFAULT_DEMO_SESSION_PATH
+    )
 
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="SIMULATED / DEMO REPLAY",
+        status_label=(
+            "SIMULATED / DEMO REPLAY · READ-ONLY"
+            if public_demo
+            else "SIMULATED / DEMO REPLAY"
+        ),
         status_tone="warning",
         notice=(
-            "DEMO REPLAY: synchronized playback of real pre-processed pipeline runs on a shared "
-            "synthetic timeline. Candidate events require human review. Live RTSP ingestion stays "
-            "marked unavailable on Live Monitoring."
+            (
+                f"{PUBLIC_DEMO_LABEL}. {PUBLIC_DEMO_FOOTNOTE} Synchronized playback uses four "
+                "predetermined synthetic camera runs."
+            )
+            if public_demo
+            else (
+                "DEMO REPLAY: synchronized playback of real pre-processed pipeline runs on a shared "
+                "synthetic timeline. Candidate events require human review. Live RTSP ingestion stays "
+                "marked unavailable on Live Monitoring."
+            )
         ),
         show_logo=True,
     )
 
     session, all_tiles = load_demo_wall_tiles(
         repository,
-        session_path=DEFAULT_DEMO_SESSION_PATH,
+        session_path=session_path,
         max_tiles=6,
+        allow_repository_fallback=not public_demo,
     )
     if not all_tiles:
         render_standard_section(
@@ -146,7 +167,25 @@ def render() -> None:
     visible_tiles = all_tiles[:tile_count]
     media_urls: dict[str, str] = {}
     has_videos = any(tile.annotated_video_path is not None for tile in visible_tiles)
-    if has_videos:
+    if has_videos and public_demo:
+        adapter = StreamlitMediaAdapter(
+            allowed_root=settings.public_demo_paths.output_dir,
+            allowed_files=[
+                tile.annotated_video_path
+                for tile in visible_tiles
+                if tile.annotated_video_path is not None
+            ],
+        )
+        for tile in visible_tiles:
+            if tile.annotated_video_path is None:
+                continue
+            url = adapter.register(
+                tile.annotated_video_path,
+                coordinates=f"lumen-public-wall-{tile.camera_id}-{tile.run_id}",
+            )
+            if url is not None:
+                media_urls[tile.run_id] = url
+    elif has_videos:
         media_server = _get_media_server()
         for tile in visible_tiles:
             if tile.annotated_video_path is not None:

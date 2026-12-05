@@ -93,7 +93,7 @@ def make_run_id(now: datetime | None = None) -> str:
 def _resolve_output_dir(output_dir: Path | None, run_id: str) -> Path:
     if output_dir is not None:
         return Path(output_dir).resolve()
-    return (Path(get_settings().output_dir) / run_id).resolve()
+    return (Path(get_settings().effective_output_dir) / run_id).resolve()
 
 
 def _map_detection_to_native(detection: Detection, sample: FrameSample) -> Detection | None:
@@ -794,7 +794,7 @@ def run_ingestion(
         write_manifest(manifest_path, manifest)
         if config.output.write_db:
             owned = repository is None
-            storage = repository or Repository.from_url(get_settings().database_url)
+            storage = repository or Repository.from_url(get_settings().effective_database_url)
             try:
                 storage.initialize()
                 storage.save_run(manifest, out_dir, events=closed_events, replace=True)

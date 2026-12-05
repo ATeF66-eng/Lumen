@@ -9,15 +9,79 @@ explicitly allowlisted ``.mp4`` paths produced by local pipeline runs.
 from __future__ import annotations
 
 import hashlib
+import logging
 import mimetypes
 import os
 import re
 import threading
+from collections.abc import Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+logger = logging.getLogger(__name__)
+
+
+class StreamlitMediaAdapter:
+    """Allowlisted adapter over Streamlit's built-in same-origin ``/media`` endpoint.
+
+    Streamlit Community Cloud terminates TLS at its proxy. A loopback URL cannot
+    work from the visitor's browser, so public mode registers only the validated
+    demo MP4 files with Streamlit's media manager and returns its relative
+    ``/media/<id>`` URL. The URL is HTTPS-safe because the browser resolves it
+    against the current Streamlit origin.
+    """
+
+    def __init__(
+        self,
+        *,
+        allowed_root: Path,
+        allowed_files: Iterable[Path] | None = None,
+    ) -> None:
+        self.allowed_root = Path(allowed_root).resolve()
+        self.allowed_files = (
+            frozenset(Path(path).resolve() for path in allowed_files)
+            if allowed_files is not None
+            else None
+        )
+
+    def is_allowed(self, path: Path) -> bool:
+        """Return true only for allowlisted, non-empty MP4 files beneath the demo root."""
+        try:
+            resolved = Path(path).resolve()
+        except OSError:
+            return False
+        if not resolved.is_relative_to(self.allowed_root):
+            return False
+        if self.allowed_files is not None and resolved not in self.allowed_files:
+            return False
+        if resolved.suffix.lower() != ".mp4":
+            return False
+        try:
+            return resolved.is_file() and resolved.stat().st_size > 0
+        except OSError:
+            return False
+
+    def register(self, path: Path, *, coordinates: str) -> str | None:
+        """Register ``path`` with Streamlit and return a same-origin media URL."""
+        if not self.is_allowed(path):
+            return None
+        if not coordinates.strip():
+            return None
+        try:
+            from streamlit import runtime
+
+            manager = runtime.get_instance().media_file_mgr
+            url = manager.add(str(Path(path).resolve()), "video/mp4", coordinates)
+        except Exception:
+            logger.exception(
+                "streamlit same-origin media registration failed",
+                extra={"context": {"coordinates": coordinates}},
+            )
+            return None
+        return url or None
 
 
 class LocalMediaServer:

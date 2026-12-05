@@ -7,6 +7,7 @@ import html
 import streamlit as st
 
 import lumen.demo.notifications as demo_notifications
+from lumen.config import get_settings
 from lumen.dashboard.components import (
     KpiCard,
     empty_state,
@@ -40,6 +41,7 @@ from lumen.demo.notifications import (
     build_phone_preview_html,
     read_notification_feed,
 )
+from lumen.demo.public import PUBLIC_DEMO_LABEL
 from lumen.demo.templates import format_alert_message
 from lumen.schemas import ReviewStatus
 from lumen.storage import Repository, StoredRun
@@ -107,6 +109,7 @@ def _render_evidence_and_review(
 ) -> None:
     event = item.event
     run = run_by_id.get(event.run_id)
+    public_demo = get_settings().is_public_demo
     with panel(
         f"{item.display_name} · {event.event_type.value}",
         eyebrow="Candidate inspection & review",
@@ -156,6 +159,21 @@ def _render_evidence_and_review(
         st.markdown("**Rule explanation**")
         st.write(event.explanation)
 
+        if public_demo:
+            st.info(
+                f"{PUBLIC_DEMO_LABEL}. Candidate review controls are disabled in this "
+                "demonstration instance.",
+                icon=":material/lock:",
+            )
+            st.markdown("**Recorded review note**")
+            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            if event.reviewed_at is not None:
+                st.caption(
+                    "Reviewed at "
+                    f"{event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
+                )
+            return
+
         note = st.text_area(
             "Reviewer rationale (required)",
             key=f"demo_alert_note_{event.event_id}_{event.review_status.value}",
@@ -199,6 +217,29 @@ def _render_notification_preview(
     language_choice: str,
 ) -> None:
     preview_lang = "ar" if language_choice == "ar" else "en"
+    if get_settings().is_public_demo:
+        preview_msg = format_alert_message(
+            item.event,
+            display_name=item.display_name,
+            area=item.area,
+            language=preview_lang,
+        )
+        with panel(
+            "Notification preview",
+            eyebrow="SIMULATED / DEMO REPLAY · Dispatch disabled",
+            description=(
+                "Phone-style rendering only. File-feed writes, Telegram/network dispatch, "
+                "and backend selection are disabled in the public demonstration."
+            ),
+            key="demo_notification_preview_panel",
+        ):
+            st.info(
+                f"{PUBLIC_DEMO_LABEL}. No notification is sent or written to disk.",
+                icon=":material/notifications_off:",
+            )
+            st.html(build_phone_preview_html(preview_msg, simulated=True, feed_entries=[]))
+        return
+
     with panel(
         "Notification preview & dispatch channels",
         eyebrow="SIMULATED / DEMO REPLAY · Channel preview",
@@ -288,28 +329,47 @@ def _render_notification_preview(
 def render() -> None:
     """Render the Demo Mode Alert Center page."""
     repository = load_repository()
+    settings = get_settings()
+    public_demo = settings.is_public_demo
+    session_path = (
+        settings.public_demo_session_path
+        if public_demo
+        else DEFAULT_DEMO_SESSION_PATH
+    )
 
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="SIMULATED / DEMO REPLAY",
+        status_label=(
+            "SIMULATED / DEMO REPLAY · READ-ONLY"
+            if public_demo
+            else "SIMULATED / DEMO REPLAY"
+        ),
         status_tone="warning",
         notice=(
-            "DEMO REPLAY: candidate events pop up as the demo clock reaches their timestamp. "
-            "Alerts stay candidates for human review (Confirm / Dismiss / Uncertain)."
+            (
+                "PUBLIC DEMONSTRATION: candidate events are synthetic and read-only. "
+                "No review, notification, or network dispatch is accepted."
+            )
+            if public_demo
+            else (
+                "DEMO REPLAY: candidate events pop up as the demo clock reaches their timestamp. "
+                "Alerts stay candidates for human review (Confirm / Dismiss / Uncertain)."
+            )
         ),
         show_logo=True,
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)
-    if flash:
+    if flash and not public_demo:
         st.success(flash, icon=":material/check_circle:")
 
     session, tiles = load_demo_wall_tiles(
         repository,
-        session_path=DEFAULT_DEMO_SESSION_PATH,
+        session_path=session_path,
         max_tiles=6,
+        allow_repository_fallback=not public_demo,
     )
     if not tiles:
         render_standard_section(

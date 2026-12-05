@@ -581,3 +581,26 @@ def test_purge_cli_dry_run_then_delete(
         assert repository.ping() is None
     finally:
         repository.dispose()
+
+
+def test_serve_refuses_public_demo_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    def fail_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("uvicorn.run must not be called in public demo mode")
+
+    monkeypatch.setattr(uvicorn, "run", fail_run)
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["serve", "--host", "127.0.0.1"])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 1
+    assert "disabled in public demonstration mode" in result.output
+    assert "write endpoints" in result.output

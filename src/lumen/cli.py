@@ -257,6 +257,11 @@ def serve(
 
     settings = get_settings()
     configure_logging(level=settings.log_level, fmt=settings.log_format)
+    if settings.is_public_demo:
+        _fail(
+            "The Lumen API is disabled in public demonstration mode because it exposes "
+            "write endpoints. Unset LUMEN_DEMO_MODE=public to serve the API."
+        )
     resolved_host = host or settings.host
     if not _is_loopback_host(resolved_host) and not settings.has_auth_configured:
         _fail(
@@ -512,6 +517,13 @@ def demo_seed(
             help="Render deterministic synthetic clips when a local video or model weight is missing.",
         ),
     ] = False,
+    force_synthetic: Annotated[
+        bool,
+        typer.Option(
+            "--force-synthetic",
+            help="Always render deterministic synthetic clips with fake backends.",
+        ),
+    ] = False,
 ) -> None:
     """Run the pipeline per camera in ``demo/demo.yaml`` onto one shared synthetic clock."""
     configure_logging(level="INFO", fmt="text")
@@ -522,6 +534,7 @@ def demo_seed(
             output_dir=output_dir,
             force=force,
             fallback_synthetic=fallback_synthetic,
+            force_synthetic=force_synthetic,
         )
     except (DemoError, ConfigError, VideoError, PerceptionError, ValueError, OSError, RuntimeError) as exc:
         _fail(str(exc))
@@ -780,7 +793,7 @@ def purge(
     """Delete old events and evidence files, and write an audit summary."""
     settings = get_settings()
     try:
-        repository = Repository.from_url(settings.database_url)
+        repository = Repository.from_url(settings.effective_database_url)
     except StorageError as exc:
         _fail(str(exc))
     try:
@@ -896,7 +909,9 @@ def eval_report(
     repository: Repository | None = None
     try:
         if include_reviews:
-            repository = Repository.from_url(database_url or get_settings().database_url)
+            repository = Repository.from_url(
+                database_url or get_settings().effective_database_url
+            )
             repository.initialize()
         result = evaluate_run(
             run_dir,
@@ -944,7 +959,9 @@ def eval_reviews(
     """Show per-rule precision from confirmed and dismissed reviews."""
     repository: Repository | None = None
     try:
-        repository = Repository.from_url(database_url or get_settings().database_url)
+        repository = Repository.from_url(
+            database_url or get_settings().effective_database_url
+        )
         repository.initialize()
         result = evaluate_reviews(repository, run_id=run_id)
     except (StorageError, ValueError, OSError) as exc:

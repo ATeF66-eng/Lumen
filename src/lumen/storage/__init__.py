@@ -1,6 +1,6 @@
 """Shared persistence layer for runs, events, clips, reviews, and purge."""
 
-from lumen.storage.db import Database, StorageError
+from lumen.storage.db import Database, ReadOnlyError, StorageError
 from lumen.storage.repository import (
     DuplicateRunError,
     EventFilter,
@@ -19,6 +19,7 @@ __all__ = [
     "EventNotFoundError",
     "InvalidReviewError",
     "PurgeResult",
+    "ReadOnlyError",
     "Repository",
     "StorageError",
     "StoredClip",

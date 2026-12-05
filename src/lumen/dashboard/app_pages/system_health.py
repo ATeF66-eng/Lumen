@@ -28,6 +28,7 @@ from lumen.dashboard.runtime import (
     load_repository,
     render_run_selector,
 )
+from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
 
 PAGE = next(page for page in PAGES if page.slug == "system-health")
 
@@ -36,6 +37,7 @@ def render() -> None:
     """Render the System Health page."""
     repository = load_repository()
     settings = get_settings()
+    public_demo = settings.is_public_demo
     runs = repository.list_runs(limit=200)
     counts = review_counts(repository)
     audit_entries = repository.list_recent_audit(limit=500)
@@ -44,14 +46,27 @@ def render() -> None:
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="Repository healthy · live camera telemetry unavailable",
-        status_tone="info",
+        status_label=(
+            "Read-only public demo · synthetic diagnostics"
+            if public_demo
+            else "Repository healthy · live camera telemetry unavailable"
+        ),
+        status_tone="warning" if public_demo else "info",
         notice=(
-            "Database and completed-run runtime diagnostics are measured directly. "
-            "Live camera heartbeats and streaming service endpoints are unavailable in Phase 1."
+            (
+                f"{PUBLIC_DEMO_LABEL}. Database locations, filesystem paths, and credentials "
+                "are hidden. This is not an industrial pilot."
+            )
+            if public_demo
+            else (
+                "Database and completed-run runtime diagnostics are measured directly. "
+                "Live camera heartbeats and streaming service endpoints are unavailable in Phase 1."
+            )
         ),
         show_logo=True,
     )
+    if public_demo:
+        st.caption(PUBLIC_DEMO_FOOTNOTE)
 
     status_row(
         (
@@ -71,16 +86,27 @@ def render() -> None:
         status_indicator(
             "Database: ok",
             tone="success",
-            detail=f"Connected to {redact_database_url(settings.database_url)}",
+            detail=(
+                "Connected to the isolated read-only synthetic demo repository."
+                if public_demo
+                else f"Connected to {redact_database_url(settings.database_url)}"
+            ),
         )
         st.caption(
             f"Persisted runs: {len(runs)} · Events: {sum(counts.values())} · "
             f"Recent audit rows loaded: {len(audit_entries)}"
         )
         empty_state(
-            "Live backend service health endpoint not polled",
-            "The dashboard reads the shared repository directly rather than polling a remote API "
-            "service. Start `lumen serve` separately when API access is required.",
+            "API intentionally disabled" if public_demo else "Live backend service health endpoint not polled",
+            (
+                "The Lumen API refuses to start in public demonstration mode so write "
+                "endpoints cannot be exposed."
+                if public_demo
+                else (
+                    "The dashboard reads the shared repository directly rather than polling a remote "
+                    "API service. Start `lumen serve` separately when API access is required."
+                )
+            ),
             tone="info",
         )
 

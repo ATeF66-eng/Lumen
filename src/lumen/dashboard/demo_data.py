@@ -239,8 +239,14 @@ def load_demo_wall_tiles(
     *,
     session_path: Path | None = None,
     max_tiles: int = 6,
+    allow_repository_fallback: bool = True,
 ) -> tuple[DemoSeedSession | None, list[DemoWallTile]]:
-    """Load camera wall tiles from ``demo_session.json`` or recent repository runs."""
+    """Load camera wall tiles from ``demo_session.json`` or recent repository runs.
+
+    Public demonstration pages disable the repository fallback: when the session
+    index is missing or invalid they must show an empty state instead of exposing
+    arbitrary operational runs.
+    """
     session = load_demo_session(session_path)
     tiles: list[DemoWallTile] = []
 
@@ -262,6 +268,9 @@ def load_demo_wall_tiles(
             )
         if tiles:
             return session, tiles
+
+    if not allow_repository_fallback:
+        return session, []
 
     runs = repository.list_runs(limit=max_tiles)
     for idx, run in enumerate(runs):

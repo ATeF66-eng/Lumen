@@ -24,7 +24,7 @@ from lumen.dashboard.registry import DEMO_PAGES, validate_demo_pages
 from lumen.demo import DEMO_START_TIME, seed_demo_manifest
 from lumen.schemas import EventType, FrameResult
 from lumen.storage import Repository
-from tests.helpers import make_event, make_manifest
+from tests.helpers import make_event, make_manifest, seed_run
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_PATH = ROOT / "src" / "lumen" / "dashboard" / "app.py"
@@ -211,6 +211,13 @@ def test_camera_wall_html_and_apptest_render_seeded_runs(
         assert "SIMULATED / DEMO REPLAY" in rendered_text
         assert "Camera Wall" in rendered_text
         assert len(at.dataframe) >= 1
+        iframe_html = " ".join(
+            getattr(getattr(element, "proto", None), "srcdoc", "") or ""
+            for element in at.get("iframe")
+        )
+        # Normal local mode keeps the explicit loopback Range media server.
+        assert "http://127.0.0.1:" in iframe_html
+        assert "https://" not in iframe_html
     finally:
         get_settings.cache_clear()
 
@@ -232,3 +239,36 @@ def test_camera_wall_apptest_empty_repository(
         assert "No Demo Mode runs seeded yet" in rendered_html
     finally:
         get_settings.cache_clear()
+
+
+def test_wall_loader_can_disable_repository_fallback(
+    repository: Repository, tmp_path: Path
+) -> None:
+    seed_run(
+        repository,
+        tmp_path / "run-wall",
+        [
+            make_event(
+                event_id="ev-fallback",
+                run_id="run-wall",
+                camera_id="cam_wall",
+            )
+        ],
+        run_id="run-wall",
+        camera_id="cam_wall",
+    )
+
+    _, fallback_tiles = load_demo_wall_tiles(
+        repository,
+        session_path=tmp_path / "missing_session.json",
+        max_tiles=4,
+    )
+    assert len(fallback_tiles) == 1
+
+    _, public_tiles = load_demo_wall_tiles(
+        repository,
+        session_path=tmp_path / "missing_session.json",
+        max_tiles=4,
+        allow_repository_fallback=False,
+    )
+    assert public_tiles == []

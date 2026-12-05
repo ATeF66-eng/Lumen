@@ -9,7 +9,7 @@ import pandas as pd
 import streamlit as st
 
 import lumen.dashboard.demo_data as demo_data
-from lumen.config import ConfigError
+from lumen.config import ConfigError, get_settings
 from lumen.context.zones import ZoneError
 from lumen.dashboard.components import (
     KpiCard,
@@ -42,6 +42,7 @@ from lumen.dashboard.upload_runner import (
     probe_uploaded_video,
     sanitize_upload_filename,
 )
+from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
 from lumen.ingestion.video import VideoError
 from lumen.perception.base import PerceptionError
 from lumen.schemas import ReviewStatus, RunManifest
@@ -205,7 +206,27 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
 
 
 def render() -> None:
-    """Render the interactive video upload and pipeline execution page."""
+    """Render the interactive upload page, or a read-only public-demo explanation."""
+    if get_settings().is_public_demo:
+        render_page_header(
+            PAGE.title,
+            "Uploading, running the pipeline, reviewing candidates, and database maintenance "
+            "are disabled in the read-only public demonstration.",
+            eyebrow=PAGE.group,
+            status_label="Read-only public demonstration",
+            status_tone="warning",
+            notice=PUBLIC_DEMO_LABEL,
+            show_logo=True,
+        )
+        st.info(
+            "This hosted demonstration replays four predetermined synthetic camera runs. "
+            "It does not accept uploads, execute inference, record reviews, or expose "
+            "repository maintenance controls.",
+            icon=":material/lock:",
+        )
+        st.caption(PUBLIC_DEMO_FOOTNOTE)
+        return
+
     repository = load_repository()
     repo_root = find_repo_root()
 

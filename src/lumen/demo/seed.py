@@ -19,6 +19,7 @@ from lumen.config import (
     get_settings,
     load_config,
     render_config_text,
+    unsafe_demo_output_reason,
     with_config,
 )
 from lumen.context.zones import ZoneError, read_zones_file, validate_zones_file
@@ -367,20 +368,34 @@ def seed_demo_manifest(
     output_dir: Path = Path("outputs/demo_seed"),
     force: bool = False,
     fallback_synthetic: bool = False,
+    force_synthetic: bool = False,
     repository: Repository | None = None,
+    database_url: str | None = None,
+    write_session_marker: bool = True,
+    allow_nonempty_output: bool = False,
 ) -> DemoSeedSession:
-    """Run the real pipeline across all cameras in ``manifest_path`` onto one synthetic clock."""
+    """Run the demo pipeline across all cameras in ``manifest_path`` onto one synthetic clock.
+
+    ``force_synthetic`` always uses deterministic generated footage and fake backends,
+    regardless of whether local videos or model weights exist. Public demonstration startup
+    uses it so a hosted instance never depends on private operational media or weights.
+    When ``allow_nonempty_output`` is true, the caller has already verified directory
+    ownership and cleared owned camera subdirectories, so ``output_dir`` itself is never
+    recursively deleted.
+    """
     resolved_manifest = Path(manifest_path).resolve()
     manifest = load_demo_manifest(resolved_manifest)
     manifest_dir = resolved_manifest.parent
     repo_root = _detect_repo_root(manifest_dir)
 
+    unsafe_reason = unsafe_demo_output_reason(output_dir)
+    if unsafe_reason is not None:
+        raise DemoError(f"refusing demo seed output {output_dir}: {unsafe_reason}")
+
     resolved_out = Path(output_dir).resolve()
-    if resolved_out == Path(resolved_out.anchor) or resolved_out.parent == resolved_out:
-        raise DemoError(f"refusing to use a filesystem root as demo seed output: {resolved_out}")
-    if resolved_out.exists() and resolved_out.is_file():
-        raise DemoError(f"demo seed output path is a file, not a directory: {resolved_out}")
-    if resolved_out.exists() and any(resolved_out.iterdir()):
+    if resolved_out.exists() and not resolved_out.is_dir():
+        raise DemoError(f"demo seed output path is not a directory: {resolved_out}")
+    if not allow_nonempty_output and resolved_out.exists() and any(resolved_out.iterdir()):
         if not force:
             raise DemoError(
                 f"demo seed output directory is not empty: {resolved_out}. "
@@ -390,8 +405,9 @@ def seed_demo_manifest(
     resolved_out.mkdir(parents=True, exist_ok=True)
 
     settings = get_settings()
+    resolved_database_url = database_url or settings.effective_database_url
     owns_repo = repository is None
-    active_repo = repository or Repository.from_url(settings.database_url)
+    active_repo = repository or Repository.from_url(resolved_database_url)
     if owns_repo:
         active_repo.initialize()
 
@@ -429,15 +445,15 @@ def seed_demo_manifest(
                     ) from exc
 
             video_path = _resolve_relative(camera.video_path, manifest_dir, repo_root)
-            use_synthetic = False
-            if not video_path.exists():
+            use_synthetic = bool(force_synthetic)
+            if not use_synthetic and not video_path.exists():
                 if not fallback_synthetic:
                     raise DemoError(
                         f"demo video not found for camera {camera.id!r}: {video_path}. "
                         "Provide the video or pass --fallback-synthetic."
                     )
                 use_synthetic = True
-            elif _needs_local_weights_missing(loaded, repo_root):
+            elif not use_synthetic and _needs_local_weights_missing(loaded, repo_root):
                 if not fallback_synthetic:
                     raise DemoError(
                         f"configured model weights missing for camera {camera.id!r}. "
@@ -445,7 +461,17 @@ def seed_demo_manifest(
                     )
                 use_synthetic = True
 
+            if "/" in camera.id or "\\" in camera.id or camera.id in {".", ".."}:
+                raise DemoError(f"invalid demo camera id {camera.id!r}")
             cam_out_dir = resolved_out / camera.id
+            if cam_out_dir.is_symlink():
+                raise DemoError(f"camera output directory must not be a symlink: {cam_out_dir}")
+            if cam_out_dir.resolve().parent != resolved_out:
+                raise DemoError(f"camera output directory escaped demo output: {cam_out_dir}")
+            if allow_nonempty_output and cam_out_dir.exists() and any(cam_out_dir.iterdir()):
+                raise DemoError(
+                    f"camera output directory is not empty before seeding: {cam_out_dir}"
+                )
             cam_out_dir.mkdir(parents=True, exist_ok=True)
             cam_anchor = TimestampAnchor(
                 wall_clock=manifest.timeline_start + timedelta(seconds=camera.offset_s),
@@ -545,11 +571,15 @@ def seed_demo_manifest(
         timeline_start=manifest.timeline_start,
         loop_duration_s=manifest.loop_duration_s,
         seeded_at=seeded_at,
-        database_url=_redact_db_url(settings.database_url),
+        database_url=_redact_db_url(resolved_database_url),
         cameras=results,
     )
-    (resolved_out / "demo_session.json").write_text(
-        session.model_dump_json(indent=2) + "\n",
-        encoding="utf-8",
-    )
+    if write_session_marker:
+        session_path = resolved_out / "demo_session.json"
+        temporary = session_path.with_suffix(".json.tmp")
+        temporary.write_text(
+            session.model_dump_json(indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(session_path)
     return session

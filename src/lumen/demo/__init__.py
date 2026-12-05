@@ -20,6 +20,17 @@ from lumen.demo.notifications import (
     build_phone_preview_html,
     read_notification_feed,
 )
+from lumen.demo.public import (
+    PUBLIC_DEMO_CAMERA_COUNT,
+    PUBLIC_DEMO_FOOTNOTE,
+    PUBLIC_DEMO_ID,
+    PUBLIC_DEMO_LABEL,
+    PublicDemoBootstrapResult,
+    PublicDemoError,
+    ensure_public_demo,
+    public_demo_is_ready,
+    validate_public_demo_session,
+)
 from lumen.demo.scenario import DemoError, DemoResult, run_demo
 from lumen.demo.seed import (
     DEFAULT_DEMO_MANIFEST,
@@ -54,6 +65,12 @@ __all__ = [
     "DEFAULT_FEATURES_PATH",
     "DEFAULT_NOTIFICATION_FEED_PATH",
     "DEMO_CAMERA_ID",
+    "PUBLIC_DEMO_CAMERA_COUNT",
+    "PUBLIC_DEMO_FOOTNOTE",
+    "PUBLIC_DEMO_ID",
+    "PUBLIC_DEMO_LABEL",
+    "PublicDemoBootstrapResult",
+    "PublicDemoError",
     "DEMO_DURATION_S",
     "DEMO_FPS",
     "DEMO_HEIGHT",
@@ -81,13 +98,16 @@ __all__ = [
     "TelegramNotificationBackend",
     "build_detection_script",
     "build_phone_preview_html",
+    "ensure_public_demo",
     "feature_status_counts",
     "format_alert_message",
     "load_demo_manifest",
     "load_feature_catalog",
+    "public_demo_is_ready",
     "read_notification_feed",
     "render_source_video",
     "run_demo",
     "seed_demo_manifest",
     "severity_for_event",
+    "validate_public_demo_session",
 ]

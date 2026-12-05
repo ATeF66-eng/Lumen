@@ -5,6 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from lumen.config import get_settings
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -36,6 +37,7 @@ from lumen.dashboard.runtime import (
     load_repository,
     render_run_selector,
 )
+from lumen.demo.public import PUBLIC_DEMO_LABEL
 from lumen.schemas import Event, EventType, ReviewStatus
 from lumen.storage import EventFilter, Repository, StoredRun
 
@@ -210,12 +212,18 @@ def _render_evidence(repository: Repository, event: Event, run: StoredRun) -> No
 
 
 def _render_review(repository: Repository, event: Event) -> None:
+    public_demo = get_settings().is_public_demo
     with panel(
         "Human review",
         eyebrow="Explicit decision",
         description=(
-            "Reviews are explicit human decisions recorded in the audit log. "
-            "A non-empty review note is required for every decision."
+            "Review controls are disabled in the public demonstration; recorded review "
+            "state and audit history remain visible."
+            if public_demo
+            else (
+                "Reviews are explicit human decisions recorded in the audit log. "
+                "A non-empty review note is required for every decision."
+            )
         ),
         key="review-card",
     ):
@@ -223,6 +231,20 @@ def _render_review(repository: Repository, event: Event) -> None:
             f"Current status: {REVIEW_STATUS_LABELS[event.review_status]}",
             tone=REVIEW_STATUS_TONES[event.review_status],
         )
+        if public_demo:
+            st.info(
+                f"{PUBLIC_DEMO_LABEL}. Review decisions are not accepted by this instance.",
+                icon=":material/lock:",
+            )
+            st.markdown("**Recorded review note**")
+            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            if event.reviewed_at is not None:
+                st.caption(
+                    "Reviewed at "
+                    f"{event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
+                )
+            return
+
         reviewed_at_key = event.reviewed_at.isoformat() if event.reviewed_at is not None else "none"
         note_key = (
             f"review_note_{event.event_id}_{event.review_status.value}_{reviewed_at_key}"
@@ -399,13 +421,18 @@ def render() -> None:
     assert selected_run is not None
     selected_run_id = selected_run.manifest.run_id
     synthetic = is_synthetic_run(selected_run)
+    public_demo = get_settings().is_public_demo
 
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="Synthetic demo run" if synthetic else "Local review repository",
-        status_tone="warning" if synthetic else "success",
+        status_label=(
+            "Synthetic demo run · read-only"
+            if public_demo
+            else ("Synthetic demo run" if synthetic else "Local review repository")
+        ),
+        status_tone="warning" if synthetic or public_demo else "success",
         notice=(
             "Candidate observations for human review. Not a worker score, intent, or "
             "productivity measure."
@@ -414,13 +441,21 @@ def render() -> None:
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)
-    if flash:
+    if not public_demo and flash:
         st.success(flash, icon=":material/check_circle:")
 
     st.info(
-        "Event candidates are rule-generated suggestions until reviewed by a person. "
-        "This page records an operator's decision and rationale in the append-only audit log.",
-        icon=":material/fact_check:",
+        (
+            f"{PUBLIC_DEMO_LABEL}. Candidates, evidence, and existing review history are "
+            "viewable, but new review decisions cannot be recorded."
+            if public_demo
+            else (
+                "Event candidates are rule-generated suggestions until reviewed by a person. "
+                "This page records an operator's decision and rationale in the append-only "
+                "audit log."
+            )
+        ),
+        icon=":material/lock:" if public_demo else ":material/fact_check:",
     )
 
     counts = review_counts(repository, run_id=selected_run_id)
