@@ -29,9 +29,9 @@ class StreamlitMediaAdapter:
 
     Streamlit Community Cloud terminates TLS at its proxy. A loopback URL cannot
     work from the visitor's browser, so public mode registers only the validated
-    demo MP4 files with Streamlit's media manager and returns its relative
-    ``/media/<id>`` URL. The URL is HTTPS-safe because the browser resolves it
-    against the current Streamlit origin.
+    demo MP4 files with Streamlit's media manager and returns a relative
+    ``media/<id>`` URL. The browser resolves it against the current Streamlit
+    app origin, including Community Cloud's ``/~/+/`` iframe prefix.
     """
 
     def __init__(
@@ -81,7 +81,12 @@ class StreamlitMediaAdapter:
                 extra={"context": {"coordinates": coordinates}},
             )
             return None
-        return url or None
+        if not url:
+            return None
+        # Community Cloud serves the app under a path prefix such as ``/~/+/``.
+        # A root-absolute ``/media/<id>`` URL escapes that prefix and returns the
+        # HTML shell instead of the video, so keep the path relative.
+        return url.removeprefix("/")
 
 
 class LocalMediaServer:

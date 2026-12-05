@@ -347,8 +347,8 @@ def test_public_demo_media_adapter_returns_same_origin_url(
     )
     url = adapter.register(clip, coordinates="lumen-public-wall-cam01-run-1")
 
-    assert url == "/media/registered.mp4"
-    assert url is not None and url.startswith("/media/")
+    assert url == "media/registered.mp4"
+    assert url is not None and not url.startswith("/")
     assert calls == [
         (str(clip.resolve()), "video/mp4", "lumen-public-wall-cam01-run-1"),
     ]

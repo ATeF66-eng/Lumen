@@ -205,7 +205,7 @@ def test_public_camera_wall_uses_same_origin_media_urls(
         ]
     )
     text = _text(at)
-    assert "/media/" in rendered_html
+    assert 'src="/media/' not in rendered_html
     assert "127.0.0.1" not in rendered_html
     assert "localhost" not in rendered_html
     assert "http://" not in rendered_html
