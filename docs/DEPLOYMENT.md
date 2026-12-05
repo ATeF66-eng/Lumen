@@ -8,6 +8,12 @@ GPU.
 The included `Dockerfile` builds a CPU-only image and stores the database and
 run artifacts under `/data`.
 
+This guide deploys the full review dashboard. The repository also contains a
+separate read-only public-demo configuration (`LUMEN_DEMO_MODE=public`, the
+root `.streamlit/config.toml`, and `requirements.txt`) intended for Streamlit
+Community Cloud. Do not enable public-demo mode on this service if you need
+uploads, review decisions, database controls, or Draw Zones.
+
 ## What the container does
 
 - Runs Streamlit from `/app`, so `configs/`, `demo/`, and `docs/features.yaml`
