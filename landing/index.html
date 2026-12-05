@@ -679,6 +679,154 @@
       line-height: 1.65;
     }
 
+    .video-cta[hidden] {
+      display: none;
+    }
+
+    .video-cta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-grid);
+      margin-top: var(--lumen-space-grid);
+      padding: var(--lumen-space-grid) var(--lumen-space-card);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+    }
+
+    .video-cta__copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .video-cta__title {
+      margin: 0;
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-body);
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.45;
+    }
+
+    .video-cta__text {
+      margin: 0;
+      color: var(--lumen-muted);
+      font-size: var(--lumen-text-chip);
+      line-height: 1.6;
+    }
+
+    .video-cta__btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--lumen-space-tight);
+      flex-shrink: 0;
+      min-height: 44px;
+      padding: var(--lumen-space-button-y) var(--lumen-space-container);
+      background: var(--lumen-sky-soft);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      font-size: var(--lumen-text-button);
+      font-weight: var(--lumen-weight-bold);
+      cursor: pointer;
+    }
+
+    .video-cta__btn:hover {
+      background: var(--lumen-sky);
+      border-color: var(--lumen-blue);
+    }
+
+    .video-cta__icon {
+      color: var(--lumen-blue-dark);
+      flex-shrink: 0;
+    }
+
+    html.modal-open {
+      overflow: hidden;
+    }
+
+    .video-modal {
+      width: min(920px, calc(100vw - 24px));
+      max-width: 920px;
+      max-height: calc(100dvh - 24px);
+      margin: auto;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--lumen-ink);
+      overflow: visible;
+    }
+
+    .video-modal::backdrop {
+      background: rgba(20, 37, 77, 0.58);
+      backdrop-filter: blur(4px);
+    }
+
+    .video-modal__surface {
+      display: flex;
+      flex-direction: column;
+      gap: var(--lumen-space-inline);
+      padding: var(--lumen-space-grid);
+      background: var(--lumen-surface);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-card);
+      box-shadow: var(--lumen-shadow-card);
+    }
+
+    .video-modal__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--lumen-space-inline);
+    }
+
+    .video-modal__title {
+      margin: 0;
+      color: var(--lumen-blue-ink);
+      font-size: 18px;
+      font-weight: var(--lumen-weight-extrabold);
+      line-height: 1.4;
+    }
+
+    .video-modal__close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      background: var(--lumen-sky-soft);
+      border: 1px solid var(--lumen-line);
+      border-radius: var(--lumen-radius-button);
+      color: var(--lumen-blue-ink);
+      cursor: pointer;
+    }
+
+    .video-modal__close:hover {
+      background: var(--lumen-sky);
+      border-color: var(--lumen-blue);
+    }
+
+    .video-modal__player {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: var(--lumen-blue-ink);
+      border-radius: var(--lumen-radius-color-box);
+      overflow: hidden;
+    }
+
+    .video-modal__iframe {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
     /* ---------- 6. Dashboard preview ---------- */
     .honesty-note {
       display: flex;
@@ -1053,6 +1201,8 @@
       .shot-frame,
       .btn-cta,
       .btn-link-secondary,
+      .video-cta__btn,
+      .video-modal__close,
       .lang-btn,
       .social-link {
         transition: transform 220ms ease, box-shadow 220ms ease, background-color 180ms ease, border-color 180ms ease, color 180ms ease;
@@ -1198,6 +1348,29 @@
         width: 100%;
         font-size: 16px;
         padding-inline: var(--lumen-space-card);
+      }
+
+      .video-cta {
+        flex-direction: column;
+        align-items: stretch;
+        padding: var(--lumen-space-grid);
+      }
+
+      .video-cta__btn {
+        width: 100%;
+      }
+
+      .video-modal {
+        width: calc(100vw - 16px);
+      }
+
+      .video-modal__surface {
+        padding: var(--lumen-space-inline);
+        border-radius: var(--lumen-radius-color-box);
+      }
+
+      .video-modal__title {
+        font-size: 16px;
       }
     }
   </style>
@@ -1388,6 +1561,19 @@
               <p class="step-item__text" data-i18n="step4Text">يفحص المراجع الأدلة ويسجل قراره (تأكيد أو استبعاد أو غير مؤكد) مع توضيح السبب في سجل التدقيق.</p>
             </li>
           </ol>
+        </div>
+        <div class="video-cta" id="demo-video-cta" hidden>
+          <div class="video-cta__copy">
+            <p class="video-cta__title" data-i18n="videoCtaTitle">تفضّل مشاهدة النظام أثناء العمل؟</p>
+            <p class="video-cta__text" data-i18n="videoCtaText">شاهد العرض التوضيحي بالفيديو.</p>
+          </div>
+          <button type="button" class="video-cta__btn" id="demo-video-trigger">
+            <svg class="video-cta__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" />
+              <polygon points="10,8.5 16.5,12 10,15.5" fill="currentColor" />
+            </svg>
+            <span data-i18n="videoCtaButton">شاهد الفيديو</span>
+          </button>
         </div>
       </div>
     </section>
@@ -1660,9 +1846,31 @@
     </div>
   </footer>
 
+  <dialog class="video-modal" id="demo-video-dialog" aria-labelledby="demo-video-dialog-title">
+    <div class="video-modal__surface" id="demo-video-surface">
+      <div class="video-modal__head">
+        <h3 class="video-modal__title" id="demo-video-dialog-title" data-i18n="videoModalTitle">العرض التوضيحي لنظام Lumen</h3>
+        <button
+          type="button"
+          class="video-modal__close"
+          id="demo-video-close"
+          data-aria-key="videoModalCloseAria"
+          aria-label="إغلاق نافذة الفيديو"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="6" y1="6" x2="18" y2="18" />
+            <line x1="18" y1="6" x2="6" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <div class="video-modal__player" id="demo-video-player"></div>
+    </div>
+  </dialog>
+
   <script>
     const DASHBOARD_URL = "http://localhost:8766";
     const REPO_URL = "https://github.com/ATeF66-eng/Lumen";
+    const DEMO_VIDEO_URL = "";
 
     const I18N = {
       ar: {
@@ -1726,6 +1934,12 @@
         step3Text: "تنتج القواعد القابلة للتهيئة مرشّحات أحداث مرتبطة بالتوقيت ومقاطع الدليل والإطارات المفتاحية.",
         step4Title: "المراجعة البشرية",
         step4Text: "يفحص المراجع الأدلة ويسجل قراره (تأكيد أو استبعاد أو غير مؤكد) مع توضيح السبب في سجل التدقيق.",
+        videoCtaTitle: "تفضّل مشاهدة النظام أثناء العمل؟",
+        videoCtaText: "شاهد العرض التوضيحي بالفيديو.",
+        videoCtaButton: "شاهد الفيديو",
+        videoModalTitle: "العرض التوضيحي لنظام Lumen",
+        videoModalCloseAria: "إغلاق نافذة الفيديو",
+        videoIframeTitle: "فيديو العرض التوضيحي لنظام Lumen",
 
         previewEyebrow: "لوحة التحكم ذات الصفحات الثماني",
         previewTitle: "لقطات من داشبورد Lumen",
@@ -1836,6 +2050,12 @@
         step3Text: "Configurable rules generate candidate events with timestamps and associated evidence.",
         step4Title: "Human Review",
         step4Text: "A reviewer inspects the evidence and records Confirm, Dismiss, or Uncertain with a rationale.",
+        videoCtaTitle: "Prefer to see Lumen in action?",
+        videoCtaText: "Watch a short product walkthrough.",
+        videoCtaButton: "Watch the demo",
+        videoModalTitle: "Lumen Product Demo",
+        videoModalCloseAria: "Close video modal",
+        videoIframeTitle: "Lumen product walkthrough demo video",
 
         previewEyebrow: "Eight-page Streamlit dashboard",
         previewTitle: "Screenshots from the Lumen dashboard",
@@ -1945,6 +2165,148 @@
           el.setAttribute("aria-label", dict[key]);
         }
       });
+
+      const demoIframe = document.querySelector("#demo-video-player iframe");
+      if (demoIframe && dict.videoIframeTitle) {
+        demoIframe.title = dict.videoIframeTitle;
+      }
+    }
+
+    const ALLOWED_YOUTUBE_HOSTS = new Set([
+      "www.youtube.com",
+      "youtube.com",
+      "m.youtube.com",
+      "youtu.be"
+    ]);
+    const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+    function resolveDemoVideoEmbedUrl(rawUrl) {
+      if (typeof rawUrl !== "string") return null;
+      const trimmed = rawUrl.trim();
+      if (!trimmed) return null;
+
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch (_err) {
+        console.warn("Lumen landing: DEMO_VIDEO_URL is not a valid URL; hiding demo video CTA.");
+        return null;
+      }
+
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+        console.warn("Lumen landing: DEMO_VIDEO_URL must use HTTPS without credentials; hiding demo video CTA.");
+        return null;
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      if (!ALLOWED_YOUTUBE_HOSTS.has(host)) {
+        console.warn("Lumen landing: DEMO_VIDEO_URL uses an unsupported host; hiding demo video CTA.");
+        return null;
+      }
+
+      let videoId = null;
+      const segments = parsed.pathname.split("/").filter(Boolean);
+
+      if (host === "youtu.be") {
+        if (segments.length === 1) {
+          videoId = segments[0];
+        }
+      } else if (parsed.pathname === "/watch") {
+        videoId = parsed.searchParams.get("v");
+      } else if (segments.length === 2 && (segments[0] === "shorts" || segments[0] === "embed")) {
+        videoId = segments[1];
+      }
+
+      if (!videoId || !YOUTUBE_VIDEO_ID_RE.test(videoId)) {
+        console.warn("Lumen landing: DEMO_VIDEO_URL does not contain a valid YouTube video ID; hiding demo video CTA.");
+        return null;
+      }
+
+      const embedUrl = new URL(`https://www.youtube-nocookie.com/embed/${videoId}`);
+      embedUrl.searchParams.set("rel", "0");
+      return embedUrl.toString();
+    }
+
+    function initDemoVideo() {
+      const cta = document.getElementById("demo-video-cta");
+      const trigger = document.getElementById("demo-video-trigger");
+      const dialog = document.getElementById("demo-video-dialog");
+      const surface = document.getElementById("demo-video-surface");
+      const closeBtn = document.getElementById("demo-video-close");
+      const player = document.getElementById("demo-video-player");
+
+      if (!cta || !trigger || !dialog || !surface || !closeBtn || !player) return;
+
+      const embedUrl = resolveDemoVideoEmbedUrl(DEMO_VIDEO_URL);
+      if (!embedUrl) {
+        cta.hidden = true;
+        player.replaceChildren();
+        return;
+      }
+
+      cta.hidden = false;
+      let lastTrigger = null;
+
+      function createVideoIframe() {
+        const activeLang = document.documentElement.getAttribute("lang") === "en" ? "en" : "ar";
+        const dict = I18N[activeLang] || I18N.ar;
+        const iframe = document.createElement("iframe");
+        iframe.className = "video-modal__iframe";
+        iframe.src = embedUrl;
+        iframe.title = dict.videoIframeTitle;
+        iframe.loading = "lazy";
+        iframe.setAttribute(
+          "allow",
+          "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+        );
+        iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        iframe.allowFullscreen = true;
+        return iframe;
+      }
+
+      function openModal() {
+        lastTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : trigger;
+        player.replaceChildren(createVideoIframe());
+        document.documentElement.classList.add("modal-open");
+        if (typeof dialog.showModal === "function") {
+          dialog.showModal();
+        } else {
+          dialog.setAttribute("open", "");
+        }
+      }
+
+      trigger.addEventListener("click", openModal);
+
+      closeBtn.addEventListener("click", () => {
+        if (typeof dialog.close === "function") {
+          dialog.close();
+        } else {
+          dialog.removeAttribute("open");
+          dialog.dispatchEvent(new Event("close"));
+        }
+      });
+
+      dialog.addEventListener("click", (event) => {
+        if (event.target !== dialog) return;
+        const rect = surface.getBoundingClientRect();
+        const outsideSurface =
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom;
+        if (outsideSurface && typeof dialog.close === "function") {
+          dialog.close();
+        }
+      });
+
+      dialog.addEventListener("close", () => {
+        player.replaceChildren();
+        document.documentElement.classList.remove("modal-open");
+        if (lastTrigger && !lastTrigger.hidden && typeof lastTrigger.focus === "function") {
+          lastTrigger.focus();
+        }
+        lastTrigger = null;
+      });
     }
 
     (function initPage() {
@@ -1960,6 +2322,7 @@
 
       let currentLang = readSavedLang();
       applyLanguage(currentLang);
+      initDemoVideo();
 
       const toggle = document.getElementById("lang-toggle");
       if (toggle) {
