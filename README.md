@@ -662,11 +662,13 @@ scores.
 
 ### Deploying the dashboard
 
-The dashboard is a long-running Streamlit server, not a Vercel-compatible serverless app. A
-CPU-only `Dockerfile`, a Render blueprint, and a Fly.io configuration are included for
-Render/Fly/Railway. Hosted deployments require `LUMEN_DASHBOARD_PASSWORD`. The checked-in Render
-blueprint uses the free plan, so `/data` is ephemeral; add a persistent volume for durable runs and
-authored zones. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+The dashboard is a long-running Streamlit server, not a Vercel-compatible serverless app. The free
+read-only public synthetic demo runs on Streamlit Community Cloud at
+<https://lumen-demo.streamlit.app>. A CPU-only `Dockerfile`, a Render blueprint, and a Fly.io
+configuration are included for the full review dashboard on Render/Fly/Railway. Full hosted
+deployments require `LUMEN_DASHBOARD_PASSWORD`; durable runs and authored zones also need a
+persistent volume for `/data`. The public demo accepts no uploads, reviews, or zone writes. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ### Evaluation
 

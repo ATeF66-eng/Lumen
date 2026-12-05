@@ -704,3 +704,28 @@ Hosted deployments fail closed without `LUMEN_DASHBOARD_PASSWORD`
 (`LUMEN_REQUIRE_DASHBOARD_AUTH=1`) and set `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` so the Upload
 page cannot turn off privacy blur. This is a shared-password gate, not per-user identity; public
 exposure should sit behind Cloudflare Access, Tailscale, or an OIDC proxy.
+
+
+## D-050 - Free public demo deploys to Streamlit Community Cloud
+
+- Date: 2026-12-05
+- Status: accepted
+
+The full Docker dashboard needs more memory and durable storage than any
+permanently free host reliably provides. The zero-cost showcase therefore runs
+the isolated public synthetic demo on Streamlit Community Cloud at
+<https://lumen-demo.streamlit.app>, using the root `.streamlit/config.toml` and
+the lightweight `requirements.txt` (no torch or ultralytics).
+
+Streamlit exposes top-level Community Cloud secrets as environment variables,
+so the deployment sets `LUMEN_DEMO_MODE=public` and auto-seeds four synthetic
+camera runs. The app hides Upload & Run and Draw Zones from navigation; their
+direct routes stay registered and render explicit read-only guards. Community
+Cloud storage is ephemeral and the app sleeps when idle, so demo data is rebuilt
+after a restart and the first request may be slow.
+
+The public demo has no password because it contains no operational data and no
+write controls. Uploads, review decisions, database maintenance, and zone writes
+remain gated behind `LUMEN_DASHBOARD_PASSWORD` in the full container deployment
+(D-049). The Render service and disk were removed to stop charges; the checked-in
+`render.yaml` remains an optional full-dashboard template.

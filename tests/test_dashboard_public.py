@@ -100,6 +100,9 @@ def test_public_dashboard_shows_persistent_label_and_read_only_repository(
 
     assert not at.exception
     assert PUBLIC_DEMO_LABEL in _text(at)
+    rendered_html = " ".join(element.value for element in at.html)
+    assert "Public synthetic demo" in rendered_html
+    assert "Local review" not in rendered_html
     sidebar_text = " ".join(
         [*(element.value for element in at.sidebar.caption)]
         + [*(element.value for element in at.sidebar.markdown)]

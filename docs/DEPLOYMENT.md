@@ -1,21 +1,49 @@
 # Deploying the dashboard
 
-The dashboard is a Streamlit app and needs a long-running container. A durable
-deployment also needs a persistent volume. Vercel is not suitable: it does not
-run Streamlit's WebSocket server, has no writable persistent filesystem, and
-does not provide a GPU.
+The dashboard has two deployment shapes. The free public synthetic demo runs on
+Streamlit Community Cloud with the lightweight `requirements.txt` and no
+container. The full review dashboard runs in the included CPU-only `Dockerfile`
+with SQLite and run artifacts under `/data`; that shape needs a long-running
+container and, for durable data, a persistent volume. Vercel is not suitable for
+either shape: it does not run Streamlit's WebSocket server, has no writable
+persistent filesystem, and does not provide a GPU.
 
-The included `Dockerfile` builds a CPU-only image and stores the database and
-run artifacts under `/data` when a volume is mounted there. The checked-in
-`render.yaml` currently deploys Render's free plan without a volume, so its
-`/data` contents are ephemeral; see the Render section for the trade-off and
-how to enable durable storage.
+The checked-in `render.yaml` remains an optional template for the full dashboard
+on Render's free plan. It has no volume, so `/data` is ephemeral; see the Render
+section for the trade-off and how to enable durable storage.
 
-This guide deploys the full review dashboard. The repository also contains a
-separate read-only public-demo configuration (`LUMEN_DEMO_MODE=public`, the
-root `.streamlit/config.toml`, and `requirements.txt`) intended for Streamlit
-Community Cloud. Do not enable public-demo mode on this service if you need
-uploads, review decisions, database controls, or Draw Zones.
+## Streamlit Community Cloud (free public demo)
+
+Live app: <https://lumen-demo.streamlit.app>
+
+The repository's root `.streamlit/config.toml` and `requirements.txt` are the
+Community Cloud configuration. The app reads the public-demo switch from a
+top-level Community Cloud secret, which Streamlit exposes as an environment
+variable:
+
+```toml
+LUMEN_DEMO_MODE = "public"
+```
+
+To redeploy or fork the demo:
+
+1. Push the repository to GitHub.
+2. At <https://share.streamlit.io>, create an app from the repository, branch
+   `main`, and main file `src/lumen/dashboard/app.py`.
+3. Select Python 3.12 (the project supports 3.11-3.12) in Advanced settings.
+4. Paste the secret above into Advanced settings, then deploy.
+5. On first load the app auto-seeds four synthetic camera runs. Wait for the
+   "Your app is in the oven" screen to finish; later restarts reseed because
+   Community Cloud storage is ephemeral.
+
+The free demo is read-only. It hides Upload & Run and Draw Zones from
+navigation; their direct routes explain that writes are disabled. It does not
+install torch/ultralytics, so it cannot run real inference. Do not add
+operational footage or labels to this app. No dashboard password is needed
+because there are no write controls or operational data; the password gate is
+for the full container deployment below.
+
+The rest of this guide deploys the full review dashboard in a container.
 
 ## What the container does
 
@@ -128,7 +156,12 @@ The built-in gate is a single shared password, not per-user identity. It
 prevents anonymous access to upload, review, and database-reset controls, but it
 does not provide individual accounts, session expiry, or audit attribution.
 
-For a public deployment, put an identity-aware proxy in front of the service:
+The Streamlit Community Cloud public demo deliberately omits the password: it
+replays only synthetic data and disables every write route. Never put
+operational footage, labels, or a shared password into that public demo.
+
+For a public full-dashboard deployment, put an identity-aware proxy in front of
+the service:
 
 - **Cloudflare Access** in front of the Render/Railway URL.
 - **Tailscale** or `fly proxy` for private access only.
@@ -140,8 +173,9 @@ plain HTTP.
 
 ## Seeding Demo Mode
 
-A fresh database has no demo session. To populate the four-camera replay on a
-hosted instance, run the seeder once inside the container:
+The Streamlit Community Cloud public demo seeds itself on first load. A fresh
+full-dashboard database has no demo session, so run the seeder once inside the
+container:
 
 ```bash
 # Fly
@@ -164,6 +198,9 @@ It writes the camera runs to the same database the dashboard reads.
 - **Single instance.** SQLite on a mounted volume is suitable for one
   dashboard instance. Do not scale to multiple replicas without moving to
   PostgreSQL and shared object storage.
+- **Streamlit Community Cloud.** The free public demo has no persistent storage
+  and no torch/ultralytics. Its synthetic database and media are rebuilt after a
+  restart. The app sleeps when idle, so the first visit can be slow.
 - **Free Render plan.** Free instances spin down after inactivity, cold-start
   slowly, have 512 MB RAM, and cannot attach a disk. Treat data as disposable
   and keep demo clips short. Use Standard plus a disk when persistence or
@@ -177,7 +214,8 @@ It writes the camera runs to the same database the dashboard reads.
   `/data/outputs`, and `/data/configs/zones`; the database points at artifacts
   in the output directory, and Draw Zones writes its YAML files to the zones
   directory. The free Render plan has no volume to back up.
-- **Draw Zones.** The page is included in the dashboard. With a mounted volume,
-  authored zones are written under `/data/configs/zones`, so they survive
-  restarts and redeploys. Built-in examples are copied into that directory on
-  first start. Without a volume, they reset with the container.
+- **Draw Zones.** The page is included in the full dashboard. With a mounted
+  volume, authored zones are written under `/data/configs/zones`, so they
+  survive restarts and redeploys. Built-in examples are copied into that
+  directory on first start. Without a volume, they reset with the container.
+  The free public demo keeps the direct route but renders it read-only.

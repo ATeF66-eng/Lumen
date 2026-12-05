@@ -111,7 +111,7 @@ def build_navigation(*, public_demo: bool | None = None) -> dict[str, list[st.Pa
     return groups
 
 
-def _render_brand_chrome() -> None:
+def _render_brand_chrome(*, public_demo: bool = False) -> None:
     """Render the Lumen Brand Kit hero header on the Overview landing route."""
     st.html(
         render_brand_header_html(
@@ -122,7 +122,7 @@ def _render_brand_chrome() -> None:
                 "Human-aware industrial perception with reviewable evidence. "
                 "Operators inspect candidate observations and record explicit review decisions."
             ),
-            status_label="Local review",
+            status_label="Public synthetic demo" if public_demo else "Local review",
             version_label=f"v{__version__}",
         )
     )
@@ -207,7 +207,7 @@ def main() -> None:
                 st.rerun()
 
     if current_page.url_path == "":
-        _render_brand_chrome()
+        _render_brand_chrome(public_demo=public_demo)
 
     current_page.run()
     _render_footer()
