@@ -3,7 +3,7 @@ services:
     name: lumen-dashboard
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: standard
+    plan: free
     healthCheckPath: /_stcore/health
     envVars:
       - key: LUMEN_DATABASE_URL
@@ -23,7 +23,10 @@ services:
       # Prompted when the blueprint is created; never commit a real password.
       - key: LUMEN_DASHBOARD_PASSWORD
         sync: false
-    disk:
-      name: lumen-data
-      mountPath: /data
-      sizeGB: 10
+    # Free instances have no persistent disk. The database, uploads, outputs,
+    # and authored zones reset on every deploy or restart. Upgrade to Standard
+    # and add the /data disk below for durable storage.
+    # disk:
+    #   name: lumen-data
+    #   mountPath: /data
+    #   sizeGB: 10
