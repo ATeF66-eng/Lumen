@@ -818,5 +818,5 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - container deployment on Render/Fly/Railway
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - free public demo and container deployment on Render/Fly/Railway
 - [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample
