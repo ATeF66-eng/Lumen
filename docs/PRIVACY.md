@@ -71,12 +71,13 @@ decision.
 
 ## 5. Review access
 
-- `lumen serve` binds to loopback by default. A non-loopback bind is refused unless
-  `LUMEN_API_KEY` is set.
-- With an API key, every data endpoint requires `X-API-Key`; `/health` stays open.
+- `lumen serve` binds to loopback by default. A non-loopback bind requires `LUMEN_API_KEY`
+  or a role-scoped API key.
+- With keys configured, data endpoints require `X-API-Key` with the appropriate role.
+  `/health` stays open.
 - Without a key, the API is intended for local review only and logs a warning.
-- The dashboard binds to loopback and has no separate remote authentication layer. It is a local
-  review surface, not a shared service.
+- `lumen dashboard` binds to loopback by default. The hosted dashboard supports a shared
+  password. See [deployment authentication](DEPLOYMENT.md#authentication) for access options.
 - Clip responses resolve only paths under the registered run directory. Absolute paths, `..`
   traversal, and missing files are rejected.
 - Reviews are explicit transitions (`confirmed`, `dismissed`, `uncertain`) with an append-only
@@ -92,6 +93,11 @@ Evidence retention is manual in Phase 1. `lumen purge --older-than-days N` remov
 their clip/keyframe files, keeps run rows, and preserves review audit history by setting the
 audit's event id to `null`. A dry run reports counts without deleting. There is no scheduler and no
 automatic deletion.
+
+Use `lumen purge-run-artifacts --older-than-days N` to list annotated videos and JSONL exports
+eligible for deletion. Add `--apply` to remove those files from completed, registered runs. The
+cutoff uses completion time, and the command checks each run's on-disk manifest. Apply the site's
+retention policy separately to source recordings and backups.
 
 Before sharing a database, report, or evidence directory, check for:
 
@@ -128,7 +134,8 @@ Before a pilot:
 2. Point the camera only at the work area needed for the review use case.
 3. Use the smallest evidence pre/post-roll that still supports review.
 4. Keep raw video, outputs, and databases on access-controlled local storage.
-5. Decide a retention period and run `lumen purge` on a schedule.
+5. Set retention periods for source recordings, event evidence, and generated run files. Schedule
+   the applicable retention commands for the site.
 6. Tell reviewers that events are candidates, not conclusions.
 7. Do not add identity, audio, cross-camera matching, or worker scoring without a new privacy and
    legal review.

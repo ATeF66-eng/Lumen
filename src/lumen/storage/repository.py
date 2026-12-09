@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text
@@ -22,6 +23,7 @@ from lumen.schemas import (
     MachineStateRecord,
     ReviewStatus,
     RunManifest,
+    RunStatus,
     utcnow,
 )
 from lumen.storage.db import Database, ReadOnlyError, StorageError
@@ -84,6 +86,25 @@ class PurgeResult:
     unsafe_paths: int
     dry_run: bool
     cutoff: datetime
+
+
+@dataclass(frozen=True)
+class RunArtifactPurgeResult:
+    """Run files found in preview or removed during an apply."""
+
+    files: tuple[Path, ...]
+    skipped: tuple[str, ...]
+    errors: tuple[str, ...]
+    cutoff: datetime
+
+
+_RUN_ARTIFACT_NAMES = {
+    "annotated_video": "annotated.mp4",
+    "detections": "detections.jsonl",
+    "events": "events.jsonl",
+    "features": "features.jsonl",
+    "frames": "frames.jsonl",
+}
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -351,6 +372,17 @@ class Repository:
             ).all()
             return [Event.model_validate_json(row.event_json) for row in rows], int(total or 0)
 
+    def list_event_zones(self, run_id: str) -> list[str]:
+        """Return all zone IDs represented in a run's candidate events."""
+        with self._database.session() as session:
+            zones = session.scalars(
+                select(EventRow.zone_id)
+                .where(EventRow.run_id == run_id, EventRow.zone_id.is_not(None))
+                .distinct()
+                .order_by(EventRow.zone_id)
+            )
+            return [zone for zone in zones if zone is not None]
+
     def review_counts_by_type(
         self,
         *,
@@ -566,6 +598,71 @@ class Repository:
             dry_run=dry_run,
             cutoff=cutoff,
         )
+
+    def purge_run_artifacts(
+        self, older_than_days: int, *, dry_run: bool = True, now: datetime | None = None
+    ) -> RunArtifactPurgeResult:
+        """Expire generated video and JSONL exports from old completed runs."""
+        if not dry_run:
+            self._ensure_writable("purge run artifacts")
+        if older_than_days < 0:
+            raise ValueError("older_than_days must be non-negative")
+        cutoff = (now or utcnow()) - timedelta(days=older_than_days)
+        statement = (
+            select(RunRow.output_dir, RunRow.manifest_json)
+            .where(RunRow.status == RunStatus.COMPLETED, RunRow.finished_at < _iso(cutoff))
+            .order_by(RunRow.finished_at, RunRow.run_id)
+        )
+        try:
+            with self._database.session() as session:
+                runs = session.execute(statement).all()
+        except SQLAlchemyError as exc:
+            raise StorageError(f"cannot list runs for artifact retention: {exc}") from exc
+
+        files: list[Path] = []
+        skipped: list[str] = []
+        errors: list[str] = []
+        for output_dir, manifest_json in runs:
+            manifest = RunManifest.model_validate_json(manifest_json)
+            root = Path(output_dir)
+            marker = root / "manifest.json"
+            try:
+                # An explicit output directory can be reused for a different run.
+                if root.resolve() != root or marker.is_symlink():
+                    skipped.append(f"{root}: output directory or manifest was redirected")
+                    continue
+                manifest_mtime = marker.stat().st_mtime_ns
+                if RunManifest.model_validate_json(marker.read_bytes()) != manifest:
+                    skipped.append(f"{root}: on-disk manifest differs from the registered run")
+                    continue
+            except (FileNotFoundError, ValueError):
+                skipped.append(f"{root}: missing or invalid run manifest")
+                continue
+            except OSError as exc:
+                errors.append(f"{marker}: {exc}")
+                continue
+
+            for key, filename in _RUN_ARTIFACT_NAMES.items():
+                if manifest.outputs.get(key) != filename:
+                    continue
+                path = root / filename
+                try:
+                    stat = path.lstat()
+                    if not S_ISREG(stat.st_mode):
+                        skipped.append(f"{path}: expected a regular file")
+                        continue
+                    if stat.st_mtime_ns > manifest_mtime:
+                        skipped.append(f"{path}: newer than the run manifest")
+                        continue
+                    if not dry_run:
+                        path.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    errors.append(f"{path}: {exc}")
+                    continue
+                files.append(path)
+        return RunArtifactPurgeResult(tuple(files), tuple(skipped), tuple(errors), cutoff)
 
     def save_machine_state(self, record: MachineStateRecord) -> MachineStateRecord:
         """Persist one timestamped KAI machine-state telemetry record."""

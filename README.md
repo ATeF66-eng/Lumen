@@ -648,10 +648,12 @@ Open `http://127.0.0.1:8501`. The dashboard reads the same SQLite or PostgreSQL 
 (D-007); no API key is needed because it binds to loopback only. It provides:
 
 - a run selector and filters for event type, review status, and zone;
-- a candidate event table and a detail view with the rule explanation, effective parameters,
+- a paginated candidate event queue and a detail view with the rule explanation, effective parameters,
   confidence basis, evidence clip, annotated run video, and keyframes;
 - explicit Confirm, Dismiss, and Uncertain actions with a required non-empty note; each action appends an
   audit row and updates the same review state the API exposes;
+- a Pending filter selected by default that advances to the next candidate after a saved review.
+  Select All to revisit past decisions;
 - audit history for the selected event;
 - system health with database status, latest-run throughput, p50/p95 frame-processing latency from
   `frames.jsonl`, and review counts for the selected run.
@@ -705,7 +707,7 @@ Sections without ground truth are explicitly marked "not evaluated". The committ
 field accuracy. See [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) for label
 formats and matching rules.
 
-### Purging old evidence
+### Retention for evidence and run files
 
 ```powershell
 lumen purge --older-than-days 30 --dry-run
@@ -716,8 +718,16 @@ Purge removes old events and their clip/keyframe files, then writes one audit su
 with a wall-clock start use `start_timestamp`; video-relative events use their creation time. Runs
 and review audit history are retained. A dry run reports counts without changing rows or files.
 
-The dashboard and API read the same repository. You can also review `events.jsonl`,
-`features.jsonl`, and the clips/keyframes directly.
+```powershell
+lumen purge-run-artifacts --older-than-days 30 --dry-run
+lumen purge-run-artifacts --older-than-days 30 --apply
+```
+
+`purge-run-artifacts` expires `annotated.mp4` and the frame, detection, feature, and event JSONL
+exports from registered runs older than the cutoff, measured from completion time. Preview is
+the default and lists the exact paths. Apply uses the matching on-disk manifest and skips files
+modified after it. The database, event clips and keyframes, manifest, config snapshot, and source
+video remain available. Run file-based evaluations before expiring their inputs.
 
 ## CLI reference
 
@@ -738,6 +748,7 @@ The dashboard and API read the same repository. You can also review `events.json
 | `lumen eval report --run-dir ...` | Write a Markdown evaluation report |
 | `lumen eval reviews --run-id ...` | Show review-based precision |
 | `lumen purge --older-than-days 30 --dry-run` | Preview evidence retention |
+| `lumen purge-run-artifacts --older-than-days 30` | Preview annotated videos and JSONL exports eligible for deletion |
 | `lumen version` | Print the package version |
 
 Run `lumen <command> --help` for every option. `lumen run` accepts `--start-time` for a trusted

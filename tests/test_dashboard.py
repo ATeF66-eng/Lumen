@@ -252,14 +252,16 @@ def test_dashboard_smoke_and_human_review(
         assert selector.value == event_id
 
         status_filter = _element_with_key(at.selectbox, "status_filter")
-        status_filter.select("pending").run(timeout=60)
-        assert not at.exception
+        assert status_filter.value == "pending"
+        events, _ = repository.list_events()
+        next_event_id = events[1].event_id
 
         note = "Person remained inside the zone."
         _review_note_element(at, event_id).set_value(note).run(timeout=60)
         assert not at.exception
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
+        assert _element_with_key(at.selectbox, "event_selector").value == next_event_id
     finally:
         get_settings.cache_clear()
 
@@ -389,7 +391,7 @@ def test_existing_review_is_unchanged_when_correction_has_blank_rationale(
             note=previous_note,
             actor="local",
         )
-        at.run(timeout=60)
+        _element_with_key(at.selectbox, "status_filter").select("all").run(timeout=60)
         assert not at.exception
 
         previous = repository.get_event(event_id)
@@ -424,6 +426,7 @@ def test_padded_rationale_is_trimmed_and_widget_displays_stored_value(
     try:
         at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         assert not at.exception
+        _element_with_key(at.selectbox, "status_filter").select("all").run(timeout=60)
 
         note_area = _review_note_element(at, event_id)
         assert note_area.max_chars == 2000
@@ -469,6 +472,37 @@ def test_dashboard_review_note_respects_api_character_limit(
     reviewed = repository.get_event(event_id)
     assert reviewed is not None
     assert reviewed.review_note == "x" * 2000
+
+
+def test_review_queue_paginates_and_returns_to_last_available_page(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = [make_event(event_id=f"event-{index:02}") for index in range(51)]
+    seed_run(repository, tmp_path / "run", events)
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at.switch_page("app_pages/events_review.py").run(timeout=60)
+        assert not at.exception
+        assert len(at.dataframe[0].value) == 50
+        assert next(button for button in at.button if button.label == "Previous page").disabled
+
+        next(button for button in at.button if button.label == "Next page").click().run(timeout=60)
+        assert not at.exception
+        assert len(at.dataframe[0].value) == 1
+        assert next(button for button in at.button if button.label == "Next page").disabled
+        assert _element_with_key(at.selectbox, "event_selector").value == "event-50"
+
+        _review_note_element(at, "event-50").set_value("Candidate verified.").run(timeout=60)
+        _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
+        assert not at.exception
+        assert len(at.dataframe[0].value) == 50
+        assert _element_with_key(at.selectbox, "event_selector").value == "event-49"
+    finally:
+        get_settings.cache_clear()
 
 
 def test_overview_and_events_review_render_brand_kit_and_kpis(
@@ -525,6 +559,13 @@ def test_overview_and_events_review_render_brand_kit_and_kpis(
             assert expected in review_metrics
         assert len(at.dataframe) == 1
         assert len(at.dataframe[0].value) == 3
+
+        page_elements = list(at.main)
+        queue = next(heading for heading in at.subheader if heading.value == "Candidate events")
+        evidence_clip = at.get("video")[0]
+        summary = next(metric for metric in at.metric if metric.label == "Run candidates")
+        assert page_elements.index(queue) < page_elements.index(evidence_clip)
+        assert page_elements.index(evidence_clip) < page_elements.index(summary)
     finally:
         get_settings.cache_clear()
 
@@ -576,6 +617,7 @@ def test_all_eight_pages_render_with_demo_data_and_empty_repository(
         _element_with_key(at.selectbox, "status_filter").select("confirmed").run(timeout=60)
         assert not at.exception
         assert "No events match the current filters" in " ".join(el.value for el in at.html)
+        assert any(metric.label == "Run candidates" for metric in at.metric)
     finally:
         get_settings.cache_clear()
 

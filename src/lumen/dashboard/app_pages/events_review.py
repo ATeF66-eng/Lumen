@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pandas as pd
 import streamlit as st
 
@@ -45,6 +47,10 @@ PAGE = next(page for page in PAGES if page.slug == "events-review")
 
 _FLASH_KEY = "events_review_flash"
 _LAST_TABLE_ROW_KEY = "events_review_last_table_row"
+_FILTERS_KEY = "events_review_filters"
+_OFFSET_KEY = "events_review_offset"
+_NEXT_INDEX_KEY = "events_review_next_index"
+_PAGE_SIZE = 50
 
 
 def _render_run_summary(selected_run: StoredRun, counts: dict[ReviewStatus, int]) -> None:
@@ -110,7 +116,9 @@ def _render_active_filters(
     status_row(items)
 
 
-def _render_event_queue(events: list[Event], total: int) -> str:
+def _render_event_queue(
+    events: list[Event], total: int, offset: int, next_index: int | None
+) -> str:
     with panel(
         "Candidate events",
         eyebrow="Review queue",
@@ -126,7 +134,7 @@ def _render_event_queue(events: list[Event], total: int) -> str:
         selected_from_table = selectable_table(
             frame,
             row_ids=row_ids,
-            key="events_table",
+            key=f"events_table_{hash(tuple(row_ids))}",
             columns={
                 "Video time (s)": st.column_config.NumberColumn("Video time (s)", format="%.1f s"),
             },
@@ -135,8 +143,21 @@ def _render_event_queue(events: list[Event], total: int) -> str:
             empty_description="No events match the current run and filter selection.",
             alt="Candidate events for the selected run",
         )
-        if total > len(events):
-            st.caption(f"Showing {len(events)} of {total} matching events.")
+        if total > _PAGE_SIZE:
+            previous, page_range, following = st.columns([1, 2, 1], vertical_alignment="center")
+            previous.button(
+                "Previous page",
+                disabled=offset == 0,
+                on_click=st.session_state.__setitem__,
+                args=(_OFFSET_KEY, offset - _PAGE_SIZE),
+            )
+            page_range.caption(f"Showing {offset + 1}–{offset + len(events)} of {total} events")
+            following.button(
+                "Next page",
+                disabled=offset + len(events) >= total,
+                on_click=st.session_state.__setitem__,
+                args=(_OFFSET_KEY, offset + _PAGE_SIZE),
+            )
 
         last_table_row = st.session_state.get(_LAST_TABLE_ROW_KEY)
         if selected_from_table is not None and selected_from_table != last_table_row:
@@ -146,7 +167,10 @@ def _render_event_queue(events: list[Event], total: int) -> str:
             st.session_state[_LAST_TABLE_ROW_KEY] = None
 
         events_by_id = {event.event_id: event for event in events}
-        if st.session_state.get("event_selector") not in events_by_id:
+        if next_index is not None:
+            index = min(max(0, next_index - offset), len(row_ids) - 1)
+            st.session_state["event_selector"] = row_ids[index]
+        elif st.session_state.get("event_selector") not in events_by_id:
             st.session_state["event_selector"] = row_ids[0]
 
         return st.selectbox(
@@ -211,7 +235,7 @@ def _render_evidence(repository: Repository, event: Event, run: StoredRun) -> No
                 st.caption("Annotated video for the whole run; head blur is applied by default.")
 
 
-def _render_review(repository: Repository, event: Event) -> None:
+def _render_review(repository: Repository, event: Event) -> bool:
     public_demo = get_settings().is_public_demo
     with panel(
         "Human review",
@@ -243,7 +267,7 @@ def _render_review(repository: Repository, event: Event) -> None:
                     "Reviewed at "
                     f"{event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
                 )
-            return
+            return False
 
         reviewed_at_key = event.reviewed_at.isoformat() if event.reviewed_at is not None else "none"
         note_key = (
@@ -285,7 +309,8 @@ def _render_review(repository: Repository, event: Event) -> None:
                     st.session_state[_FLASH_KEY] = (
                         f"Event {event.event_id} marked {status.value}."
                     )
-                    st.rerun()
+                    return True
+    return False
 
 
 def _render_audit(repository: Repository, event: Event) -> None:
@@ -321,7 +346,7 @@ def _render_audit(repository: Repository, event: Event) -> None:
         )
 
 
-def _render_event_detail(repository: Repository, event: Event, run: StoredRun) -> None:
+def _render_event_detail(repository: Repository, event: Event, run: StoredRun) -> bool:
     candidate_title = f"{event.event_type.value.replace('_', ' ').title()} candidate"
     with panel(
         candidate_title,
@@ -377,8 +402,10 @@ def _render_event_detail(repository: Repository, event: Event, run: StoredRun) -
     with evidence_col:
         _render_evidence(repository, event, run)
     with review_col:
-        _render_review(repository, event)
+        if _render_review(repository, event):
+            return True
         _render_audit(repository, event)
+    return False
 
 
 def render() -> None:
@@ -458,13 +485,7 @@ def render() -> None:
         icon=":material/lock:" if public_demo else ":material/fact_check:",
     )
 
-    counts = review_counts(repository, run_id=selected_run_id)
-    _render_run_summary(selected_run, counts)
-
-    all_events, all_total = repository.list_events(
-        EventFilter(run_id=selected_run_id, limit=1000)
-    )
-    zones = sorted({event.zone_id for event in all_events if event.zone_id is not None})
+    zones = repository.list_event_zones(selected_run_id)
 
     filter_col1, filter_col2, filter_col3 = st.columns(3, gap="medium")
     with filter_col1:
@@ -477,6 +498,7 @@ def render() -> None:
         selected_status = st.selectbox(
             "Review status",
             options=["all", *(status.value for status in ReviewStatus)],
+            index=1,
             key="status_filter",
         )
     with filter_col3:
@@ -492,19 +514,23 @@ def render() -> None:
 
     _render_active_filters(selected_run_id, event_type, review_status, zone_id)
 
-    events, total = repository.list_events(
-        EventFilter(
-            run_id=selected_run_id,
-            event_type=event_type,
-            review_status=review_status,
-            zone_id=zone_id,
-            limit=500,
-        )
+    filters = EventFilter(
+        run_id=selected_run_id,
+        event_type=event_type,
+        review_status=review_status,
+        zone_id=zone_id,
+        limit=_PAGE_SIZE,
     )
-    if all_total > len(all_events):
-        st.caption(
-            f"Zone options use the first {len(all_events)} of {all_total} events in this run."
-        )
+    if st.session_state.get(_FILTERS_KEY) != filters:
+        st.session_state[_FILTERS_KEY] = filters
+        st.session_state[_OFFSET_KEY] = 0
+    offset = st.session_state[_OFFSET_KEY]
+    next_index = st.session_state.pop(_NEXT_INDEX_KEY, None)
+    events, total = repository.list_events(replace(filters, offset=offset))
+    last_offset = max(0, (total - 1) // _PAGE_SIZE) * _PAGE_SIZE
+    if offset > last_offset:
+        offset = st.session_state[_OFFSET_KEY] = last_offset
+        events, total = repository.list_events(replace(filters, offset=offset))
 
     if not events:
         with panel(
@@ -518,19 +544,26 @@ def render() -> None:
                 "Reset or broaden Event type, Review status, or Zone filters above.",
                 tone="info",
             )
-        return
+    else:
+        selected_event_id = _render_event_queue(events, total, offset, next_index)
+        event = repository.get_event(selected_event_id)
+        if event is None:
+            empty_state(
+                "Selected event unavailable",
+                "The selected event no longer exists; it may have been purged.",
+                tone="warning",
+            )
+        elif _render_event_detail(repository, event, selected_run):
+            if review_status is ReviewStatus.PENDING:
+                # The next candidate takes this position once the reviewed event leaves the queue.
+                index = next(
+                    i for i, candidate in enumerate(events) if candidate.event_id == event.event_id
+                )
+                st.session_state[_NEXT_INDEX_KEY] = offset + index
+            st.rerun()
 
-    selected_event_id = _render_event_queue(events, total)
-    event = repository.get_event(selected_event_id)
-    if event is None:
-        empty_state(
-            "Selected event unavailable",
-            "The selected event no longer exists; it may have been purged.",
-            tone="warning",
-        )
-        return
-
-    _render_event_detail(repository, event, selected_run)
+    counts = review_counts(repository, run_id=selected_run_id)
+    _render_run_summary(selected_run, counts)
 
 
 if __name__ == "__main__":

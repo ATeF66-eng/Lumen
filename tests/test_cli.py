@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from os import utime
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from lumen.cli import app
 from lumen.config import get_settings
 from lumen.schemas import EventType, ReviewStatus
 from lumen.storage import Repository
-from tests.helpers import make_event, seed_run
+from tests.helpers import make_event, make_manifest, seed_run, write_evidence_files
 
 runner = CliRunner()
 
@@ -581,6 +582,72 @@ def test_purge_cli_dry_run_then_delete(
         assert repository.ping() is None
     finally:
         repository.dispose()
+
+
+def test_purge_run_artifacts_cli_previews_and_deletes_only_eligible_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_url = f"sqlite:///{(tmp_path / 'artifacts.db').as_posix()}"
+    now = datetime.now(UTC)
+    old = make_manifest(started_at=now - timedelta(days=60))
+    old.outputs.update(annotated_video="annotated.mp4", frames="frames.jsonl", events="events.jsonl")
+    reused = old.model_copy(update={"run_id": "reused"})
+    recent = make_manifest(run_id="recent", started_at=now - timedelta(days=1))
+    recent.outputs.update(old.outputs)
+    run_dir = tmp_path / old.run_id
+    event = make_event(clip_path="clips/event-1.mp4", keyframe_paths=("keyframes/first.jpg",))
+    repository = Repository.from_url(database_url)
+    try:
+        repository.initialize()
+        for manifest in (old, reused, recent):
+            directory = tmp_path / manifest.run_id
+            directory.mkdir()
+            (directory / "annotated.mp4").write_bytes(b"video")
+            (directory / "events.jsonl").write_bytes(b"{}\n")
+            marker = recent if manifest is reused else manifest
+            (directory / "manifest.json").write_text(marker.model_dump_json(), encoding="utf-8")
+            repository.save_run(manifest, directory, events=[event] if manifest is old else [])
+        write_evidence_files(run_dir, event)
+        (run_dir / "config.yaml").write_text("camera: cam01", encoding="utf-8")
+        frames = run_dir / "frames.jsonl"
+        frames.write_bytes(b"{}\n")
+        newer = (run_dir / "manifest.json").stat().st_mtime_ns + 2_000_000_000
+        utime(frames, ns=(newer, newer))
+        repository.review_event(event.event_id, ReviewStatus.CONFIRMED, note="Verified.")
+
+        monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+        get_settings.cache_clear()
+        for args in ([], ["--dry-run"]):
+            preview = runner.invoke(app, ["purge-run-artifacts", *args])
+            assert preview.exit_code == 0, preview.output
+            assert "Would delete 2 run artifact(s)" in preview.output
+            assert str(run_dir / "annotated.mp4") in preview.output
+            assert str(run_dir / "events.jsonl") in preview.output
+            assert "on-disk manifest differs from the registered run" in preview.output
+            assert "newer than the run manifest" in preview.output
+            assert (run_dir / "annotated.mp4").is_file()
+
+        applied = runner.invoke(app, ["purge-run-artifacts", "--apply"])
+        assert applied.exit_code == 0, applied.output
+        assert "Deleted 2 run artifact(s)" in applied.output
+        assert not (run_dir / "annotated.mp4").exists()
+        assert not (run_dir / "events.jsonl").exists()
+        assert frames.is_file()
+        assert (tmp_path / "recent" / "annotated.mp4").is_file()
+        assert (tmp_path / "reused" / "annotated.mp4").is_file()
+        assert (run_dir / "clips" / "event-1.mp4").is_file()
+        assert (run_dir / "keyframes" / "first.jpg").is_file()
+        assert (run_dir / "config.yaml").is_file()
+        assert (run_dir / "manifest.json").is_file()
+        assert repository.get_run(old.run_id) is not None
+        assert repository.list_audit(event.event_id)[0].note == "Verified."
+
+        repeated = runner.invoke(app, ["purge-run-artifacts", "--apply"])
+        assert repeated.exit_code == 0, repeated.output
+        assert "Deleted 0 run artifact(s)" in repeated.output
+    finally:
+        repository.dispose()
+        get_settings.cache_clear()
 
 
 def test_serve_refuses_public_demo_mode(

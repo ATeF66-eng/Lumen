@@ -819,6 +819,39 @@ def purge(
         typer.echo("Audit summary written.")
 
 
+@app.command("purge-run-artifacts")
+def purge_run_artifacts(
+    older_than_days: Annotated[int, typer.Option("--older-than-days", min=0)] = 30,
+    apply: Annotated[
+        bool, typer.Option("--apply/--dry-run", help="Delete listed files or preview them.")
+    ] = False,
+) -> None:
+    """Preview or remove annotated videos and JSONL exports from old runs."""
+    settings = get_settings()
+    try:
+        repository = Repository.from_url(settings.effective_database_url, read_only=not apply)
+    except StorageError as exc:
+        _fail(str(exc))
+    try:
+        result = repository.purge_run_artifacts(older_than_days, dry_run=not apply)
+    except (StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+
+    prefix = "Deleted" if apply else "Would delete"
+    typer.echo(f"{prefix} {len(result.files)} run artifact(s).")
+    for path in result.files:
+        typer.echo(f"  {path}")
+    for message in result.skipped:
+        typer.echo(f"Skipped {message}", err=True)
+    for message in result.errors:
+        typer.echo(f"Error: {message}", err=True)
+    typer.echo(f"Cutoff: {result.cutoff.isoformat()}")
+    if result.errors:
+        raise typer.Exit(code=1)
+
+
 eval_app = typer.Typer(
     name="eval",
     help="Offline evaluation reports and review-based precision.",

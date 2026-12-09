@@ -60,12 +60,12 @@ The original 7-dataset shortlist focuses on multi-camera tracking, 3D pose, and 
 
 | DoD Criterion (Blueprint §7) | Current Evidence | Remaining Action |
 | --- | --- | --- |
-| **1. Reproducible end-to-end run (video -> dashboard)** | `lumen demo`, `lumen run`, `FastAPI`, `Streamlit` working; `414+` offline unit tests | Add live RTSP/multi-stream runner & Alembic migrations before 24/7 pilot |
+| **1. Reproducible end-to-end run (video -> dashboard)** | `lumen demo`, `lumen run`, the FastAPI service, and the Streamlit dashboard are covered by offline tests. `lumen stream` supports RTSP, reconnects, and concurrent per-camera runs. | Verify reconnects, storage growth, and recovery during a sustained run on the pilot cameras. Add Alembic migrations for deployed databases. |
 | **2. Person detections + per-camera tracks w/ timestamps & confidence** | Verified on `demo`, MUViD clips, and `factory_1080p` / `cam01` footage | Measure real-camera multi-stream FPS & GPU/CPU load |
 | **3. Configurable zones & workstations without retraining** | `configs/zones/*.yaml`, `configs/workstations/*.yaml`, `lumen zones draw` | Validate site workstation occupancy schedules on recorded shift clips |
-| **4. Candidate events with evidence clips & human review** | `zone_entry`, `restricted_zone_entry`, `possible_phone_use`, `possible_missing_ppe`, `unexpected_absence`, `inactivity_candidate` | Add FastAPI/Streamlit RBAC auth & scheduled retention (`lumen purge`) |
+| **4. Candidate events with evidence clips & human review** | Six event types feed the review queue. FastAPI supports `viewer`, `reviewer`, and `admin` keys, plus `POST /retention/purge`. Hosted Streamlit supports a shared password. The CLI supports event and run-file retention. | Verify the pilot's access configuration, decide whether dashboard reviewers need individual accounts, and schedule retention under the site's policy. |
 | **5. Inactivity rules with task exceptions** | `stationary_task`, `allowed_wait`, `rule_overrides` unit-tested and wired in `build_rules` | Field-validate false-alert rates against real wait cycles |
-| **6. Labeled pilot evaluation, error analysis, limitations** | `lumen eval report` supports COCO, MOT, `--events-gt`, reviews | Label pilot clips on target cameras (`--events-gt`, pose subset) & resolve repo `LICENSE` / `AGPL-3.0` review |
+| **6. Labeled pilot evaluation, error analysis, limitations** | `lumen eval report` supports COCO, MOT, labeled event intervals, and review outcomes. | Label representative shifts on the target cameras, measure missed events and false alerts per camera-hour, and resolve repository and model licensing. |
 
 ---
 
@@ -73,7 +73,7 @@ The original 7-dataset shortlist focuses on multi-camera tracking, 3D pose, and 
 
 Do **not** pull Phases 2–4 into Phase 1 milestones without dedicated hardware and budget:
 
-1. **Phase 1.5 Pilot Hardening:** Pilot event/pose ground-truth evaluation (`cam01`), live RTSP + multi-stream runner (`lumen stream`), FastAPI RBAC (`viewer`/`reviewer`/`admin`) + `POST /retention/purge`, repo license clearance, and scheduled retention automation.
+1. **Phase 1.5 Pilot Hardening** covers target-camera evaluation, sustained multi-stream testing, site access and retention configuration, database migrations, and license clearance. See the verification checklist above.
 2. **Phase 2 Human Activity Intelligence:** Machine-state telemetry bridge (`POST /telemetry/machine-state` + `context.machine_telemetry_file` synced to `InactivityRule` wait cycles) is now live as the first bridge; next step is workstation action/HOI cues (`CarDA`/site-labeled assembly & tooling clips).
 3. **Phase 3 3D Human Intelligence:** Camera extrinsics calibration, optional homography/RGB-D depth, factory-coordinate proximity indicators.
 4. **Phase 4 Industrial Intelligence & Digital Twin:** Short-term uncertainty-aware trajectory cues, ergonomic risk summaries, and synchronized KAI 3D factory state exchange.
