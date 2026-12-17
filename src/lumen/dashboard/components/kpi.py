@@ -103,15 +103,13 @@ def kpi_card(card: KpiCard, *, key: str | None = None) -> None:
 
 
 def kpi_row(cards: Sequence[KpiCard], *, key_prefix: str | None = None) -> None:
-    """Render KPI cards in an evenly sized row.
-
-    Cards are laid out with ``st.columns`` so each card keeps an identical
-    width, which keeps KPI rows visually stable across pages.
-    """
+    """Render evenly sized KPI cards that reflow at narrower container widths."""
 
     if not cards:
         return
 
+    # Mark the next layout wrapper, which Streamlit creates for these columns.
+    st.html('<span class="lumen-kpi-row-marker" hidden></span>')
     columns = st.columns(len(cards), gap="medium", vertical_alignment="top")
     for index, (column, card) in enumerate(zip(columns, cards, strict=True)):
         card_key = f"{key_prefix}_{index}" if key_prefix else None

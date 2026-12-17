@@ -8,29 +8,40 @@ adds phone, absence, and workstation-scoped inactivity rules through the shared 
 from __future__ import annotations
 
 import logging
-import shutil
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import mkdtemp
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import psutil
 
 from lumen.camera.motion import MotionMonitor, MotionSummary
 from lumen.camera.preprocess import Preprocessor
-from lumen.config import ConfigError, LoadedConfig, get_settings
+from lumen.config import (
+    ConfigError,
+    LoadedConfig,
+    current_public_demo_seed_scope,
+    get_settings,
+)
 from lumen.context.telemetry import MachineStateIndex
-from lumen.context.zones import ZoneIndex
-from lumen.events import EventEngine, Rule, build_rules
+from lumen.events import EventEngine
+from lumen.events.coverage import RuleCoverageBlocked, resolve_run_scope
+from lumen.events.factory import construct_rules
+from lumen.events.rules import AbsenceRule, InactivityRule, MissingPpeRule
+from lumen.events.runtime_coverage import RuntimeCoverage
 from lumen.evidence import EvidenceManager
 from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
 from lumen.ingestion.sampling import SamplingSchedule
-from lumen.ingestion.video import FrameSample, VideoReader, resize_for_inference
-from lumen.perception.base import Detector, PhoneDetector, PoseEstimator, Tracker
+from lumen.ingestion.video import FrameSample, VideoError, VideoReader, resize_for_inference
+from lumen.live_metrics import LiveMetrics
+from lumen.perception.base import Detector, PhoneDetector, PoseEstimator, Tracker, inference_pass
 from lumen.perception.edge import filter_edge_persons
 from lumen.perception.factory import (
     build_detector,
@@ -47,17 +58,28 @@ from lumen.perception.filters import (
 from lumen.perception.phone import PhoneDetectionStage
 from lumen.perception.ppe import PPE_CLASSES, PpeDetectionStage
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
-from lumen.pipeline.manifest import build_manifest, write_manifest
+from lumen.pipeline.manifest import (
+    build_manifest,
+    configured_models,
+    staged_manifest,
+    write_manifest,
+)
+from lumen.pipeline.preflight import configured_capabilities, loaded_capabilities
 from lumen.pipeline.writers import JsonlWriter
 from lumen.schemas import (
     CameraMotionStats,
+    CoverageTermination,
     Detection,
     DetectionRecord,
     Event,
     EventEvidence,
+    EventType,
     FrameResult,
     ModelInfo,
+    RunManifest,
     RunStatus,
+    TimestampSource,
+    ensure_utc,
     utcnow,
 )
 from lumen.storage import Repository
@@ -94,6 +116,21 @@ def _resolve_output_dir(output_dir: Path | None, run_id: str) -> Path:
     if output_dir is not None:
         return Path(output_dir).resolve()
     return (Path(get_settings().effective_output_dir) / run_id).resolve()
+
+
+def _write_run_config(loaded: LoadedConfig, out_dir: Path, *, exclusive: bool = False) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = loaded.path.read_bytes() if loaded.config_text is None else loaded.config_text.encode()
+    with (out_dir / "config.yaml").open("xb" if exclusive else "wb") as target:
+        target.write(payload)
+
+
+def _backend_provenance(backend: object, stage: str) -> ModelInfo:
+    info = getattr(backend, "model_info", None)
+    if isinstance(info, ModelInfo):
+        return info
+    return ModelInfo(name=f"{stage} adapter", backend="unverified")
+
 
 
 def _map_detection_to_native(detection: Detection, sample: FrameSample) -> Detection | None:
@@ -144,6 +181,57 @@ def _attach_camera_motion_note(event: Event) -> Event:
     )
 
 
+def _ensure_run_ingestion_allowed(
+    *,
+    video_path: Path | str,
+    output_dir: Path | None,
+    write_db: bool,
+    repository: Repository | None,
+) -> None:
+    """Block operational pipeline writes in public mode outside controlled demo seeding."""
+    settings = get_settings()
+    if not settings.is_public_demo:
+        return
+    scope = current_public_demo_seed_scope()
+    if scope is None:
+        raise ConfigError(
+            "Pipeline ingestion is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
+    if isinstance(video_path, str) and "://" in video_path:
+        raise ConfigError(
+            "Stream ingestion is disabled in public demonstration mode."
+        )
+    if output_dir is None:
+        raise ConfigError(
+            "Public demonstration seeding requires an explicit isolated output directory."
+        )
+    raw_out = Path(output_dir)
+    if raw_out.is_symlink():
+        raise ConfigError(
+            "Public demonstration seeding cannot write to a symlinked directory."
+        )
+    resolved_out = raw_out.resolve()
+    if resolved_out == scope.output_dir or not resolved_out.is_relative_to(scope.output_dir):
+        raise ConfigError(
+            "Public demonstration seeding cannot write outside the isolated demo directory."
+        )
+    if write_db and (
+        repository is None
+        or repository.read_only
+        or repository.database_url != scope.database_url
+    ):
+        raise ConfigError(
+            "Public demonstration seeding can only persist to the isolated demo repository."
+        )
+    if repository is not None and (
+        repository.read_only or repository.database_url != scope.database_url
+    ):
+        raise ConfigError(
+            "Public demonstration seeding cannot attach a non-isolated repository."
+        )
+
+
 def run_ingestion(
     *,
     video_path: Path | str,
@@ -163,6 +251,11 @@ def run_ingestion(
     phone_detector: Detector | PhoneDetector | None = None,
     ppe_detector: Detector | PhoneDetector | None = None,
     repository: Repository | None = None,
+    synthetic_input: bool = False,
+    on_frame: Callable[[np.ndarray, FrameResult], None] | None = None,
+    on_running: Callable[[RunManifest], None] | None = None,
+    on_live_event: Callable[[Event], None] | None = None,
+    live_metrics: LiveMetrics | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
 
@@ -183,6 +276,12 @@ def run_ingestion(
             ``perception.pose.enabled``.
         repository: Optional storage repository. When omitted and ``output.write_db`` is true,
             a repository is created from the environment database URL.
+        synthetic_input: Whether the caller generated the input footage.
+        on_frame: Receive each annotated frame even when video-file output is disabled.
+        on_running: Receive the initial manifest after model and rule preflight.
+        on_live_event: Receive finalized EventEngine output after evidence encoding.
+            The caller owns delivery and must leave repository writes disabled.
+        live_metrics: Optional live-worker stage telemetry.
 
     Returns:
         A :class:`RunResult` describing the files written.
@@ -191,10 +290,19 @@ def run_ingestion(
         ConfigError: If the camera id or configuration is inconsistent with the run.
         VideoError: If the video cannot be opened or decoded.
         PerceptionError: If a detector or tracker backend cannot be configured or run.
+        RuleCoverageBlocked: If required safety prerequisites are unavailable.
         EvidenceError: If evidence clips or keyframes cannot be encoded.
         StorageError: If ``output.write_db`` is true and persistence fails.
     """
     config = loaded_config.config
+    if on_live_event is not None and (synthetic_input or config.output.write_db):
+        raise ValueError("live event delivery requires operational input and API-only persistence")
+    _ensure_run_ingestion_allowed(
+        video_path=video_path,
+        output_dir=output_dir,
+        write_db=config.output.write_db,
+        repository=repository,
+    )
     if camera_id != config.camera.id:
         raise ConfigError(
             f"--camera-id {camera_id!r} does not match config camera id {config.camera.id!r}"
@@ -203,14 +311,22 @@ def run_ingestion(
         raise ValueError("max_frames must be at least 1")
     if start_time is not None and timestamp_anchor is not None:
         raise ValueError("start_time and timestamp_anchor are mutually exclusive")
+    if pose_estimator is not None and not config.perception.pose.enabled:
+        raise ValueError("pose_estimator requires perception.pose.enabled")
 
     source_is_uri = isinstance(video_path, str) and "://" in video_path
     resolved_video: Path | str = (
         video_path if source_is_uri else Path(video_path).resolve()
     )
     started_at = utcnow()
+    explicit_run_id = run_id is not None
     run_id = run_id or make_run_id(started_at)
     out_dir = _resolve_output_dir(output_dir, run_id)
+    prior_manifest = out_dir / "manifest.json"
+    if explicit_run_id and prior_manifest.is_file():
+        previous = RunManifest.model_validate_json(prior_manifest.read_bytes())
+        if previous.run_id == run_id and previous.status == RunStatus.COMPLETED:
+            raise FileExistsError(f"completed run {run_id} already exists in {out_dir}")
     frames_path = out_dir / "frames.jsonl" if config.output.write_jsonl else None
     detections_path = out_dir / "detections.jsonl" if config.output.write_jsonl else None
     events_path = out_dir / "events.jsonl" if config.output.write_jsonl else None
@@ -231,6 +347,9 @@ def run_ingestion(
         anchor = resolve_timestamp_anchor(
             start_time, Path(resolved_video), probe_container=probe_container
         )
+    if (anchor.wall_clock is None) != (anchor.source is TimestampSource.VIDEO_RELATIVE):
+        raise ValueError("recording timestamp anchor does not match its declared source")
+    ensure_utc(anchor.wall_clock)
     mapper = TimestampMapper(anchor)
 
     reader_ctx = nullcontext(reader) if reader is not None else VideoReader(Path(resolved_video))
@@ -251,36 +370,25 @@ def run_ingestion(
                 },
             )
 
-        out_dir.mkdir(parents=True, exist_ok=True)
-        if loaded_config.config_text is not None:
-            (out_dir / "config.yaml").write_text(
-                loaded_config.config_text,
-                encoding="utf-8",
-                newline="\n",
-            )
-        else:
-            shutil.copyfile(loaded_config.path, out_dir / "config.yaml")
-        outputs: dict[str, str] = {
-            "config": "config.yaml",
-            "manifest": "manifest.json",
-        }
-        if frames_path is not None:
-            outputs["frames"] = "frames.jsonl"
-        if detections_path is not None:
-            outputs["detections"] = "detections.jsonl"
-        if events_path is not None:
-            outputs["events"] = "events.jsonl"
-        if features_path is not None:
-            outputs["features"] = "features.jsonl"
-        if annotated_path is not None:
-            outputs["annotated_video"] = "annotated.mp4"
-
+        native_size = (reader.metadata.width, reader.metadata.height)
+        outputs: dict[str, str] = {"manifest": "manifest.json"}
         effective_fps = SamplingSchedule(
             reader.metadata.fps, config.ingestion.target_fps
         ).effective_fps
-        zone_index = ZoneIndex(loaded_config.zones) if loaded_config.zones is not None else None
+        scope = resolve_run_scope(
+            loaded_config, native_size, anchor.source,
+            configured_capabilities(
+                config, has_phone_override=phone_detector is not None,
+                has_ppe_override=ppe_detector is not None,
+            ),
+        )
+        coverage = None
+        zone_index = scope.zones
         telemetry_index = machine_states or (
-            MachineStateIndex(loaded_config.machine_telemetry)
+            MachineStateIndex(
+                state for state in loaded_config.machine_telemetry.states
+                if state.camera_id is None or state.camera_id == camera_id
+            )
             if loaded_config.machine_telemetry is not None
             else None
         )
@@ -292,11 +400,6 @@ def run_ingestion(
             Preprocessor(config.preprocess) if config.preprocess.enabled else None
         )
         person_filter = PersonFilter.from_config(config.perception.detector)
-        phone_classes = tuple(
-            name
-            for name in config.perception.phone_detection.class_names
-            if name in config.perception.detector.classes
-        )
         motion_warned = False
 
         processed_frames = 0
@@ -309,21 +412,47 @@ def run_ingestion(
         last_video_time_s = 0.0
         peak_rss_mb: float | None = None
         device = "n/a"
+        injected_models = [
+            _backend_provenance(backend, stage)
+            for stage, backend in (
+                ("detector", detector), ("tracker", tracker), ("pose", pose_estimator),
+                ("phone", phone_detector), ("PPE", ppe_detector),
+            )
+            if backend is not None
+        ]
         models: list[ModelInfo] = []
-        error: Exception | None = None
-        frames_writer = JsonlWriter(frames_path) if frames_path is not None else None
-        detections_writer = JsonlWriter(detections_path) if detections_path is not None else None
-        events_writer = JsonlWriter(events_path) if events_path is not None else None
-        features_writer = JsonlWriter(features_path) if features_path is not None else None
+        error: BaseException | None = None
+        runtime: RuntimeCoverage | None = None
+        evaluating = False
+        evaluation_failed = False
+        evaluating_rule = None
+        frames_writer: JsonlWriter | None = None
+        detections_writer: JsonlWriter | None = None
+        events_writer: JsonlWriter | None = None
+        features_writer: JsonlWriter | None = None
         annotation_writer: AnnotationWriter | None = None
         evidence_manager: EvidenceManager | None = None
         event_engine: EventEngine | None = None
-        rules: list[Rule] = []
         feature_extractor: FeatureExtractor | None = None
         phone_stage: PhoneDetectionStage | None = None
         ppe_stage: PpeDetectionStage | None = None
         closed_events: list[Event] = []
         evidence_map: dict[str, EventEvidence] = {}
+        pending_live_events: dict[str, Event] = {}
+        delivered_counts = {"evidence_clips": 0, "keyframes": 0}
+
+        def deliver_live_evidence(ready: dict[str, EventEvidence]) -> None:
+            assert on_live_event is not None
+            for event_id, evidence in ready.items():
+                event = pending_live_events.pop(event_id)
+                if all(model.backend == "ultralytics" for model in event.model_info):
+                    delivery = event.model_copy(update={"evidence": evidence})
+                    if config.camera.expected_static and motion_monitor.exceeded:
+                        delivery = _attach_camera_motion_note(delivery)
+                    on_live_event(delivery)
+                    delivered_counts["evidence_clips"] += int(evidence.clip_path is not None)
+                    delivered_counts["keyframes"] += len(evidence.keyframe_paths)
+
 
         logger.info(
             "run started",
@@ -347,38 +476,64 @@ def run_ingestion(
             },
         )
         try:
+            if scope.blocked:
+                coverage = scope.coverage(loaded_config, native_size)
+                raise RuleCoverageBlocked(run_id, coverage, scope.blocked_details)
+            runtime = RuntimeCoverage(
+                scope.coverage(loaded_config, native_size), synthetic_input=synthetic_input,
+            )
+            evaluating = True
             if detector is None:
-                detector = build_detector(config.perception.detector)
+                detector = build_detector(
+                    config.perception.detector,
+                    allowed_missing_classes=frozenset({
+                        "person", *config.perception.phone_detection.class_names,
+                    }),
+                )
             if tracker is None:
                 tracker = build_tracker(config.perception.tracker)
-            if pose_estimator is not None and not config.perception.pose.enabled:
-                raise ValueError("pose_estimator requires perception.pose.enabled")
             device = detector.model_info.device or "n/a"
             models = [detector.model_info]
-            tracker_info = tracker.model_info
-            if tracker_info is not None:
-                models.append(tracker_info)
+            models.append(_backend_provenance(tracker, "tracker"))
             if config.perception.pose.enabled:
                 if pose_estimator is None:
                     pose_estimator = build_pose_estimator(config.perception.pose)
                 models.append(pose_estimator.model_info)
-            else:
-                pose_estimator = None
             if phone_detector is None:
                 phone_detector = build_phone_detector(
                     config.perception.phone_detection, config.perception.detector
                 )
-            if phone_detector is not None:
-                phone_model_info = getattr(phone_detector, "model_info", None)
-                if isinstance(phone_model_info, ModelInfo) and phone_model_info not in models:
-                    models.append(phone_model_info)
-                dedicated_classes = getattr(phone_detector, "classes", None)
-                if dedicated_classes:
-                    phone_classes = tuple(
-                        dict.fromkeys([*phone_classes, *dedicated_classes])
-                    )
-                else:
-                    phone_classes = tuple(config.perception.phone_detection.class_names)
+            if ppe_detector is None and config.perception.ppe.enabled:
+                ppe_detector = build_ppe_detector(config.perception.ppe, config.perception.detector)
+            for stage, backend in (("phone", phone_detector), ("PPE", ppe_detector)):
+                if backend is not None:
+                    info = _backend_provenance(backend, stage)
+                    if info not in models:
+                        models.append(info)
+
+            capabilities, phone_detector = loaded_capabilities(
+                config, detector, tracker, pose_estimator, phone_detector, ppe_detector,
+            )
+            scope = resolve_run_scope(loaded_config, native_size, anchor.source, capabilities)
+            if scope.blocked:
+                coverage = scope.coverage(loaded_config, native_size)
+                runtime = None
+                raise RuleCoverageBlocked(run_id, coverage, scope.blocked_details)
+            zone_index = scope.zones
+            for detail in scope.skipped_details:
+                logger.info("safety target skipped", extra={"context": {"detail": detail}})
+            if not capabilities.pose:
+                pose_estimator = None
+            coverage = scope.coverage(loaded_config, native_size)
+            runtime = RuntimeCoverage(coverage, synthetic_input=synthetic_input)
+            rules = construct_rules(
+                config=config.events, scope=scope, fps=effective_fps, machine_states=telemetry_index,
+            )
+            ppe_rule = next((rule for rule in rules if isinstance(rule, MissingPpeRule)), None)
+            phone_coverage = runtime.rules[EventType.POSSIBLE_PHONE_USE]
+            ppe_coverage = runtime.rules[EventType.POSSIBLE_MISSING_PPE]
+            ppe_coverage.ppe_classes = capabilities.ppe_classes
+            phone_classes = scope.phone_classes
             if phone_classes:
                 phone_stage = PhoneDetectionStage(
                     config=config.perception.phone_detection,
@@ -389,23 +544,34 @@ def run_ingestion(
                     wrist_distance_person_heights=(
                         config.events.possible_phone_use.wrist_distance_person_heights
                     ),
-                    min_wrist_visibility=(
-                        config.events.possible_phone_use.min_wrist_visibility
-                    ),
+                    min_wrist_visibility=config.events.possible_phone_use.min_wrist_visibility,
                     phone_detector=phone_detector,
+                    coverage=phone_coverage if phone_coverage.targets else None,
                 )
-            if ppe_detector is None and config.perception.ppe.enabled:
-                ppe_detector = build_ppe_detector(
-                    config.perception.ppe, config.perception.detector
-                )
-            if ppe_detector is not None and config.perception.ppe.enabled:
-                ppe_model_info = getattr(ppe_detector, "model_info", None)
-                if isinstance(ppe_model_info, ModelInfo) and ppe_model_info not in models:
-                    models.append(ppe_model_info)
+            if ppe_detector is not None and capabilities.ppe_classes:
+                ppe = config.perception.ppe
+                ppe_classes = [name for name in ppe.class_names if name in capabilities.ppe_classes]
                 ppe_stage = PpeDetectionStage(
-                    config=config.perception.ppe,
+                    config=ppe.model_copy(update={"class_names": ppe_classes}),
                     ppe_detector=ppe_detector,
+                    coverage=ppe_coverage if ppe_coverage.targets else None,
                 )
+            evaluating = False
+
+            _write_run_config(loaded_config, out_dir)
+            outputs["config"] = "config.yaml"
+            if frames_path is not None:
+                frames_writer = JsonlWriter(frames_path)
+                outputs["frames"] = frames_path.name
+            if detections_path is not None:
+                detections_writer = JsonlWriter(detections_path)
+                outputs["detections"] = detections_path.name
+            if events_path is not None:
+                events_writer = JsonlWriter(events_path)
+                outputs["events"] = events_path.name
+            if features_path is not None:
+                features_writer = JsonlWriter(features_path)
+                outputs["features"] = features_path.name
             if features_path is not None:
                 feature_extractor = FeatureExtractor(
                     run_id=run_id,
@@ -428,16 +594,7 @@ def run_ingestion(
                     crf=config.output.crf,
                     preset=config.output.preset,
                 )
-            rules = build_rules(
-                config=config.events,
-                zones=zone_index,
-                workstations=loaded_config.workstations,
-                fps=effective_fps,
-                pose_enabled=pose_estimator is not None,
-                phone_classes=phone_classes,
-                ppe_enabled=ppe_stage is not None,
-                machine_states=telemetry_index,
-            )
+                outputs["annotated_video"] = annotated_path.name
             if rules:
                 event_engine = EventEngine(
                     run_id=run_id,
@@ -475,11 +632,28 @@ def run_ingestion(
                     extra={"context": {"rules": [rule.rule_id for rule in rules]}},
                 )
 
+            if on_running is not None:
+                on_running(build_manifest(
+                    run_id=run_id, loaded_config=loaded_config, video=reader.metadata,
+                    target_fps=config.ingestion.target_fps, processed_frames=0,
+                    started_at=started_at, finished_at=started_at, timestamp_anchor=anchor,
+                    outputs={}, counts={}, status=RunStatus.RUNNING, error=None,
+                    device=device, models=models,
+                ))
+
             for sample in reader.iter_sampled(
                 target_fps=config.ingestion.target_fps,
                 max_inference_width=config.ingestion.max_inference_width,
                 max_frames=max_frames,
             ):
+                runtime.sampled += 1
+                if live_metrics is not None:
+                    live_metrics.count("sampled_frames")
+                evaluating = True
+                if sample.native_size != native_size:
+                    raise VideoError(
+                        f"native frame dimensions changed from {native_size} to {sample.native_size}"
+                    )
                 started_frame = perf_counter()
                 motion_monitor.update(sample.original)
                 if config.camera.expected_static and motion_monitor.exceeded and not motion_warned:
@@ -514,19 +688,31 @@ def run_ingestion(
                             original=processed,
                             scale_x=scale_x,
                             scale_y=scale_y,
+                            presentation_time_s=sample.presentation_time_s,
                         )
+                if live_metrics is not None:
+                    live_metrics.count("detector_calls")
                 detector_started = perf_counter()
-                raw_detections = detector.detect(
+                raw_detections = list(detector.detect(
                     sample.image,
                     frame_index=sample.frame_index,
                     camera_id=camera_id,
-                )
+                ))
+                detector_pass = inference_pass(detector)
                 detector_ms = (perf_counter() - detector_started) * 1000.0
-                native_detections = [
-                    mapped
-                    for detection in raw_detections
-                    if (mapped := _map_detection_to_native(detection, sample)) is not None
-                ]
+                if live_metrics is not None and detector_pass.executed:
+                    live_metrics.count("detector_inference_calls")
+                    live_metrics.observe("yolo_detector", detector_ms)
+                native_detections = []
+                invalid_persons = 0
+                invalid_phones = 0
+                for detection in raw_detections:
+                    mapped = _map_detection_to_native(detection, sample)
+                    if mapped is not None:
+                        native_detections.append(mapped)
+                    else:
+                        invalid_persons += int(detection.class_name == "person")
+                        invalid_phones += int(detection.class_name in phone_classes)
                 native_detections = filter_class_confidences(
                     native_detections,
                     config.perception.detector,
@@ -541,15 +727,31 @@ def run_ingestion(
                     min_confidence=config.perception.detector.edge_min_confidence,
                     margin_px=config.perception.detector.edge_margin_px,
                 )
+                if live_metrics is not None:
+                    live_metrics.count("usable_detections", len(native_detections))
                 tracker_started = perf_counter()
+                tracker_subjects = sum(
+                    detection.class_name == "person" for detection in native_detections
+                )
                 tracked = tracker.update(
                     native_detections,
                     frame=sample.original,
                     video_time_s=sample.video_time_s,
                 )
+                tracked_subjects = sum(
+                    detection.class_name == "person" and detection.track_id is not None
+                    for detection in tracked
+                )
+                untracked = max(
+                    tracker_subjects - tracked_subjects,
+                    sum(d.class_name == "person" and d.track_id is None for d in tracked),
+                )
                 tracker_ms = (perf_counter() - tracker_started) * 1000.0
                 pose_ms: float | None = None
+                pose_executed = False
                 if pose_estimator is not None:
+                    if live_metrics is not None:
+                        live_metrics.count("pose_estimator_calls")
                     pose_started = perf_counter()
                     keypoints = pose_estimator.estimate(
                         sample.original,
@@ -557,6 +759,7 @@ def run_ingestion(
                         frame_index=sample.frame_index,
                         camera_id=camera_id,
                     )
+                    pose_executed = inference_pass(pose_estimator).executed
                     pose_ms = (perf_counter() - pose_started) * 1000.0
                 else:
                     keypoints = []
@@ -565,6 +768,7 @@ def run_ingestion(
                 )
                 phone_ms: float | None = None
                 if phone_stage is not None:
+                    evaluating_rule = phone_coverage
                     tracked, phone_ms = phone_stage.process(
                         frame=sample.original,
                         detections=tracked,
@@ -572,14 +776,22 @@ def run_ingestion(
                         frame_index=sample.frame_index,
                         camera_id=camera_id,
                     )
+                    evaluating_rule = None
                 ppe_ms: float | None = None
                 if ppe_stage is not None:
-                    tracked, ppe_ms = ppe_stage.process(
-                        frame=sample.original,
-                        detections=tracked,
-                        frame_index=sample.frame_index,
-                        camera_id=camera_id,
-                    )
+                    evaluating_rule = ppe_coverage
+                    try:
+                        tracked, ppe_ms = ppe_stage.process(
+                            frame=sample.original,
+                            detections=tracked,
+                            frame_index=sample.frame_index,
+                            camera_id=camera_id,
+                        )
+                    except Exception:
+                        if ppe_rule is not None:
+                            ppe_rule.record_crop_failure(tracked, ppe_coverage)
+                        raise
+                    evaluating_rule = None
                 processing_ms = (perf_counter() - started_frame) * 1000.0
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
                 if preprocess_ms is not None:
@@ -590,6 +802,17 @@ def run_ingestion(
                     stage_timings_ms["phone"] = phone_ms
                 if ppe_ms is not None:
                     stage_timings_ms["ppe"] = ppe_ms
+                if live_metrics is not None:
+                    live_metrics.observe("tracking", tracker_ms)
+                    if pose_ms is not None:
+                        if pose_executed:
+                            live_metrics.count("pose_inference_calls")
+                        pose_stage = "pose_estimator" if pose_executed else "pose_estimator_skipped"
+                        live_metrics.observe(pose_stage, pose_ms)
+                    if phone_ms is not None:
+                        live_metrics.observe("phone", phone_ms)
+                    if ppe_ms is not None:
+                        live_metrics.observe("ppe", ppe_ms)
 
                 frame_result = FrameResult(
                     run_id=run_id,
@@ -603,6 +826,10 @@ def run_ingestion(
                     processing_ms=processing_ms,
                     stage_timings_ms=stage_timings_ms,
                 )
+                inference_valid = detector_pass.executed and detector_pass.usable and not invalid_persons
+                if inference_valid:
+                    runtime.inferred += 1
+                evaluating = False
                 if frames_writer is not None:
                     frames_writer.write(frame_result)
                 if detections_writer is not None:
@@ -631,12 +858,32 @@ def run_ingestion(
                         feature_count += 1
 
                 if event_engine is not None:
-                    observations = [
-                        observation
-                        for rule in rules
-                        for observation in rule.observe(frame_result)
-                    ]
+                    rules_started = perf_counter() if live_metrics is not None else 0.0
+                    evaluating = True
+                    observations = []
+                    for rule in rules:
+                        evidence = runtime.rules[rule.rule_id]
+                        evidence.begin_frame(
+                            untracked=untracked, pose_executed=pose_executed,
+                            inference_valid=inference_valid,
+                        )
+                        for target in evidence.targets.values():
+                            if not inference_valid:
+                                target.count("input_gaps", invalid_persons or 1)
+                            if rule.rule_id == EventType.POSSIBLE_PHONE_USE and invalid_phones:
+                                target.count("input_gaps", invalid_phones)
+                        try:
+                            observations.extend(rule.observe(frame_result, evidence=evidence))
+                        except Exception:
+                            evidence.errors += 1
+                            raise
                     update = event_engine.update(observations, sample.video_time_s)
+                    closed_events.extend(update.closed)
+                    if ppe_coverage.targets:
+                        runtime.ppe_candidates.observe(
+                            observations, update, sample.video_time_s, ppe_coverage,
+                        )
+                    evaluating = False
                     if evidence_manager is not None:
                         evidence_manager.observe(
                             sample.original,
@@ -644,25 +891,39 @@ def run_ingestion(
                             opened=update.opened,
                             active_event_ids=update.active,
                         )
+                    if on_live_event is not None:
+                        pending_live_events.update((event.event_id, event) for event in update.closed)
                     for event in update.closed:
                         if evidence_manager is not None:
                             evidence_manager.mark_closed(event)
-                        closed_events.append(event)
 
-                if annotation_writer is not None:
-                    annotation_writer.write(
-                        annotate_frame(
-                            sample.original,
-                            frame_result,
-                            config.evidence.head_blur,
-                            zones=zone_index,
-                            draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
-                            draw_ppe_boxes=config.output.draw_ppe_boxes,
-                            compact_overlay=config.output.compact_overlay,
-                        )
+                    if evidence_manager is not None and on_live_event is not None:
+                        deliver_live_evidence(evidence_manager.take_ready())
+                    if live_metrics is not None:
+                        live_metrics.observe("rule_evidence", (perf_counter() - rules_started) * 1000)
+
+                if annotation_writer is not None or on_frame is not None:
+                    annotation_started = perf_counter() if live_metrics is not None else 0.0
+                    annotated = annotate_frame(
+                        sample.original,
+                        frame_result,
+                        config.evidence.head_blur,
+                        zones=zone_index,
+                        draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
+                        draw_ppe_boxes=config.output.draw_ppe_boxes,
+                        compact_overlay=config.output.compact_overlay,
                     )
+                    if live_metrics is not None:
+                        live_metrics.observe("annotation", (perf_counter() - annotation_started) * 1000)
+                    if annotation_writer is not None:
+                        annotation_writer.write(annotated)
+                    if on_frame is not None:
+                        on_frame(annotated, frame_result)
 
                 processed_frames += 1
+                runtime.processed_frame(
+                    sample.frame_index, sample.video_time_s, sample.presentation_time_s,
+                )
                 detection_count += len(tracked)
                 pose_count += len(keypoints)
                 tracked_person_ids.update(
@@ -685,10 +946,33 @@ def run_ingestion(
                         else max(peak_rss_mb, current_rss_mb)
                     )
 
+            finalize_started = perf_counter() if live_metrics is not None else 0.0
+            evaluating = True
+            for rule in rules:
+                evidence = runtime.rules[rule.rule_id]
+                if isinstance(rule, InactivityRule):
+                    rule.finish_coverage(evidence)
+                if isinstance(rule, AbsenceRule) and runtime.first_time is not None:
+                    start = mapper.at(runtime.first_time)
+                    end_time = runtime.last_time
+                    if getattr(reader, "termination_reason", None) == "end_of_input":
+                        end_time = (reader.decoded_frames - 1) / reader.metadata.fps
+                    end = mapper.at(end_time)
+                    if start is not None and end is not None:
+                        rule.finish_coverage(evidence, start, end)
             if event_engine is not None:
-                closed_events.extend(event_engine.finalize())
+                remaining = event_engine.finalize()
+                closed_events.extend(remaining)
+                if on_live_event is not None:
+                    pending_live_events.update((event.event_id, event) for event in remaining)
+            evaluating = False
             if evidence_manager is not None:
                 evidence_map = evidence_manager.finalize()
+                if on_live_event is not None:
+                    deliver_live_evidence(evidence_manager.take_ready())
+                    evidence_map.clear()
+            if live_metrics is not None and event_engine is not None:
+                live_metrics.observe("rule_evidence_finalize", (perf_counter() - finalize_started) * 1000)
             if feature_extractor is not None and features_writer is not None:
                 for feature in feature_extractor.finalize():
                     features_writer.write(feature)
@@ -706,8 +990,11 @@ def run_ingestion(
                     events_writer.write(event)
                 exported_events.append(event)
             closed_events = exported_events
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             error = exc
+            evaluation_failed = evaluating
+            if evaluating_rule is not None and isinstance(exc, Exception):
+                evaluating_rule.errors += 1
         finally:
             for writer in (
                 annotation_writer,
@@ -743,33 +1030,59 @@ def run_ingestion(
             "poses": pose_count,
             "feature_windows": feature_count,
             "events": len(closed_events),
-            "evidence_clips": len(evidence_map),
-            "keyframes": sum(len(evidence.keyframe_paths) for evidence in evidence_map.values()),
+            "evidence_clips": len(evidence_map) + delivered_counts["evidence_clips"],
+            "keyframes": (
+                sum(len(evidence.keyframe_paths) for evidence in evidence_map.values())
+                + delivered_counts["keyframes"]
+            ),
             "evidence_pre_roll_frames": int(round(config.evidence.pre_roll_s * effective_fps)),
             "evidence_post_roll_frames": int(round(config.evidence.post_roll_s * effective_fps)),
         }
-        if error is not None:
-            failed = build_manifest(
-                run_id=run_id,
-                loaded_config=loaded_config,
-                video=reader.metadata,
-                target_fps=config.ingestion.target_fps,
-                processed_frames=processed_frames,
-                started_at=started_at,
-                finished_at=utcnow(),
-                timestamp_anchor=anchor,
-                outputs=outputs,
-                counts=counts,
-                status=RunStatus.FAILED,
-                error=str(error),
-                device=device,
-                duration_s=reader.metadata.duration_s or last_video_time_s,
-                models=models or None,
-                peak_rss_mb=peak_rss_mb,
-                camera_motion=camera_motion,
+        blocked = isinstance(error, RuleCoverageBlocked)
+        if blocked:
+            counts["evidence_pre_roll_frames"] = 0
+            counts["evidence_post_roll_frames"] = 0
+            # Keep a prior manifest and reserve the config atomically for concurrent attempts.
+            if (out_dir / "manifest.json").exists():
+                out_dir = Path(mkdtemp(prefix="blocked-", dir=out_dir))
+            try:
+                _write_run_config(loaded_config, out_dir, exclusive=True)
+            except FileExistsError:
+                out_dir = Path(mkdtemp(prefix="blocked-", dir=out_dir))
+                _write_run_config(loaded_config, out_dir, exclusive=True)
+            outputs["config"] = "config.yaml"
+        elif "config" not in outputs:
+            _write_run_config(loaded_config, out_dir)
+            outputs["config"] = "config.yaml"
+        if blocked and not models and injected_models:
+            models = [*configured_models(config, device), *injected_models]
+        if runtime is not None:
+            reader_stop = getattr(reader, "termination_reason", "unknown")
+            termination: CoverageTermination = reader_stop
+            if isinstance(error, KeyboardInterrupt):
+                termination = "cancelled"
+            elif error is not None:
+                termination = (
+                    "decode_exception" if reader_stop == "decode_exception"
+                    else "evaluation_error" if evaluation_failed else "processing_error"
+                )
+            decoded = getattr(reader, "decoded_frames", None)
+            timing = getattr(reader, "coverage_timing", "unknown")
+            expected = (
+                runtime.sampled if reader_stop in {"end_of_input", "interval_limit"}
+                else max_frames if termination == "processing_limit" else None
             )
-            write_manifest(out_dir / "manifest.json", failed)
-            raise error
+            backends = {model.backend for model in models}
+            perception = (
+                "fake" if "fake" in backends else
+                "real_model" if runtime.inferred and backends == {"ultralytics"} else "unverified"
+            )
+            coverage = runtime.finish(
+                termination=termination, decoded=decoded, expected=expected, timing=timing,
+                perception=perception, events=closed_events,
+                reported_source_frames=reader.metadata.frame_count or None,
+                source_verified=reader_stop == "end_of_input",
+            )
 
         manifest = build_manifest(
             run_id=run_id,
@@ -782,22 +1095,49 @@ def run_ingestion(
             timestamp_anchor=anchor,
             outputs=outputs,
             counts=counts,
-            status=RunStatus.COMPLETED,
-            error=None,
+            status=RunStatus.COMPLETED if error is None else RunStatus.FAILED,
+            error=(str(error) or type(error).__name__) if error is not None else None,
             device=device,
             duration_s=reader.metadata.duration_s or last_video_time_s,
             models=models,
             peak_rss_mb=peak_rss_mb,
             camera_motion=camera_motion,
+            rule_coverage=coverage,
         )
         manifest_path = out_dir / "manifest.json"
-        write_manifest(manifest_path, manifest)
-        if config.output.write_db:
+        save_to_db = config.output.write_db and (
+            error is None or (blocked and (repository is None or not repository.read_only))
+        )
+        if error is not None or not save_to_db:
+            write_manifest(manifest_path, manifest)
+        if save_to_db:
             owned = repository is None
-            storage = repository or Repository.from_url(get_settings().effective_database_url)
+            storage = repository
             try:
-                storage.initialize()
-                storage.save_run(manifest, out_dir, events=closed_events, replace=True)
+                pending = staged_manifest(manifest_path, manifest) if error is None else nullcontext()
+                with pending as staged:
+                    if storage is None:
+                        storage = Repository.from_url(get_settings().effective_database_url)
+                    storage.initialize()
+                    storage.save_run(manifest, out_dir, events=closed_events)
+                    if staged is not None:
+                        staged.replace(manifest_path)
+            except (Exception, KeyboardInterrupt) as exc:
+                if runtime is not None and error is None:
+                    failed_coverage = runtime.finish(
+                        termination="cancelled" if isinstance(exc, KeyboardInterrupt) else "processing_error",
+                        decoded=decoded, expected=expected,
+                        timing=timing, perception=perception, events=closed_events,
+                        reported_source_frames=reader.metadata.frame_count or None,
+                        source_verified=reader_stop == "end_of_input",
+                    )
+                    failed = manifest.model_copy(update={
+                        "status": RunStatus.FAILED, "error": str(exc) or type(exc).__name__,
+                        "rule_coverage": failed_coverage,
+                    })
+                    write_manifest(manifest_path, failed)
+                raise
+            else:
                 logger.info(
                     "run persisted",
                     extra={
@@ -809,8 +1149,10 @@ def run_ingestion(
                     },
                 )
             finally:
-                if owned:
+                if owned and storage is not None:
                     storage.dispose()
+        if error is not None:
+            raise error
 
     logger.info(
         "run completed",
@@ -821,7 +1163,7 @@ def run_ingestion(
                 "detections": detection_count,
                 "tracked_persons": len(tracked_person_ids),
                 "events": len(closed_events),
-                "evidence_clips": len(evidence_map),
+                "evidence_clips": len(evidence_map) + delivered_counts["evidence_clips"],
                 "output_dir": str(out_dir),
             }
         },

@@ -6,16 +6,28 @@ SQLite is the default. PostgreSQL is selected with ``DATABASE_URL`` / ``LUMEN_DA
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import stat
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from lumen.config import (
+    _SYSTEM_SYMLINK_STOP_PARENTS,
+    _has_parent_traversal,
+    _has_user_symlink_component,
+    _unnormalized_absolute,
+)
 from lumen.schemas import (
     AuditEntry,
     Event,
@@ -27,7 +39,14 @@ from lumen.schemas import (
     utcnow,
 )
 from lumen.storage.db import Database, ReadOnlyError, StorageError
-from lumen.storage.models import AuditRow, ClipRow, EventRow, MachineStateRow, RunRow
+from lumen.storage.models import (
+    AuditRow,
+    ClipRow,
+    EventRow,
+    EvidenceDeletionOutboxRow,
+    MachineStateRow,
+    RunRow,
+)
 
 
 class DuplicateRunError(StorageError):
@@ -39,7 +58,10 @@ class EventNotFoundError(StorageError):
 
 
 class InvalidReviewError(StorageError):
-    """Raised when a review transition is not allowed."""
+    """Raised when a review decision or its rationale is invalid."""
+
+
+REVIEW_NOTE_MAX_LENGTH = 2000
 
 
 @dataclass(frozen=True)
@@ -89,6 +111,35 @@ class PurgeResult:
 
 
 @dataclass(frozen=True)
+class EvidenceDeletionOutboxEntry:
+    """One transactional outbox entry tracking a pending or completed evidence deletion."""
+
+    outbox_id: int
+    event_id: str
+    run_id: str
+    run_output_dir: str
+    relative_path: str
+    status: str
+    attempts: int
+    last_error: str | None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class EvidenceReconciliationResult:
+    """Counts from processing the evidence deletion outbox."""
+
+    processed: int
+    deleted: int
+    missing_files: int
+    failed: int
+    skipped_referenced: int
+    skipped_unsafe: int
+
+
+@dataclass(frozen=True)
 class RunArtifactPurgeResult:
     """Run files found in preview or removed during an apply."""
 
@@ -134,14 +185,162 @@ def _json_load(value: str | None) -> Any:
     return json.loads(value)
 
 
+class _UnsafeEvidencePathError(ValueError):
+    """Raised when an evidence root or relative path violates confinement or symlink rules."""
+
+
 def _safe_path(root: Path, relative: str) -> Path | None:
+    if not isinstance(relative, str) or not relative or "\x00" in relative:
+        return None
+    if "\x00" in str(root) or "\\" in relative:
+        return None
     candidate = Path(relative)
-    if candidate.is_absolute():
+    if candidate.is_absolute() or relative.startswith("/") or ".." in candidate.parts:
         return None
     resolved = (root / candidate).resolve()
     if not resolved.is_relative_to(root):
         return None
     return resolved
+
+
+def _validate_unnormalized_root(raw_root_str: str) -> Path:
+    if not isinstance(raw_root_str, str) or not raw_root_str.strip() or "\x00" in raw_root_str:
+        raise _UnsafeEvidencePathError("malformed run output directory")
+    raw_root = Path(raw_root_str)
+    if not raw_root.is_absolute():
+        raise _UnsafeEvidencePathError("run output directory must be absolute")
+    if _has_parent_traversal(raw_root):
+        raise _UnsafeEvidencePathError("run output directory must not contain '..' traversal")
+    if raw_root.is_symlink() or _has_user_symlink_component(raw_root):
+        raise _UnsafeEvidencePathError("run output directory or ancestor must not be a symlink")
+    return raw_root
+
+
+def _validate_relative_evidence_path(relative_path: str) -> tuple[str, ...]:
+    if not isinstance(relative_path, str) or not relative_path or "\x00" in relative_path:
+        raise _UnsafeEvidencePathError("malformed or null-byte evidence path")
+    if relative_path.startswith(("/", "\\")) or "\\" in relative_path:
+        raise _UnsafeEvidencePathError("evidence path must be a relative POSIX path")
+    candidate = Path(relative_path)
+    if candidate.is_absolute():
+        raise _UnsafeEvidencePathError("evidence path must be relative")
+    parts = candidate.parts
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise _UnsafeEvidencePathError("evidence path contains unsafe traversal component")
+    return parts
+
+
+def _open_dir_nofollow_existing(directory: Path) -> int:
+    """Open an existing directory without traversing any user-controlled symlinks."""
+    unnormalized = _unnormalized_absolute(directory)
+    if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
+        raise _UnsafeEvidencePathError("directory or ancestor must not be a symlink")
+    if _has_parent_traversal(directory):
+        raise _UnsafeEvidencePathError("directory path must not contain '..' traversal")
+
+    stop_dirs = {
+        *_SYSTEM_SYMLINK_STOP_PARENTS,
+        Path(tempfile.gettempdir()),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    anchor = Path(unnormalized.anchor or "/")
+    remaining_parts: list[str] = []
+    for candidate in (unnormalized, *unnormalized.parents):
+        if candidate in stop_dirs and candidate.exists():
+            anchor = candidate
+            remaining_parts = list(unnormalized.relative_to(anchor).parts)
+            break
+    else:
+        remaining_parts = [part for part in unnormalized.parts if part not in {"", unnormalized.anchor}]
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    if anchor not in stop_dirs:
+        dir_flags |= getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.open(anchor, dir_flags)
+    nofollow_dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        for part in remaining_parts:
+            if part in {"", ".", ".."}:
+                raise _UnsafeEvidencePathError("unsafe traversal component")
+            try:
+                child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise _UnsafeEvidencePathError(
+                        "evidence directory component must not be a symlink or non-directory"
+                    ) from exc
+                raise
+            os.close(cur_fd)
+            cur_fd = child_fd
+        return cur_fd
+    except Exception:
+        os.close(cur_fd)
+        raise
+
+
+def _safe_canonical_evidence_target(run_output_dir: str, relative_path: str) -> Path:
+    """Validate root and relative path without following symlinks, returning canonical target."""
+    raw_root = _validate_unnormalized_root(run_output_dir)
+    parts = _validate_relative_evidence_path(relative_path)
+    cur = raw_root
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise _UnsafeEvidencePathError("evidence path component must not be a symlink")
+    resolved_root = raw_root.resolve()
+    resolved_target = (resolved_root / Path(*parts)).resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise _UnsafeEvidencePathError("evidence path escaped run output directory")
+    return resolved_target
+
+
+def _safe_unlink_evidence(run_output_dir: str, relative_path: str) -> Literal["deleted", "missing"]:
+    """Unlink a confined regular evidence file using ``dir_fd`` and ``O_NOFOLLOW``."""
+    raw_root = _validate_unnormalized_root(run_output_dir)
+    parts = _validate_relative_evidence_path(relative_path)
+    try:
+        cur_fd = _open_dir_nofollow_existing(raw_root)
+    except FileNotFoundError:
+        return "missing"
+
+    nofollow_dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        for part in parts[:-1]:
+            try:
+                child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                return "missing"
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise _UnsafeEvidencePathError(
+                        "evidence parent component must not be a symlink or non-directory"
+                    ) from exc
+                raise
+            os.close(cur_fd)
+            cur_fd = child_fd
+
+        leaf = parts[-1]
+        try:
+            st = os.lstat(leaf, dir_fd=cur_fd)
+        except FileNotFoundError:
+            return "missing"
+        if stat.S_ISLNK(st.st_mode):
+            raise _UnsafeEvidencePathError("refusing to unlink symlinked evidence file")
+        if not stat.S_ISREG(st.st_mode):
+            raise _UnsafeEvidencePathError("evidence target is not a regular file")
+        try:
+            os.unlink(leaf, dir_fd=cur_fd)
+        except FileNotFoundError:
+            return "missing"
+        return "deleted"
+    finally:
+        os.close(cur_fd)
 
 
 def _review_value(event: Event) -> dict[str, Any]:
@@ -218,17 +417,36 @@ class Repository:
     def __init__(self, database: Database, *, read_only: bool | None = None) -> None:
         """Wrap a database engine. Call :meth:`initialize` before use."""
         self._database = database
-        self.read_only = database.read_only if read_only is None else bool(read_only)
+        self.read_only = database.read_only if read_only is None else (database.read_only or bool(read_only))
 
     @classmethod
-    def from_url(cls, database_url: str, *, read_only: bool = False) -> Repository:
+    def from_url(
+        cls,
+        database_url: str,
+        *,
+        read_only: bool = False,
+        sqlite_creator: Callable[[], object] | None = None,
+        sqlite_journal_mode: Literal["WAL", "DELETE"] | None = None,
+    ) -> Repository:
         """Create a repository from a SQLAlchemy database URL."""
-        return cls(Database(database_url, read_only=read_only))
+        return cls(
+            Database(
+                database_url,
+                read_only=read_only,
+                sqlite_creator=sqlite_creator,
+                sqlite_journal_mode=sqlite_journal_mode,
+            )
+        )
 
     @property
     def database_url(self) -> str:
         """The configured SQLAlchemy URL."""
         return self._database.database_url
+
+    @property
+    def database(self) -> Database:
+        """The underlying database handle."""
+        return self._database
 
     def _ensure_writable(self, operation: str) -> None:
         if self.read_only:
@@ -272,13 +490,50 @@ class Repository:
             raise ValueError("every event camera must match the run camera")
         output_dir = Path(output_dir).resolve()
         try:
-            with self._database.session() as session:
+            with self._database.write_session() as session:
                 existing = session.get(RunRow, manifest.run_id)
                 if existing is not None:
                     if not replace:
                         raise DuplicateRunError(f"run already exists: {manifest.run_id}")
                     session.delete(existing)
                     session.flush()
+
+                requested_targets: dict[Path, str] = {}
+                requested_rels: set[str] = set()
+                for event in event_list:
+                    rel_paths: list[str] = []
+                    if event.evidence.clip_path is not None:
+                        rel_paths.append(event.evidence.clip_path)
+                    rel_paths.extend(event.evidence.keyframe_paths)
+                    for rel in rel_paths:
+                        resolved_target = _safe_path(output_dir, rel)
+                        if resolved_target is not None:
+                            requested_targets[resolved_target] = rel
+                            requested_rels.add(rel)
+
+                if requested_rels:
+                    outbox_candidates = session.scalars(
+                        select(EvidenceDeletionOutboxRow).where(
+                            EvidenceDeletionOutboxRow.relative_path.in_(requested_rels),
+                            EvidenceDeletionOutboxRow.status.in_(
+                                ("pending", "failed", "skipped_referenced", "completed")
+                            ),
+                        )
+                    ).all()
+                    for outbox_row in outbox_candidates:
+                        try:
+                            outbox_target = _safe_canonical_evidence_target(
+                                outbox_row.run_output_dir, outbox_row.relative_path
+                            )
+                        except _UnsafeEvidencePathError:
+                            continue
+                        if outbox_target in requested_targets and (
+                            outbox_target.is_symlink() or not outbox_target.is_file()
+                        ):
+                            raise StorageError(
+                                "cannot reference evidence file that was already deleted or is missing: "
+                                f"{outbox_row.relative_path}"
+                            )
 
                 now = _iso(utcnow()) or ""
                 session.add(
@@ -302,10 +557,66 @@ class Repository:
                 for event in event_list:
                     if event.evidence.clip_path is not None:
                         session.add(_clip_row(event, now))
-        except DuplicateRunError:
+        except (DuplicateRunError, StorageError):
             raise
         except SQLAlchemyError as exc:
             raise StorageError(f"cannot persist run {manifest.run_id}: {exc}") from exc
+
+    def finish_live_run(self, manifest: RunManifest, output_dir: Path) -> bool:
+        """Finalize a live run in place, preserving its events, clips, and reviews."""
+        self._ensure_writable("finish_live_run")
+        with self._database.write_session() as session:
+            row = session.get(RunRow, manifest.run_id)
+            if row is None or row.output_dir != output_dir.as_posix():
+                return False
+            previous = RunManifest.model_validate_json(row.manifest_json)
+            if previous.status != RunStatus.RUNNING:
+                return previous == manifest
+            if (
+                previous.camera_id != manifest.camera_id
+                or previous.video_path != manifest.video_path
+                or previous.models != manifest.models
+                or previous.device != manifest.device
+                or previous.started_at != manifest.started_at
+                or previous.timestamp_anchor != manifest.timestamp_anchor
+                or previous.config_hash != manifest.config_hash
+            ):
+                return False
+            row.status = manifest.status.value
+            row.finished_at = _iso(manifest.finished_at) or ""
+            row.processed_frames = manifest.processed_frames
+            row.duration_s = manifest.duration_s
+            row.manifest_json = manifest.model_dump_json()
+        return True
+
+    def append_live_event(
+        self, event: Event, output_dir: Path, publish_evidence: Callable[[], None]
+    ) -> bool:
+        """Write one finalized event while the run is active. Identical retries are safe."""
+        self._ensure_writable("append_live_event")
+        with self._database.write_session() as session:
+            run = session.get(RunRow, event.run_id)
+            if run is None or run.camera_id != event.camera_id:
+                return False
+            if run.output_dir != output_dir.as_posix():
+                return False
+            manifest = RunManifest.model_validate_json(run.manifest_json)
+            if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:
+                return False
+            existing = session.get(EventRow, event.event_id)
+            if existing is not None:
+                previous = Event.model_validate_json(existing.event_json)
+                return previous.model_copy(update={
+                    "review_status": event.review_status,
+                    "review_note": event.review_note,
+                    "reviewed_at": event.reviewed_at,
+                }) == event
+            if run.status != RunStatus.RUNNING.value:
+                return False
+            publish_evidence()
+            session.add(_event_row(event))
+            session.add(_clip_row(event, _iso(utcnow()) or ""))
+        return True
 
     def get_run(self, run_id: str) -> StoredRun | None:
         """Return a persisted run and its output root."""
@@ -420,12 +731,19 @@ class Repository:
         *,
         note: str | None = None,
         actor: str = "local",
+        session_hook: Callable[[Session], None] | None = None,
     ) -> tuple[Event, AuditEntry]:
         """Apply a human review and append an audit row."""
         self._ensure_writable("review_event")
         if review_status is ReviewStatus.PENDING:
             raise InvalidReviewError("review status cannot be set back to pending")
-        with self._database.session() as session:
+        if not isinstance(note, str) or not (note := note.strip()):
+            raise InvalidReviewError("a non-empty review rationale is required")
+        if len(note) > REVIEW_NOTE_MAX_LENGTH:
+            raise InvalidReviewError(
+                f"review rationale must be at most {REVIEW_NOTE_MAX_LENGTH} characters"
+            )
+        with self._database.write_session() as session:
             row = session.get(EventRow, event_id)
             if row is None:
                 raise EventNotFoundError(f"event not found: {event_id}")
@@ -436,13 +754,13 @@ class Repository:
                 {
                     **event.model_dump(),
                     "review_status": review_status,
-                    "review_note": note or None,
+                    "review_note": note,
                     "reviewed_at": reviewed_at,
                 }
             )
             row.event_json = updated.model_dump_json()
             row.review_status = review_status.value
-            row.review_note = note or None
+            row.review_note = note
             row.reviewed_at = _iso(reviewed_at)
             audit = AuditRow(
                 event_id=event_id,
@@ -450,11 +768,13 @@ class Repository:
                 action="review",
                 previous_value=_json_dump(previous),
                 new_value=_json_dump(_review_value(updated)),
-                note=note or None,
+                note=note,
                 actor=actor,
                 created_at=_iso(reviewed_at),
             )
             session.add(audit)
+            if session_hook is not None:
+                session_hook(session)
             session.flush()
             session.refresh(audit)
             return updated, _audit_model(audit)
@@ -514,21 +834,24 @@ class Repository:
         dry_run: bool = False,
         actor: str = "local",
         now: datetime | None = None,
+        session_hook: Callable[[Session], None] | None = None,
     ) -> PurgeResult:
-        """Delete old events and their clip/keyframe files. Returns counts."""
+        """Delete old events, record transactional outbox entries, then reconcile files."""
         self._ensure_writable("purge")
         if older_than_days < 0:
             raise ValueError("older_than_days must be non-negative")
         now = now or utcnow()
         cutoff = now - timedelta(days=older_than_days)
         cutoff_iso = _iso(cutoff) or ""
+        now_iso = _iso(now) or ""
 
         events = 0
         clips = 0
         keyframes = 0
         missing = 0
         unsafe = 0
-        with self._database.session() as session:
+        outbox_rows: list[EvidenceDeletionOutboxRow] = []
+        with self._database.write_session() as session:
             conditions = or_(
                 and_(
                     EventRow.start_timestamp.is_not(None),
@@ -545,7 +868,6 @@ class Repository:
                 run = session.get(RunRow, row.run_id)
                 if run is None:
                     continue
-                root = Path(run.output_dir).resolve()
                 paths: list[str] = []
                 if event.evidence.clip_path is not None:
                     paths.append(event.evidence.clip_path)
@@ -553,20 +875,36 @@ class Repository:
                 paths.extend(event.evidence.keyframe_paths)
                 keyframes += len(event.evidence.keyframe_paths)
                 for relative in paths:
-                    resolved = _safe_path(root, relative)
-                    if resolved is None:
+                    try:
+                        resolved = _safe_canonical_evidence_target(run.output_dir, relative)
+                    except _UnsafeEvidencePathError:
                         unsafe += 1
                         continue
                     if not resolved.is_file():
                         missing += 1
                         continue
                     if not dry_run:
-                        resolved.unlink()
+                        outbox_rows.append(
+                            EvidenceDeletionOutboxRow(
+                                event_id=row.event_id,
+                                run_id=row.run_id,
+                                run_output_dir=run.output_dir,
+                                relative_path=relative,
+                                status="pending",
+                                attempts=0,
+                                last_error=None,
+                                created_at=now_iso,
+                                updated_at=now_iso,
+                                completed_at=None,
+                            )
+                        )
                 if not dry_run:
                     session.delete(row)
                 events += 1
 
             if not dry_run:
+                for outbox_row in outbox_rows:
+                    session.add(outbox_row)
                 summary = {
                     "events": events,
                     "clips": clips,
@@ -585,9 +923,16 @@ class Repository:
                         new_value=_json_dump(summary),
                         note=f"Purged events older than {older_than_days} day(s).",
                         actor=actor,
-                        created_at=_iso(now),
+                        created_at=now_iso,
                     )
                 )
+                if session_hook is not None:
+                    session_hook(session)
+                session.flush()
+
+        # Remove physical files only after the database commit has succeeded.
+        if not dry_run:
+            self.reconcile_evidence_deletions(now=now)
 
         return PurgeResult(
             events=events,
@@ -597,6 +942,174 @@ class Repository:
             unsafe_paths=unsafe,
             dry_run=dry_run,
             cutoff=cutoff,
+        )
+
+    def _referenced_evidence_paths(self, session: Session) -> set[Path]:
+        """Collect all resolved evidence paths currently referenced by active events or clips."""
+        referenced: set[Path] = set()
+        event_rows = session.execute(
+            select(EventRow.event_json, RunRow.output_dir).join(
+                RunRow, EventRow.run_id == RunRow.run_id
+            )
+        ).all()
+        for event_json, output_dir in event_rows:
+            if not isinstance(output_dir, str) or "\x00" in output_dir:
+                continue
+            event = Event.model_validate_json(event_json)
+            root = Path(output_dir).resolve()
+            rel_paths: list[str] = []
+            if event.evidence.clip_path is not None:
+                rel_paths.append(event.evidence.clip_path)
+            rel_paths.extend(event.evidence.keyframe_paths)
+            for rel in rel_paths:
+                resolved = _safe_path(root, rel)
+                if resolved is not None:
+                    referenced.add(resolved)
+
+        clip_rows = session.execute(
+            select(ClipRow.path, RunRow.output_dir).join(
+                RunRow, ClipRow.run_id == RunRow.run_id
+            )
+        ).all()
+        for rel_path, output_dir in clip_rows:
+            if not isinstance(output_dir, str) or "\x00" in output_dir:
+                continue
+            resolved = _safe_path(Path(output_dir).resolve(), rel_path)
+            if resolved is not None:
+                referenced.add(resolved)
+        return referenced
+
+    def list_evidence_deletions(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[EvidenceDeletionOutboxEntry]:
+        """Return outbox records for evidence file deletions, oldest first."""
+        stmt = select(EvidenceDeletionOutboxRow).order_by(EvidenceDeletionOutboxRow.outbox_id).limit(limit)
+        if status is not None:
+            stmt = stmt.where(EvidenceDeletionOutboxRow.status == status)
+        with self._database.session() as session:
+            rows = session.scalars(stmt).all()
+            return [
+                EvidenceDeletionOutboxEntry(
+                    outbox_id=row.outbox_id,
+                    event_id=row.event_id,
+                    run_id=row.run_id,
+                    run_output_dir=row.run_output_dir,
+                    relative_path=row.relative_path,
+                    status=row.status,
+                    attempts=row.attempts,
+                    last_error=row.last_error,
+                    created_at=_parse_iso(row.created_at) or utcnow(),
+                    updated_at=_parse_iso(row.updated_at) or utcnow(),
+                    completed_at=_parse_iso(row.completed_at),
+                )
+                for row in rows
+            ]
+
+    def reconcile_evidence_deletions(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 500,
+    ) -> EvidenceReconciliationResult:
+        """Idempotently execute pending/failed/re-evaluatable evidence deletions from the outbox.
+
+        Acquires a serialized write transaction (``BEGIN IMMEDIATE`` on SQLite,
+        transaction-level advisory lock on PostgreSQL) around each reference check,
+        confined ``dir_fd``/``O_NOFOLLOW`` physical unlink, and outbox completion commit so
+        concurrent ``save_run()`` writers can never observe or commit a reference to an
+        evidence file that is being or has been deleted.
+        """
+        self._ensure_writable("reconcile_evidence_deletions")
+        now_dt = now or utcnow()
+        now_iso = _iso(now_dt) or ""
+
+        eligible_statuses = ("pending", "failed", "skipped_referenced")
+        with self._database.session() as session:
+            candidate_ids = list(
+                session.scalars(
+                    select(EvidenceDeletionOutboxRow.outbox_id)
+                    .where(EvidenceDeletionOutboxRow.status.in_(eligible_statuses))
+                    .order_by(EvidenceDeletionOutboxRow.outbox_id)
+                    .limit(limit)
+                ).all()
+            )
+
+        processed = 0
+        deleted = 0
+        missing_files = 0
+        failed = 0
+        skipped_referenced = 0
+        skipped_unsafe = 0
+
+        for outbox_id in candidate_ids:
+            with self._database.write_session() as session:
+                row = session.get(EvidenceDeletionOutboxRow, outbox_id)
+                if row is None or row.status not in eligible_statuses:
+                    continue
+                processed += 1
+
+                try:
+                    canonical_target = _safe_canonical_evidence_target(
+                        row.run_output_dir, row.relative_path
+                    )
+                except _UnsafeEvidencePathError as exc:
+                    skipped_unsafe += 1
+                    row.status = "skipped_unsafe"
+                    row.attempts += 1
+                    row.last_error = str(exc)
+                    row.updated_at = now_iso
+                    row.completed_at = now_iso
+                    continue
+
+                referenced = self._referenced_evidence_paths(session)
+                if canonical_target in referenced:
+                    skipped_referenced += 1
+                    row.status = "skipped_referenced"
+                    row.attempts += 1
+                    row.last_error = "evidence path is still referenced by an active event"
+                    row.updated_at = now_iso
+                    row.completed_at = None
+                    continue
+
+                try:
+                    outcome = _safe_unlink_evidence(row.run_output_dir, row.relative_path)
+                except _UnsafeEvidencePathError as exc:
+                    skipped_unsafe += 1
+                    row.status = "skipped_unsafe"
+                    row.attempts += 1
+                    row.last_error = str(exc)
+                    row.updated_at = now_iso
+                    row.completed_at = now_iso
+                    continue
+                except OSError as exc:
+                    failed += 1
+                    row.status = "failed"
+                    row.attempts += 1
+                    row.last_error = str(exc)
+                    row.updated_at = now_iso
+                    row.completed_at = None
+                    continue
+
+                if outcome == "deleted":
+                    deleted += 1
+                else:
+                    missing_files += 1
+                row.status = "completed"
+                row.attempts += 1
+                row.last_error = None
+                row.updated_at = now_iso
+                row.completed_at = now_iso
+
+        return EvidenceReconciliationResult(
+            processed=processed,
+            deleted=deleted,
+            missing_files=missing_files,
+            failed=failed,
+            skipped_referenced=skipped_referenced,
+            skipped_unsafe=skipped_unsafe,
         )
 
     def purge_run_artifacts(
@@ -700,14 +1213,20 @@ class Repository:
             rows = session.scalars(stmt).all()
             return [MachineStateRecord.model_validate_json(row.record_json) for row in rows]
 
-    def clear_all(self) -> int:
+    def clear_all(
+        self,
+        *,
+        session_hook: Callable[[Session], None] | None = None,
+    ) -> int:
         """Delete all persisted runs, events, clips, audit entries, and telemetry rows."""
         self._ensure_writable("clear_all")
-        with self._database.session() as session:
+        with self._database.write_session() as session:
             deleted_runs = int(session.scalar(select(func.count()).select_from(RunRow)) or 0)
             session.execute(delete(ClipRow))
             session.execute(delete(AuditRow))
             session.execute(delete(EventRow))
             session.execute(delete(MachineStateRow))
             session.execute(delete(RunRow))
+            if session_hook is not None:
+                session_hook(session)
             return deleted_runs

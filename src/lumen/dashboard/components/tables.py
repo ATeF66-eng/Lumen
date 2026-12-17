@@ -18,6 +18,7 @@ __all__ = ["data_table", "selectable_table"]
 
 ColumnConfig = Mapping[str, Any]
 Height = int | Literal["auto", "content", "stretch"] | None
+_MARKDOWN_ESCAPES = str.maketrans({character: f"\\{character}" for character in "\\`*_[]<>|~"})
 
 
 def data_table(
@@ -34,6 +35,7 @@ def data_table(
     ),
     empty_tone: str = "neutral",
     alt: str = "Data table",
+    wrap: bool = False,
 ) -> bool:
     """Render a DataFrame, or an empty state when there is nothing to show.
 
@@ -47,6 +49,7 @@ def data_table(
         empty_description: Explanation of why the table is empty.
         empty_tone: Semantic tone for the empty state.
         alt: Accessible name for the dataframe.
+        wrap: Use a read-only table with wrapping cells for concise operational data.
 
     Returns:
         ``True`` when a data table was rendered, ``False`` when an empty state
@@ -56,6 +59,20 @@ def data_table(
     if data is None or data.empty:
         empty_state(empty_title, empty_description, tone=empty_tone)
         return False
+
+    if wrap:
+        # The static table treats string cells as Markdown. Keep stored labels literal.
+        literal_cells = data.map(
+            lambda value: value.translate(_MARKDOWN_ESCAPES) if isinstance(value, str) else value
+        )
+        with st.container(key=key):
+            st.table(
+                literal_cells,
+                hide_index=hide_index,
+                height=height if isinstance(height, int) else "content",
+                alt=alt,
+            )
+        return True
 
     st.dataframe(
         data,

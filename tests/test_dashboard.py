@@ -8,14 +8,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from streamlit.testing.v1 import AppTest
 
 from lumen.config import get_settings
 from lumen.dashboard.data import (
+    OVERVIEW_REVIEW_TARGET_KEY,
+    RunLocationNames,
     artifact_path,
     discover_workstation_configs,
     discover_zone_configs,
+    event_display_title,
     event_label,
+    event_location_label,
     event_time_label,
     format_confidence,
     frame_latency_summary,
@@ -23,12 +28,13 @@ from lumen.dashboard.data import (
     load_movement_features,
     redact_database_url,
     review_counts,
+    run_location_names,
     run_processing_fps,
     safe_artifact,
 )
 from lumen.dashboard.registry import EXPECTED_PAGE_COUNT, PAGES, validate_pages
 from lumen.demo import DemoResult, run_demo
-from lumen.schemas import ReviewStatus
+from lumen.schemas import EventType, ReviewStatus
 from lumen.storage import Repository, StoredRun
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
@@ -45,6 +51,74 @@ def test_formatting_keeps_missing_values_explicit() -> None:
     assert format_confidence(0.876) == "0.88"
     assert event_time_label(event) == "video 0.0s"
     assert "no track" in event_label(event)
+
+
+def test_observation_titles_and_location_fallbacks() -> None:
+    for event_type, label in (
+        (EventType.UNEXPECTED_ABSENCE, "Unexpected workstation absence"),
+        (EventType.POSSIBLE_PHONE_USE, "Possible phone use"),
+        (EventType.ZONE_ENTRY, "Zone entry observation"),
+    ):
+        assert event_display_title(event_type) == label
+
+    names = RunLocationNames({"zone-a": "Snapshot zone"}, {"station-a": "Snapshot station"})
+    event = make_event(zone_id="zone-a").model_copy(update={"workstation_id": "station-a"})
+    for updates, expected in (
+        (
+            {"params": {"zone_name": " Recorded zone ", "workstation_name": "Recorded station"}},
+            "Recorded zone",
+        ),
+        (
+            {"params": {"zone_name": " ", "workstation_name": "Assembly station A"}},
+            "Assembly station A",
+        ),
+        ({"params": {"zone_name": 1}}, "Snapshot zone"),
+        ({"zone_id": None, "params": {}}, "Snapshot station"),
+        (
+            {"zone_id": "unknown", "workstation_id": "unknown", "params": {}},
+            "Location not recorded",
+        ),
+        ({"zone_id": None, "workstation_id": None, "params": {}}, "Location not recorded"),
+        (
+            {"zone_id": None, "workstation_id": None, "params": {"scope": "camera_wide"}},
+            "Camera-wide",
+        ),
+    ):
+        assert event_location_label(event.model_copy(update=updates), names) == expected
+
+
+def test_location_resolution_uses_only_matching_run_snapshots(tmp_path: Path) -> None:
+    output = tmp_path / "run"
+    output.mkdir()
+    manifest = make_manifest()
+    config = yaml.safe_load(DEMO_CONFIG.read_text())
+    config["context"]["zones_file"] = "zones.yaml"
+    config["context"]["workstation_files"] = ["station.yaml", "../current.yaml"]
+    (output / "config.yaml").write_text(yaml.safe_dump(config))
+    zone = {
+        "id": "zone-a",
+        "name": "Snapshot zone",
+        "camera_id": manifest.camera_id,
+        "kind": "restricted",
+        "resolution": [100, 100],
+        "polygon": [[0, 0], [20, 0], [20, 20]],
+    }
+    zones = {"camera_id": manifest.camera_id, "resolution": [100, 100], "zones": [zone]}
+    (output / "zones.yaml").write_text(yaml.safe_dump(zones))
+    profile = {
+        "id": "station-a",
+        "name": "Snapshot station",
+        "camera_id": manifest.camera_id,
+        "zone_ids": ["zone-a"],
+    }
+    (output / "station.yaml").write_text(yaml.safe_dump(profile))
+    (tmp_path / "current.yaml").write_text(yaml.safe_dump({**profile, "id": "current"}))
+    run = StoredRun(manifest=manifest, output_dir=output)
+    assert run_location_names(run) == RunLocationNames(
+        {"zone-a": "Snapshot zone"}, {"station-a": "Snapshot station"}
+    )
+    (output / "zones.yaml").write_text(yaml.safe_dump({**zones, "camera_id": "other"}))
+    assert run_location_names(run).zones == {}
 
 
 def test_safe_artifact_rejects_traversal_and_absolute_paths(tmp_path: Path) -> None:
@@ -220,6 +294,9 @@ def _open_demo_dashboard(
     *,
     page_path: str | None = "app_pages/events_review.py",
 ) -> tuple[AppTest, str, DemoResult]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
     result = run_demo(
         config_path=DEMO_CONFIG,
         output_dir=tmp_path / "demo",
@@ -229,11 +306,11 @@ def _open_demo_dashboard(
     assert total == 3
     assert all(event.review_status is ReviewStatus.PENDING for event in events)
 
-    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
-    get_settings.cache_clear()
     at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
     if page_path is not None:
         at = at.switch_page(page_path).run(timeout=60)
+        if page_path == "app_pages/events_review.py":
+            at.selectbox(key="run_selector").select(result.run.run_id).run(timeout=60)
     return at, events[0].event_id, result
 
 
@@ -429,7 +506,7 @@ def test_padded_rationale_is_trimmed_and_widget_displays_stored_value(
         _element_with_key(at.selectbox, "status_filter").select("all").run(timeout=60)
 
         note_area = _review_note_element(at, event_id)
-        assert note_area.max_chars == 2000
+        assert "2000 characters after trimming" in note_area.help
         note_area.set_value(padded_note).run(timeout=60)
         assert not at.exception
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
@@ -458,12 +535,14 @@ def test_dashboard_review_note_respects_api_character_limit(
     try:
         at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
         note_area = _review_note_element(at, event_id)
-        assert note_area.max_chars == 2000
-
-        note_area.set_value("x" * 2000).run(timeout=60)
+        note_area.set_value("x" * 2001).run(timeout=60)
+        _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
-        assert len(note_area.value) == 2000
+        assert "2000 characters" in at.error[0].value
+        assert repository.list_audit(event_id) == []
+        assert _element_with_key(at.selectbox, "event_selector").value == event_id
 
+        _review_note_element(at, event_id).set_value(" " + "x" * 2000 + " ").run(timeout=60)
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
     finally:
@@ -480,26 +559,33 @@ def test_review_queue_paginates_and_returns_to_last_available_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events = [make_event(event_id=f"event-{index:02}") for index in range(51)]
-    seed_run(repository, tmp_path / "run", events)
+    seed_run(repository, tmp_path / "run", events, recorded_ml=True)
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
     try:
         at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         at.switch_page("app_pages/events_review.py").run(timeout=60)
         assert not at.exception
-        assert len(at.dataframe[0].value) == 50
+        assert len(at.table[0].value) == 50
         assert next(button for button in at.button if button.label == "Previous page").disabled
 
         next(button for button in at.button if button.label == "Next page").click().run(timeout=60)
+        assert at.session_state["events_review_offset"] == 50
+        _element_with_key(at.selectbox, "status_filter").select("all").run(timeout=60)
+        assert at.session_state["events_review_offset"] == 0
+        assert len(at.table[0].value) == 50
+        _element_with_key(at.selectbox, "status_filter").select("pending").run(timeout=60)
+        next(button for button in at.button if button.label == "Next page").click().run(timeout=60)
         assert not at.exception
-        assert len(at.dataframe[0].value) == 1
+        assert len(at.table[0].value) == 1
         assert next(button for button in at.button if button.label == "Next page").disabled
         assert _element_with_key(at.selectbox, "event_selector").value == "event-50"
 
         _review_note_element(at, "event-50").set_value("Candidate verified.").run(timeout=60)
         _element_with_key(at.button, "review_confirmed").click().run(timeout=60)
         assert not at.exception
-        assert len(at.dataframe[0].value) == 50
+        assert len(at.table[0].value) == 50
         assert _element_with_key(at.selectbox, "event_selector").value == "event-49"
     finally:
         get_settings.cache_clear()
@@ -511,61 +597,175 @@ def test_overview_and_events_review_render_brand_kit_and_kpis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     try:
-        at, _, _ = _open_demo_dashboard(
-            tmp_path, repository, monkeypatch, page_path=None
-        )
+        at, _, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch, page_path=None)
         assert not at.exception
 
         overview_html = " ".join(element.value for element in at.html)
-        assert "kai-hero" in overview_html
+        assert 'class="kai-hero"' not in overview_html
         assert "data:image/png;base64," in overview_html
-        assert "Lumen Human Intelligence Engine" in overview_html
         assert "Overview" in overview_html
+        assert overview_html.count("<h1") == 1
         assert "kai-footer" in overview_html
+        assert "No recorded ML analyses available" in " ".join(element.value for element in at.subheader)
 
         markdown_text = " ".join(element.value for element in at.markdown)
         assert "--lumen-blue" in markdown_text
         assert "--kai-color-background" in markdown_text
         assert "Database: ok" in markdown_text
 
-        overview_metrics = [metric.label for metric in at.metric]
-        for expected in (
-            "Recorded runs",
-            "Cameras observed",
-            "Pending candidates",
-            "Reviewed outcomes",
-        ):
-            assert expected in overview_metrics
-        assert len(at.dataframe) == 2
+        assert {metric.label: metric.value for metric in at.metric} == {
+            "Pending review": "0",
+            "Reviewed outcomes": "0",
+            "Recorded video sources analyzed": "0",
+        }
+        assert _element_with_key(at.button, "overview_review_cta").label == "Open Events & Review"
+        assert not at.table
+        assert at.expander[0].label == "Recent analyses"
 
         at = at.switch_page("app_pages/events_review.py").run(timeout=60)
+        assert at.selectbox(key="run_selector").value is None
+        at.selectbox(key="run_selector").select("demo").run(timeout=60)
         assert not at.exception
+        assert "Illustrative workflow scenario" in at.warning[0].value
         events_html = " ".join(element.value for element in at.html)
         assert "Events &amp; Review" in events_html
         assert "triggering-rule-detail" in events_html
         assert "No review actions yet" in events_html
 
-        review_metrics = [metric.label for metric in at.metric]
-        for expected in (
-            "Run candidates",
-            "Pending review",
-            "Reviewed outcomes",
-            "Run throughput",
-            "Confidence",
-            "Temporary track",
-            "Zone",
-            "Start time",
-        ):
-            assert expected in review_metrics
-        assert len(at.dataframe) == 1
-        assert len(at.dataframe[0].value) == 3
+        assert {metric.label: metric.value for metric in at.metric} == {
+            "Pending review": "3",
+            "Reviewed outcomes": "0",
+            "Run candidates": "3",
+        }
+        assert len(at.dataframe) == 0
+        assert len(at.table[0].value) == 3
+        assert at.table[0].value["Observation"].str.startswith("▸ ").sum() == 1
+        assert "Observed at 2026-01-01" in " ".join(element.value for element in at.markdown)
+        assert all(
+            expander.label != "Technical & pipeline details" for expander in at.expander
+        )
 
         page_elements = list(at.main)
         queue = next(heading for heading in at.subheader if heading.value == "Candidate events")
-        evidence_clip = at.get("video")[0]
+        evidence_clip = next(
+            element for element in at.caption
+            if element.value == "Sign in with a Lumen account to view this evidence."
+        )
+        assert not at.get("video")
         summary = next(metric for metric in at.metric if metric.label == "Run candidates")
+        header = next(element for element in at.html if "Events &amp; Review" in element.value)
+        assert page_elements.index(header) < page_elements.index(
+            _element_with_key(at.selectbox, "run_selector")
+        )
+        assert page_elements.index(summary) < page_elements.index(queue)
         assert page_elements.index(queue) < page_elements.index(evidence_clip)
-        assert page_elements.index(evidence_clip) < page_elements.index(summary)
+    finally:
+        get_settings.cache_clear()
+
+
+def test_overview_handoff_resets_filters_and_selects_exact_observation(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_run(repository, tmp_path / "other", [make_event(event_id="other")])
+    linked = [
+        make_event(event_id=event_id, run_id="linked", event_type=event_type, zone_id=zone_id)
+        for event_id, event_type, zone_id in (
+            ("first", EventType.ZONE_ENTRY, "line-a"),
+            ("target", EventType.POSSIBLE_PHONE_USE, "line-b"),
+        )
+    ]
+    seed_run(repository, tmp_path / "linked", linked, run_id="linked")
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at.session_state[OVERVIEW_REVIEW_TARGET_KEY] = ("linked", "target")
+        at.session_state["type_filter"] = "unexpected_absence"
+        at.session_state["status_filter"] = "dismissed"
+        at.session_state["zone_filter"] = "line-b"
+        at.session_state["events_review_offset"] = 50
+        at.switch_page("app_pages/events_review.py").run(timeout=60)
+        assert not at.exception
+        assert _element_with_key(at.selectbox, "run_selector").value == "linked"
+        assert at.session_state["run_selector_selection"] == "linked"
+        assert _element_with_key(at.selectbox, "event_selector").value == "target"
+        assert _element_with_key(at.selectbox, "status_filter").value == "pending"
+        assert _element_with_key(at.selectbox, "type_filter").value == "all"
+        assert _element_with_key(at.selectbox, "zone_filter").value == "all"
+        assert at.session_state["events_review_offset"] == 0
+        assert (
+            at.table[0].value["Observation"].str.startswith("▸ Possible phone use").sum() == 1
+        )
+        assert {metric.label: metric.value for metric in at.metric}["Run candidates"] == "2"
+
+        _element_with_key(at.selectbox, "event_selector").select("first").run(timeout=60)
+        assert (
+            at.table[0].value["Observation"].str.startswith("▸ Zone entry observation").sum()
+            == 1
+        )
+        _element_with_key(at.selectbox, "zone_filter").select("line-b").run(timeout=60)
+        assert len(at.table[0].value) == 1
+        assert _element_with_key(at.selectbox, "event_selector").value == "target"
+        _element_with_key(at.selectbox, "zone_filter").select("all").run(timeout=60)
+        _element_with_key(at.selectbox, "type_filter").select("possible_phone_use").run(timeout=60)
+        assert _element_with_key(at.selectbox, "event_selector").value == "target"
+        assert len(at.table[0].value) == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_overview_filters_preview_and_counts_once_across_runs(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_run(repository, tmp_path / "run-a", [make_event(event_id="reviewed")], recorded_ml=True)
+    seed_run(
+        repository,
+        tmp_path / "run-b",
+        [make_event(event_id="pending", run_id="run-b", camera_id="camera-b")],
+        run_id="run-b",
+        camera_id="camera-b",
+        recorded_ml=True,
+    )
+    repository.review_event("reviewed", ReviewStatus.UNCERTAIN, note="Evidence obscured.")
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
+    list_events = Repository.list_events
+    aggregate = Repository.review_counts_by_type
+    calls = []
+
+    def record_preview(self, filters):
+        calls.append(("preview", filters.run_id, filters.review_status))
+        return list_events(self, filters)
+
+    def record_counts(self, *, run_id=None):
+        calls.append(("aggregate", run_id))
+        return aggregate(self, run_id=run_id)
+
+    monkeypatch.setattr(Repository, "list_events", record_preview)
+    monkeypatch.setattr(Repository, "review_counts_by_type", record_counts)
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        assert not at.exception
+        assert [row["Camera"] for row in at.table[0].value.to_dict("records")] == ["camera-b"]
+        assert {metric.label: metric.value for metric in at.metric} == {
+            "Pending review": "1",
+            "Reviewed outcomes": "1",
+            "Recorded video sources analyzed": "2",
+        }
+        assert calls == [
+            ("aggregate", "run-1"), ("aggregate", "run-b"),
+            ("preview", "run-1", ReviewStatus.PENDING),
+            ("preview", "run-b", ReviewStatus.PENDING),
+        ]
+
+        repository.review_event("pending", ReviewStatus.DISMISSED, note="Reviewed second camera.")
+        at.run(timeout=60)
+        assert not at.exception
+        assert _element_with_key(at.button, "overview_review_cta").label == "Open Events & Review"
+        assert not at.table
+        assert len(at.dataframe) == 1
     finally:
         get_settings.cache_clear()
 
@@ -575,12 +775,13 @@ def test_all_eight_pages_render_with_demo_data_and_empty_repository(
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
     try:
         empty_at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         assert not empty_at.exception
-        assert "No runs yet" in " ".join(element.value for element in empty_at.html)
+        assert "No runs recorded" in " ".join(element.value for element in empty_at.html)
 
         for page in PAGES[1:]:
             empty_at = empty_at.switch_page(f"app_pages/{page.module_name}.py").run(timeout=60)
@@ -592,11 +793,11 @@ def test_all_eight_pages_render_with_demo_data_and_empty_repository(
         assert not at.exception
 
         expected_snippets = {
-            "live_monitoring": ("Live RTSP ingestion not connected",),
-            "detection_tracking": ("Detection &amp; Tracking", "detections.jsonl"),
-            "events_review": ("Events &amp; Review", "triggering-rule-detail"),
-            "zones_workstations": ("Zones &amp; Workstations", "Browser zone editing unavailable"),
-            "analytics_reports": ("Analytics &amp; Reports", "Report archive not connected"),
+            "live_monitoring": ("Live feed unavailable",),
+            "detection_tracking": ("Detection &amp; Tracking",),
+            "events_review": ("Events &amp; Review",),
+            "zones_workstations": ("Zones &amp; Workstations",),
+            "analytics_reports": ("Analytics &amp; Reports",),
             "system_health": ("System Health", "Live camera connection telemetry unavailable"),
             "settings_access": ("Settings &amp; Access", "Access roles not configured"),
         }
@@ -608,16 +809,61 @@ def test_all_eight_pages_render_with_demo_data_and_empty_repository(
                     *(element.value for element in at.html),
                     *(element.value for element in at.subheader),
                     *(element.value for element in at.caption),
+                    *(element.value for element in at.info),
                 ]
             )
             for snippet in snippets:
                 assert snippet in rendered_text, f"{module_name} missing expected text: {snippet}"
 
         at = at.switch_page("app_pages/events_review.py").run(timeout=60)
+        at.selectbox(key="run_selector").select("demo").run(timeout=60)
         _element_with_key(at.selectbox, "status_filter").select("confirmed").run(timeout=60)
         assert not at.exception
         assert "No events match the current filters" in " ".join(el.value for el in at.html)
         assert any(metric.label == "Run candidates" for metric in at.metric)
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_system_health_distinguishes_ingestion_configuration_from_camera_connectivity(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.setenv("LUMEN_LIVE_INGESTION_ENABLED", str(enabled).lower())
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at = at.switch_page("app_pages/system_health.py").run(timeout=60)
+        assert not at.exception
+        rendered = " ".join(element.value for element in (*at.html, *at.markdown))
+        state = "configured" if enabled else "disabled"
+        assert f"Live event ingestion: {state}" in rendered
+        assert "Worker and camera reachability are unmonitored here." in rendered
+        assert "offline Phase 1" not in rendered
+    finally:
+        get_settings.cache_clear()
+
+
+def test_repository_outage_shows_generic_error(
+    monkeypatch: pytest.MonkeyPatch, repository: Repository
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
+
+    def fail_ping(self: Repository) -> None:
+        raise RuntimeError("internal database diagnostic")
+
+    monkeypatch.setattr(Repository, "ping", fail_ping)
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        assert not at.exception
+        assert [item.value for item in at.error] == [
+            "Database unavailable. Check the dashboard repository connection."
+        ]
+        assert not at.metric
     finally:
         get_settings.cache_clear()
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from lumen.config import PoseConfig
-from lumen.perception.base import PerceptionError
+from lumen.perception.base import InferencePass, PerceptionError
 from lumen.perception.detector import (
     apply_precision_args,
     model_content_version,
@@ -147,6 +147,15 @@ class YoloPoseEstimator:
         """Identity of the loaded pose checkpoint."""
         return self._model_info
 
+    @property
+    def keypoint_visibilities(self) -> dict[str, float]:
+        """Advertise COCO keypoints when the loaded pose head provides confidence."""
+        model_config = getattr(getattr(self._model, "model", None), "yaml", None) or {}
+        shape = model_config.get("kpt_shape") or ()
+        if getattr(self._model, "task", None) == "pose" and tuple(shape) == (len(COCO_KEYPOINT_NAMES), 3):
+            return dict.fromkeys(COCO_KEYPOINT_NAMES, 1.0)
+        return {}
+
     def estimate(
         self,
         frame: np.ndarray,
@@ -157,6 +166,7 @@ class YoloPoseEstimator:
     ) -> list[Keypoints]:
         """Run pose inference on one native frame and associate results to tracked persons."""
         del frame_index, camera_id
+        self.last_inference_pass = InferencePass(False, False)
         if not any(
             detection.class_name == "person" and detection.track_id is not None
             for detection in detections
@@ -175,6 +185,7 @@ class YoloPoseEstimator:
             half=self._half,
             use_quantize=self._use_quantize,
         )
+        self.last_inference_pass = InferencePass(True, False)
         results = self._model.predict(**predict_args)
         if not results:
             return []
@@ -195,6 +206,7 @@ class YoloPoseEstimator:
                 self._warned_missing_confidence = True
             kconf = np.zeros(kxy.shape[:2], dtype=float)
         else:
+            self.last_inference_pass = InferencePass(True, True)
             kconf = confidence.detach().cpu().numpy()
 
         poses: list[PoseObservation] = []

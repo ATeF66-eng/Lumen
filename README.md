@@ -79,9 +79,15 @@ pose-assisted verification for low-confidence person boxes. A3 adds phone-only t
 passes, temporal confirmation, and size plausibility for `possible_phone_use`.
 Completed runs are persisted when `output.write_db` is true (the default).
 
+When `LUMEN_DEMO_MODE` is unset, Lumen defaults to `"public"` (read-only synthetic demonstration
+mode) and refuses local pipeline runs, writes, and API startup. For local evaluation, runs, and
+review, set `LUMEN_DEMO_MODE=normal` (on bash/zsh: `export LUMEN_DEMO_MODE=normal`) and optionally
+point `LUMEN_DATABASE_URL` and `LUMEN_OUTPUT_DIR` at an isolated local directory.
+
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
 ```powershell
+$env:LUMEN_DEMO_MODE = "normal"
 lumen demo --output-dir outputs/demo --force
 ```
 
@@ -94,9 +100,13 @@ workstation profile declares a stationary task, so the worker standing still nev
 windows. Evidence clips and keyframes are written with head blur applied. The demo run is also
 persisted to the database.
 
-Review the demo in a browser:
+Review the demo in a browser (`LUMEN_DEMO_MODE=normal` must remain set in the shell; for
+unauthenticated loopback-only API testing without RBAC or API keys, also opt in explicitly with
+`LUMEN_ALLOW_INSECURE_LOCAL_API=1`, or see [docs/AUTH.md](docs/AUTH.md) for per-user RBAC):
 
 ```powershell
+$env:LUMEN_DEMO_MODE = "normal"
+$env:LUMEN_ALLOW_INSECURE_LOCAL_API = "1"   # loopback-only local dev without API credentials
 lumen serve --host 127.0.0.1 --port 8000
 # interactive API docs: http://127.0.0.1:8000/docs
 
@@ -105,9 +115,9 @@ lumen dashboard --port 8501
 ```
 
 Both surfaces read the same local database. Open a candidate, inspect its clip and keyframes, then
-choose Confirm, Dismiss, or Uncertain. Dashboard reviews require a non-empty rationale for all three
-actions; the API note remains optional under the existing API contract. Reviews are append-only audit
-transitions; the event starts `pending` and is never auto-confirmed.
+choose Confirm, Dismiss, or Uncertain. Dashboard, API, and repository reviews require a rationale
+of 1–2000 characters after trimming. Each accepted decision records the rationale and actor in the
+append-only audit history. Events start as `pending` and require a human decision.
 
 Run a real recording with zones:
 
@@ -616,6 +626,7 @@ startup; there is no migration tool in Phase 1. Back up the database before chan
 ### Review API
 
 ```powershell
+$env:LUMEN_DEMO_MODE = "normal"
 lumen serve --host 127.0.0.1 --port 8000
 ```
 
@@ -625,18 +636,22 @@ Interactive documentation is at `http://127.0.0.1:8000/docs`. Endpoints:
 - `GET /events` - filter by `date` (UTC), `camera_id`, `zone_id`, `event_type`, `review_status`,
   `run_id`, with `limit` and `offset`.
 - `GET /events/{event_id}` - full candidate event with evidence references.
-- `PATCH /events/{event_id}/review` - set `confirmed`, `dismissed`, or `uncertain`, with an
-  optional note. Each change appends an audit row; `pending` cannot be set through the API.
+- `PATCH /events/{event_id}/review` - set `confirmed`, `dismissed`, or `uncertain` with a
+  required string `note` of 1–2000 characters after trimming. An invalid note returns HTTP `422`.
+  Each accepted decision appends an audit row with the trimmed note and actor.
 - `GET /events/{event_id}/audit` - append-only review history for one event.
 - `GET /clips/{clip_id}` - evidence clip. Only files under the registered run output directory
   are served; traversal and absolute paths are rejected.
 - `GET /health` - liveness plus a database ping.
 
-Set `LUMEN_API_KEY` to require an `X-API-Key` header on every endpoint except `/health`. When the
-key is unset, the API is open only on a loopback bind address; `lumen serve` refuses a non-loopback
-host such as `0.0.0.0` and prints an error before starting. The audit actor is `api` when a key is
-configured and `local` otherwise. `POST /runs` always registers the run under
-`LUMEN_OUTPUT_DIR/<run_id>`; clients cannot choose another output root.
+The API requires authentication by default: per-user bearer tokens (`LUMEN_AUTH_ENABLED=1` with
+`LUMEN_AUTH_SECRET`) or static keys such as `LUMEN_API_KEY`. There is no implicit unauthenticated
+ADMIN fallback. For loopback-only local development without credentials, opt in explicitly with
+`LUMEN_ALLOW_INSECURE_LOCAL_API=1`; it is disabled by default and rejected in production/container
+profiles, on non-loopback hosts or binds, and when proxy headers are trusted. `lumen serve` refuses a
+non-loopback host such as `0.0.0.0` unless authentication is configured. The audit actor is `api`
+for static-key access and the authenticated username for per-user sessions. `POST /runs` always
+registers the run under `LUMEN_OUTPUT_DIR/<run_id>`; clients cannot choose another output root.
 
 ### Review dashboard
 
@@ -664,13 +679,19 @@ scores.
 
 ### Deploying the dashboard
 
+To run the authenticated dashboard and API together on one host, see the
+[Lumen Docker Compose guide](docs/DEPLOYMENT_COMPOSE.md).
+
 The dashboard is a long-running Streamlit server, not a Vercel-compatible serverless app. The free
 read-only public synthetic demo runs on Streamlit Community Cloud at
 <https://lumen-demo.streamlit.app>. A CPU-only `Dockerfile`, a Render blueprint, and a Fly.io
-configuration are included for the full review dashboard on Render/Fly/Railway. Full hosted
-deployments require `LUMEN_DASHBOARD_PASSWORD`; durable runs and authored zones also need a
-persistent volume for `/data`. The public demo accepts no uploads, reviews, or zone writes. See
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+configuration are included for the full review dashboard on Render/Fly/Railway. Authenticated
+hosted deployments use per-user RBAC: set `LUMEN_AUTH_ENABLED=1` with a strong `LUMEN_AUTH_SECRET`,
+and provision the first administrator via `LUMEN_BOOTSTRAP_ADMIN_USERNAME` plus a password/password
+file (first start only) or `lumen auth bootstrap-admin`. The legacy shared
+`LUMEN_DASHBOARD_PASSWORD` remains only for local compatibility. Durable runs and authored zones
+also need a persistent volume for `/data`. The public demo accepts no uploads, reviews, or zone
+writes. See [docs/AUTH.md](docs/AUTH.md) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ### Evaluation
 

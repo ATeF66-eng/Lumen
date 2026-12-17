@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from lumen.config import get_settings
 from lumen.eval.annotations import (
     load_coco_ground_truth,
     load_event_annotations,
@@ -115,6 +116,11 @@ def evaluate_run(
 
     if include_reviews and repository is None:
         raise EvalError("include_reviews requires a database repository")
+    if include_reviews and repository is not None and get_settings().is_public_demo and not repository.read_only:
+        raise EvalError(
+            "Evaluation review queries require a read-only repository in public "
+            "demonstration mode."
+        )
     reviews = (
         evaluate_reviews(repository, run_id=manifest.run_id)
         if include_reviews and repository is not None
@@ -139,6 +145,11 @@ def evaluate_run(
 
 def write_report(result: EvaluationResult, out_path: Path) -> Path:
     """Render and write a Markdown report with explicit UTF-8 and LF newlines."""
+    if get_settings().is_public_demo:
+        raise EvalError(
+            "Writing evaluation reports is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for offline evaluation."
+        )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = render_report(result)

@@ -2,8 +2,13 @@
 # Change `app` to a globally unique name before `fly launch`/`fly deploy`.
 # Create the volume first:
 #   fly volumes create lumen_data --size 10 --region iad
-# Set the dashboard password as a secret:
-#   fly secrets set LUMEN_DASHBOARD_PASSWORD="replace-with-a-long-random-password"
+# Per-user RBAC is the production default. Set the signing secret and one-time
+# bootstrap administrator as secrets (never commit them):
+#   fly secrets set LUMEN_AUTH_SECRET="<at-least-32-random-characters>"
+#   fly secrets set LUMEN_BOOTSTRAP_ADMIN_USERNAME="admin"
+#   fly secrets set LUMEN_BOOTSTRAP_ADMIN_PASSWORD="<one-time-strong-password>"
+# Remove or unset the bootstrap password secret after the first successful start;
+# the administrator is never recreated or reset.
 
 app = "lumen-dashboard"
 primary_region = "iad"
@@ -17,7 +22,9 @@ primary_region = "iad"
   YOLO_CONFIG_DIR = "/data/ultralytics"
   MAX_UPLOAD_MB = "200"
   PORT = "8501"
-  LUMEN_REQUIRE_DASHBOARD_AUTH = "1"
+  LUMEN_DEMO_MODE = "normal"
+  LUMEN_DEPLOYMENT_PROFILE = "production"
+  LUMEN_AUTH_ENABLED = "1"
   LUMEN_ALLOW_HEAD_BLUR_DISABLE = "0"
 
 [http_service]

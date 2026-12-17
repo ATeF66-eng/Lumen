@@ -1,0 +1,44 @@
+{
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+(upstream) {
+	header X-Content-Type-Options nosniff
+	reverse_proxy {args[0]} {
+		health_uri {args[1]}
+		health_interval 5s
+		health_timeout 3s
+		header_up -Forwarded
+		header_up -X-Real-IP
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 30s
+		}
+	}
+}
+
+{$DASHBOARD_SITE:http://dashboard.localhost} {
+	# Streamlit allows 200 MiB per file. Leave room for multipart headers.
+	request_body {
+		max_size 201MiB
+	}
+	import upstream dashboard:8501 /_stcore/health
+}
+
+{$API_SITE:http://api.localhost} {
+	@live_upload path /live/runs/*/events /live/runs/*/finish
+	@other_api not path /live/runs/*/events /live/runs/*/finish
+	request_body @live_upload {
+		max_size 32MiB
+	}
+	request_body @other_api {
+		max_size 1MiB
+	}
+	import upstream api:8000 /health
+}

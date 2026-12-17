@@ -18,12 +18,14 @@ from lumen.perception.stitching import TrackStitcher
 from lumen.perception.tracker import BotSortTracker, ByteTrackTracker
 
 
-def build_detector(config: DetectorConfig) -> Detector:
+def build_detector(
+    config: DetectorConfig, *, allowed_missing_classes: frozenset[str] = frozenset()
+) -> Detector:
     """Create the configured detector backend."""
     if config.backend == "fake":
         return FakeDetector()
     if config.backend == "yolo":
-        return YoloDetector(config)
+        return YoloDetector(config, allowed_missing_classes=allowed_missing_classes)
     raise PerceptionError(f"unknown detector backend: {config.backend!r}")
 
 

@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
 import os
 import re
+import stat
+import tempfile
+from collections.abc import Callable, MutableMapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pydantic import ValidationError
 
 from lumen.config import (
+    _SYSTEM_SYMLINK_STOP_PARENTS,
     ConfigError,
     LoadedConfig,
+    _has_parent_traversal,
+    _has_user_symlink_component,
+    _unnormalized_absolute,
     get_settings,
     load_config,
     load_preset,
@@ -64,12 +77,284 @@ def find_repo_root(start: Path | None = None) -> Path:
 
 def sanitize_upload_filename(filename: str) -> str:
     """Return a traversal-free filename keeping an allowed video extension."""
-    raw_name = Path(filename.replace("\\", "/")).name
+    cleaned = filename.replace("\x00", "").replace("\\", "/")
+    raw_name = Path(cleaned).name
     stem = _SAFE_NAME_RE.sub("_", Path(raw_name).stem).strip("._") or "uploaded_video"
     suffix = Path(raw_name).suffix.lower()
     if suffix not in _ALLOWED_SUFFIXES:
         suffix = ".mp4"
     return f"{stem}{suffix}"
+
+
+@dataclass(frozen=True)
+class PersistedUpload:
+    """Metadata for one exclusively persisted uploaded video file."""
+
+    upload_id: str
+    path: Path
+    original_name: str
+    safe_name: str
+    size_bytes: int
+    sha256: str
+
+
+def upload_content_signature(
+    name: str,
+    data: bytes,
+    *,
+    file_id: str | None = None,
+) -> str:
+    """Return a content-aware upload signature that never keys only on name and size."""
+    safe_name = sanitize_upload_filename(name)
+    digest = hashlib.sha256(data).hexdigest()
+    parts = [safe_name, str(len(data)), digest]
+    if file_id:
+        parts.append(str(file_id))
+    return ":".join(parts)
+
+
+def _open_uploads_dir_fd(target_dir: Path, *, create: bool = True) -> tuple[int, Path]:
+    """Open ``target_dir`` component-by-component without following any user symlinks."""
+    raw_str = str(target_dir)
+    if "\x00" in raw_str:
+        raise ValueError("uploads directory path must not contain null bytes")
+    if _has_parent_traversal(target_dir):
+        raise ValueError("uploads directory path must not contain '..' traversal")
+    try:
+        unnormalized = _unnormalized_absolute(target_dir)
+    except ConfigError as exc:
+        raise ValueError(str(exc)) from exc
+    if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
+        raise ValueError("uploads directory and its ancestors must not be symlinks")
+
+    stop_dirs = {
+        *_SYSTEM_SYMLINK_STOP_PARENTS,
+        Path(tempfile.gettempdir()),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    anchor = Path(unnormalized.anchor or "/")
+    remaining_parts: list[str] = []
+    for candidate in (unnormalized, *unnormalized.parents):
+        if candidate in stop_dirs and candidate.exists():
+            anchor = candidate
+            remaining_parts = list(unnormalized.relative_to(anchor).parts)
+            break
+    else:
+        remaining_parts = [part for part in unnormalized.parts if part not in {"", unnormalized.anchor}]
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    if anchor not in stop_dirs:
+        dir_flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        cur_fd = os.open(anchor, dir_flags)
+    except OSError as exc:
+        raise ValueError(f"uploads directory anchor is inaccessible: {exc}") from exc
+
+    nofollow_dir_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        for part in remaining_parts:
+            if part in {"", ".", ".."}:
+                raise ValueError("uploads directory contains unsafe traversal component")
+            try:
+                child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=cur_fd)
+                try:
+                    child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise ValueError("uploads directory or ancestor must not be a symlink") from exc
+                    if exc.errno == errno.ENOTDIR:
+                        raise ValueError("uploads path component is not a directory") from exc
+                    raise ValueError(f"cannot open uploads directory component: {exc}") from exc
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError("uploads directory or ancestor must not be a symlink") from exc
+                if exc.errno == errno.ENOTDIR:
+                    raise ValueError("uploads path component is not a directory") from exc
+                raise ValueError(f"cannot open uploads directory component: {exc}") from exc
+            os.close(cur_fd)
+            cur_fd = child_fd
+        return cur_fd, unnormalized
+    except Exception:
+        os.close(cur_fd)
+        raise
+
+
+def persist_uploaded_file(
+    name: str,
+    data: bytes,
+    *,
+    uploads_dir: Path | None = None,
+) -> PersistedUpload:
+    """Persist uploaded video bytes exclusively with a unique upload id and mode 0600."""
+    target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
+    dir_fd, unnormalized_dir = _open_uploads_dir_fd(target_dir, create=True)
+    try:
+        dir_stat = os.fstat(dir_fd)
+        if not stat.S_ISDIR(dir_stat.st_mode):
+            raise ValueError("uploads path is not a directory")
+        dir_identity = (dir_stat.st_dev, dir_stat.st_ino)
+        resolved_dir = unnormalized_dir.resolve()
+        if not resolved_dir.is_dir():
+            raise ValueError("uploads path is not a directory")
+
+        safe_name = sanitize_upload_filename(name)
+        digest = hashlib.sha256(data).hexdigest()
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+
+        for _ in range(16):
+            try:
+                cur_lstat = os.lstat(unnormalized_dir)
+            except OSError as exc:
+                raise ValueError("uploads directory disappeared before file creation") from exc
+            if stat.S_ISLNK(cur_lstat.st_mode) or (cur_lstat.st_dev, cur_lstat.st_ino) != dir_identity:
+                raise ValueError("uploads directory changed or became a symlink before upload")
+
+            upload_id = uuid4().hex[:16]
+            filename = f"{stamp}_{upload_id}_{safe_name}"
+            candidate = resolved_dir / filename
+            if candidate.parent != resolved_dir or not candidate.is_relative_to(resolved_dir):
+                raise ValueError("unsafe upload destination path")
+            try:
+                fd = os.open(filename, flags, 0o600, dir_fd=dir_fd)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError("upload destination must not be a symlink") from exc
+                raise
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                post_lstat = os.lstat(unnormalized_dir)
+                if stat.S_ISLNK(post_lstat.st_mode) or (post_lstat.st_dev, post_lstat.st_ino) != dir_identity:
+                    raise ValueError("uploads directory was replaced during upload")
+            except Exception:
+                with contextlib.suppress(OSError):
+                    os.unlink(filename, dir_fd=dir_fd)
+                raise
+            return PersistedUpload(
+                upload_id=upload_id,
+                path=candidate,
+                original_name=name,
+                safe_name=safe_name,
+                size_bytes=len(data),
+                sha256=digest,
+            )
+
+        raise RuntimeError("could not allocate a unique upload filename after repeated collisions")
+    finally:
+        os.close(dir_fd)
+
+
+def cleanup_uploaded_file(
+    upload_path: Path,
+    *,
+    uploads_dir: Path | None = None,
+) -> bool:
+    """Safely remove a persisted upload inside ``uploads_dir`` without following symlinks."""
+    raw_str = str(upload_path)
+    if "\x00" in raw_str or _has_parent_traversal(upload_path):
+        raise ValueError("refusing to clean up unsafe upload path")
+    if upload_path.is_symlink() or _has_user_symlink_component(upload_path):
+        raise ValueError("refusing to clean up symlinked upload file")
+
+    target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
+    try:
+        dir_fd, _unnormalized = _open_uploads_dir_fd(target_dir, create=False)
+    except FileNotFoundError:
+        return False
+    try:
+        dir_stat = os.fstat(dir_fd)
+        try:
+            parent_lstat = os.lstat(upload_path.parent)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(parent_lstat.st_mode) or (parent_lstat.st_dev, parent_lstat.st_ino) != (
+            dir_stat.st_dev,
+            dir_stat.st_ino,
+        ):
+            raise ValueError("upload file is outside the verified uploads directory")
+
+        try:
+            file_lstat = os.lstat(upload_path.name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(file_lstat.st_mode):
+            raise ValueError("refusing to clean up symlinked upload file")
+        if not stat.S_ISREG(file_lstat.st_mode):
+            raise ValueError("refusing to clean up non-regular upload path")
+        os.unlink(upload_path.name, dir_fd=dir_fd)
+        return True
+    finally:
+        os.close(dir_fd)
+
+
+def commit_validated_upload(
+    session_state: MutableMapping[str, Any],
+    *,
+    name: str,
+    data: bytes,
+    sig: str,
+    uploads_dir: Path | None = None,
+    sig_key: str,
+    path_key: str,
+    id_key: str,
+    mirror_keys: tuple[tuple[str, str, str], ...] = (),
+    persist_fn: Callable[..., PersistedUpload] = persist_uploaded_file,
+    validator: Callable[[Path], VideoMetadata] | None = None,
+) -> tuple[Path, VideoMetadata]:
+    """Persist, decode-validate, and only then commit an upload to session state.
+
+    If decoding/validation fails, the newly created upload file is safely removed
+    and the previous valid session-state selection is preserved intact.
+    """
+    target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
+    validate_fn = validator or probe_uploaded_video
+
+    saved_raw = session_state.get(path_key)
+    if session_state.get(sig_key) == sig and isinstance(saved_raw, str):
+        saved_path = Path(saved_raw)
+        if (
+            "\x00" not in saved_raw
+            and not _has_parent_traversal(saved_path)
+            and not saved_path.is_symlink()
+            and not _has_user_symlink_component(saved_path)
+            and saved_path.is_file()
+        ):
+            meta = validate_fn(saved_path)
+            for m_sig, m_path, m_id in mirror_keys:
+                session_state[m_sig] = sig
+                session_state[m_path] = saved_raw
+                if id_key in session_state:
+                    session_state[m_id] = session_state[id_key]
+            return saved_path, meta
+
+    persisted = persist_fn(name, data, uploads_dir=target_dir)
+    try:
+        meta = validate_fn(persisted.path)
+    except Exception:
+        cleanup_uploaded_file(persisted.path, uploads_dir=target_dir)
+        raise
+
+    session_state[sig_key] = sig
+    session_state[path_key] = str(persisted.path)
+    session_state[id_key] = persisted.upload_id
+    for m_sig, m_path, m_id in mirror_keys:
+        session_state[m_sig] = sig
+        session_state[m_path] = str(persisted.path)
+        session_state[m_id] = persisted.upload_id
+    return persisted.path, meta
 
 
 def discover_run_configs(repo_root: Path | None = None) -> list[Path]:
@@ -179,6 +464,7 @@ def prepare_uploaded_config(
     zones_path: Path | None = loaded.zones_path
     workstations = loaded.workstations
     workstation_paths = loaded.workstation_paths
+    autofit_excluded_zones_json = None
 
     if zones_choice == "__none__":
         zones_override = None
@@ -192,17 +478,28 @@ def prepare_uploaded_config(
         raw_zones = read_zones_file(chosen)
         zones_override = _rebind_zones(raw_zones, resolved_cam_id)
         zones_path = chosen
-        workstations = ()
-        workstation_paths = ()
+        zone_ids = {zone.id for zone in zones_override.zones}
+        retained = [
+            (profile, path)
+            for profile, path in zip(workstations, workstation_paths, strict=True)
+            if zone_ids.issuperset(profile.zone_ids)
+        ]
+        workstations = tuple(profile for profile, _ in retained)
+        workstation_paths = tuple(path for _, path in retained)
         data["camera"]["resolution"] = list(zones_override.resolution)
         data["context"]["zones_file"] = str(chosen)
-        data["context"]["workstation_files"] = []
+        data["context"]["workstation_files"] = [str(path) for path in workstation_paths]
 
     if zones_override is not None and zones_override.camera_id != resolved_cam_id:
         zones_override = _rebind_zones(zones_override, resolved_cam_id)
+    if resolved_cam_id != loaded.config.camera.id:
+        workstations = tuple(
+            profile.model_copy(update={"camera_id": resolved_cam_id}) for profile in workstations
+        )
 
     if auto_match_resolution and video_resolution is not None:
         if zones_override is not None and tuple(zones_override.resolution) != video_resolution:
+            autofit_excluded_zones_json = zones_override.model_dump_json()
             notes.append(
                 f"Skipped zones {zones_path.name if zones_path else ''} "
                 f"({zones_override.resolution[0]}x{zones_override.resolution[1]}) because uploaded "
@@ -241,7 +538,10 @@ def prepare_uploaded_config(
         workstations=workstations,
         workstation_paths=workstation_paths,
     )
-    return rebuilt, notes
+    return replace(
+        rebuilt,
+        autofit_excluded_zones_json=autofit_excluded_zones_json,
+    ), notes
 
 
 def execute_uploaded_run(
@@ -258,6 +558,11 @@ def execute_uploaded_run(
     pose_estimator: PoseEstimator | None = None,
 ) -> RunResult:
     """Execute the Lumen pipeline on an uploaded clip and persist results to ``repository``."""
+    if get_settings().is_public_demo:
+        raise ConfigError(
+            "Uploaded pipeline runs are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
     anchor = (
         None
         if start_time

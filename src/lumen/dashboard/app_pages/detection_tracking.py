@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.rbac import Permission
+from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     kpi_row,
@@ -14,21 +16,25 @@ from lumen.dashboard.components import (
 )
 from lumen.dashboard.components.tables import data_table
 from lumen.dashboard.data import (
+    RunSource,
     artifact_path,
     detection_class_summary,
     format_wall_clock,
-    is_synthetic_run,
     load_detections,
     load_movement_features,
+    model_display_name,
+    run_source,
+    run_source_notice,
 )
 from lumen.dashboard.registry import PAGES
-from lumen.dashboard.runtime import active_run, load_repository, render_run_selector
+from lumen.dashboard.runtime import load_repository, render_run_selector
 
 PAGE = next(page for page in PAGES if page.slug == "detection-tracking")
 
 
 def render() -> None:
     """Render the Detection & Tracking page from run JSONL artifacts."""
+    require_dashboard_access(Permission.RUNS_READ)
     repository = load_repository()
     runs = repository.list_runs(limit=200)
 
@@ -43,50 +49,44 @@ def render() -> None:
         )
         render_standard_section(
             "Person and object detections",
-            "Persisted detections from `detections.jsonl`.",
+            "Objects detected in video frames.",
             empty_title="No detection records yet",
             empty_message=(
-                "Run `lumen demo` or `lumen run` to generate detections and temporary track "
+                "Process a recording to generate detections and temporary track "
                 "records."
             ),
             empty_tone="info",
-            eyebrow="Perception artifacts",
+            eyebrow="Video detections",
             key="detection_tracking_no_runs",
         )
         render_standard_section(
             "Movement feature windows",
-            "Sliding-window movement features from `features.jsonl`.",
+            "Movement and posture across short time windows.",
             empty_title="No movement feature windows",
             empty_message=(
-                "Track IDs are temporary and per-run; movement windows appear once a run writes "
-                "`features.jsonl`."
+                "Movement windows appear when sufficient tracking data is available."
             ),
             eyebrow="Features",
             key="detection_tracking_no_features",
         )
         return
 
-    selected_run = render_run_selector(
-        runs,
-        key="detection_tracking_run_selector",
-        label="Active run",
-    ) or active_run(runs)
-    assert selected_run is not None
-    manifest = selected_run.manifest
-    synthetic = is_synthetic_run(selected_run)
-
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="Synthetic demo artifacts" if synthetic else "Recorded run artifacts",
-        status_tone="warning" if synthetic else "success",
-        notice=(
-            "Track IDs are temporary and scoped to a single run and camera; "
-            "they are never person identities or cross-camera tracks."
-        ),
+        notice="Temporary track IDs follow a detection within one run. A person may receive more than one ID.",
         show_logo=True,
     )
+    selected_run = render_run_selector(
+        runs, key="detection_tracking_run_selector", label="Analysis",
+    )
+    if selected_run is None:
+        st.info("Select an analysis to inspect detections and movement.")
+        return
+    manifest = selected_run.manifest
+    if run_source(selected_run) is not RunSource.RECORDED_ML:
+        st.warning(run_source_notice(selected_run))
 
     detections_path = artifact_path(selected_run, manifest.outputs.get("detections"))
     features_path = artifact_path(selected_run, manifest.outputs.get("features"))
@@ -105,12 +105,12 @@ def render() -> None:
                 "Temporary tracks",
                 value=counts.get("tracked_persons"),
                 context="Per-run temporary track references.",
-                unavailable_reason="Track count unavailable in manifest.",
+                unavailable_reason="This analysis did not record a track count.",
             ),
             KpiCard(
                 "Poses / phones / PPE",
-                value=f"{counts.get('poses', 0)} / {counts.get('phones', 0)} / {counts.get('ppe', 0)}",
-                context="Manifest perception counts for this run.",
+                value=" / ".join(str(counts.get(name, "—")) for name in ("poses", "phones", "ppe")),
+                context="Recorded detections and pose outputs. Coverage varies by model and frame.",
             ),
             KpiCard(
                 "Feature windows",
@@ -160,14 +160,14 @@ def render() -> None:
             key="detection_summary_table",
             empty_title="No detections match filters",
             empty_description=(
-                "Adjust the detection class or temporary track filter, or verify `detections.jsonl` exists."
+                "Adjust the detection class or temporary track filter."
             ),
             alt="Detection counts and confidence summary by class",
         )
 
     with panel(
         "Persisted detections",
-        eyebrow="detections.jsonl",
+        eyebrow="Frame observations",
         description="Frame-level object detections and temporary track associations.",
         key="detection_records_panel",
     ):
@@ -175,17 +175,17 @@ def render() -> None:
             {
                 "Frame": item.frame_index,
                 "Video time (s)": round(item.video_time_s, 2),
-                "Timestamp": format_wall_clock(item.timestamp),
+                "Timestamp": format_wall_clock(item.timestamp) if item.timestamp else "—",
                 "Class": item.class_name,
                 "Confidence": round(item.confidence, 3),
-                "Track": "n/a" if item.track_id is None else str(item.track_id),
-                "Stitched from": "n/a" if item.stitched_from is None else str(item.stitched_from),
+                "Track": "—" if item.track_id is None else str(item.track_id),
+                "Stitched from": "—" if item.stitched_from is None else str(item.stitched_from),
                 "Phone confirmed": (
                     f"{item.phone_confirmation.hits}/{item.phone_confirmation.window} ({item.phone_confirmation.mode})"
                     if item.phone_confirmation is not None
-                    else "no"
+                    else "—"
                 ),
-                "Model": item.model.name,
+                "Model": model_display_name(item.model.name),
             }
             for item in filtered_detections[:500]
         ]
@@ -197,7 +197,7 @@ def render() -> None:
             },
             key="detection_records_table",
             empty_title="No detection records",
-            empty_description="No matching detection rows were found in `detections.jsonl`.",
+            empty_description="No matching frame observations were found.",
             alt="Persisted detection records for the selected run",
         )
         if total_detections > len(detections):
@@ -212,7 +212,7 @@ def render() -> None:
     ]
     with panel(
         "Temporary track movement features",
-        eyebrow="features.jsonl",
+        eyebrow="Movement over time",
         description=(
             "Windowed kinematic and posture observations derived from tracked boxes and COCO-17 "
             "keypoints. These are physical motion descriptors, never worker productivity scores."
@@ -227,21 +227,21 @@ def render() -> None:
                 "Frames": item.frame_count,
                 "Pose frames": item.pose_frame_count,
                 "Keypoint visibility": (
-                    None
+                    "—"
                     if item.visibility_coverage is None
-                    else round(item.visibility_coverage, 2)
+                    else f"{item.visibility_coverage:.2f}"
                 ),
                 "Centroid speed (px/s)": (
-                    None
+                    "—"
                     if item.centroid_speed_px_s is None
-                    else round(item.centroid_speed_px_s, 2)
+                    else f"{item.centroid_speed_px_s:.2f}"
                 ),
                 "Norm. displacement": (
-                    None
+                    "—"
                     if item.normalized_keypoint_displacement is None
-                    else round(item.normalized_keypoint_displacement, 3)
+                    else f"{item.normalized_keypoint_displacement:.3f}"
                 ),
-                "Posture": item.posture.value,
+                "Posture": "Undetermined" if item.posture.value == "unknown" else item.posture.value.title(),
             }
             for item in filtered_features[:500]
         ]
@@ -250,7 +250,7 @@ def render() -> None:
             key="movement_features_table",
             empty_title="No movement feature windows",
             empty_description=(
-                "No movement features match the selected track or `features.jsonl` was not emitted for this run."
+                "This analysis has no recorded movement windows for the current selection."
             ),
             alt="Sliding-window movement features for temporary tracks",
         )
@@ -258,6 +258,9 @@ def render() -> None:
             st.caption(
                 f"Loaded first {len(features)} of {total_features} movement feature windows."
             )
+
+    with st.expander("Model and processing details"):
+        st.json([model.model_dump(mode="json") for model in manifest.models])
 
 
 if __name__ == "__main__":

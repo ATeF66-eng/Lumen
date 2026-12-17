@@ -41,6 +41,7 @@ def test_validate_demo_pages_includes_feature_map() -> None:
 def test_feature_map_apptest_renders_and_filters(
     repository: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
     try:
@@ -53,11 +54,11 @@ def test_feature_map_apptest_renders_and_filters(
         assert "Feature Map" in html_text
         assert {"Implemented", "Prototype", "Simulated (Demo)", "Planned"} <= metric_labels
         assert "Simulated (Demo)" in markdown_text
-        assert len(at.dataframe) >= 1
+        assert len(at.table) >= 1
 
         status_sel = next(s for s in at.selectbox if s.key == "demo_feature_status_filter")
         at = status_sel.select("planned").run(timeout=60)
         assert not at.exception
-        assert len(at.dataframe) >= 1
+        assert len(at.table) >= 1
     finally:
         get_settings.cache_clear()

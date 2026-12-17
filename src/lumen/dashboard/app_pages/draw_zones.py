@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 import lumen.dashboard.zone_editor as zone_editor
-from lumen.config import get_settings
+from lumen.auth.rbac import Permission
+from lumen.config import _has_user_symlink_component, get_settings
 from lumen.context.zones import ZoneError, read_zones_file, write_zones_file
+from lumen.dashboard.auth import (
+    get_dashboard_auth_service,
+    require_backend_permission,
+    require_dashboard_access,
+)
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -23,9 +28,12 @@ from lumen.dashboard.components import (
 )
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.upload_runner import (
-    DEFAULT_UPLOADS_DIR,
+    commit_validated_upload,
+    default_uploads_dir,
     find_repo_root,
-    sanitize_upload_filename,
+    persist_uploaded_file,
+    probe_uploaded_video,
+    upload_content_signature,
 )
 from lumen.dashboard.zone_canvas_component import mount_zone_drawer
 from lumen.dashboard.zone_editor import (
@@ -42,22 +50,15 @@ PAGE = next(page for page in TOOL_PAGES if page.slug == "draw-zones")
 
 _UPLOAD_SIG_KEY = "draw_zones_upload_sig"
 _UPLOAD_PATH_KEY = "draw_zones_upload_path"
+_UPLOAD_ID_KEY = "draw_zones_upload_id"
 _SEED_NONCE_KEY = "draw_zones_seed_nonce"
 _SEED_ZONES_KEY = "draw_zones_seed_zones"
 _FLASH_KEY = "draw_zones_flash"
 
 
-def _save_upload(name: str, payload: bytes) -> Path:
-    DEFAULT_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    safe = sanitize_upload_filename(name)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    out = (DEFAULT_UPLOADS_DIR / f"{stamp}_{safe}").resolve()
-    out.write_bytes(payload)
-    return out
-
-
 def render() -> None:
     """Render the interactive browser Zone Drawing page."""
+    auth_ctx = require_dashboard_access(Permission.ZONES_WRITE, allow_public_demo=True)
     if get_settings().is_public_demo:
         render_page_header(
             PAGE.title,
@@ -112,23 +113,48 @@ def render() -> None:
                 key="draw_zones_uploader",
             )
             if uploaded is not None:
-                sig = f"{uploaded.name}:{uploaded.size}"
-                existing_up = st.session_state.get(_UPLOAD_PATH_KEY)
-                if st.session_state.get(_UPLOAD_SIG_KEY) != sig or not (
-                    isinstance(existing_up, str) and Path(existing_up).is_file()
-                ):
-                    saved = _save_upload(uploaded.name, uploaded.getvalue())
-                    st.session_state[_UPLOAD_SIG_KEY] = sig
-                    st.session_state[_UPLOAD_PATH_KEY] = str(saved)
-                    st.session_state["upload_run_saved_path"] = str(saved)
-                    st.session_state["upload_run_file_sig"] = sig
+                payload = uploaded.getvalue()
+                sig = upload_content_signature(
+                    uploaded.name,
+                    payload,
+                    file_id=getattr(uploaded, "file_id", None),
+                )
+                try:
+                    commit_validated_upload(
+                        st.session_state,
+                        name=uploaded.name,
+                        data=payload,
+                        sig=sig,
+                        uploads_dir=default_uploads_dir(),
+                        sig_key=_UPLOAD_SIG_KEY,
+                        path_key=_UPLOAD_PATH_KEY,
+                        id_key=_UPLOAD_ID_KEY,
+                        mirror_keys=(
+                            (
+                                "upload_run_file_sig",
+                                "upload_run_saved_path",
+                                "upload_run_upload_id",
+                            ),
+                        ),
+                        persist_fn=persist_uploaded_file,
+                        validator=probe_uploaded_video,
+                    )
+                except (VideoError, ValueError, OSError) as exc:
+                    st.error(f"Could not decode uploaded video: {exc}")
 
         available_videos = zone_editor.discover_source_videos(repo_root)
         active_upload_raw = st.session_state.get("upload_run_saved_path")
-        if isinstance(active_upload_raw, str) and Path(active_upload_raw).is_file():
-            up_path = Path(active_upload_raw).resolve()
-            if up_path not in available_videos:
-                available_videos.insert(0, up_path)
+        if isinstance(active_upload_raw, str):
+            active_upload_path = Path(active_upload_raw)
+            if (
+                "\x00" not in active_upload_raw
+                and not active_upload_path.is_symlink()
+                and not _has_user_symlink_component(active_upload_path)
+                and active_upload_path.is_file()
+            ):
+                up_path = active_upload_path.resolve()
+                if up_path not in available_videos:
+                    available_videos.insert(0, up_path)
 
         with src_cols[1]:
             if not available_videos:
@@ -315,15 +341,31 @@ def render() -> None:
                 width="stretch",
             ):
                 try:
+                    require_backend_permission(auth_ctx, Permission.ZONES_WRITE)
                     zones_file = build_zones_file_from_raw(
                         camera_id=camera_id,
                         resolution=(native_w, native_h),
                         raw_zones=drawn_zones,
                     )
                     write_zones_file(dest_path, zones_file)
-                except (ZoneError, ValueError, OSError) as exc:
+                except (ZoneError, ValueError, OSError, PermissionError) as exc:
                     st.error(f"Cannot save zones YAML: {exc}")
                 else:
+                    if auth_ctx.is_authenticated:
+                        auth_service = get_dashboard_auth_service()
+                        if auth_service is not None and not auth_service.read_only:
+                            auth_service.record_audit_event(
+                                actor=auth_ctx,
+                                action="config.zones_saved",
+                                outcome="success",
+                                target_type="zones",
+                                target_id=dest_path.name,
+                                metadata={
+                                    "camera_id": camera_id,
+                                    "zone_count": len(zones_file.zones),
+                                },
+                                fail_closed=False,
+                            )
                     st.session_state["draw_zones_last_saved"] = str(dest_path)
                     st.session_state[_SEED_ZONES_KEY] = zones_to_serializable(zones_file.zones)
                     st.session_state[_FLASH_KEY] = (

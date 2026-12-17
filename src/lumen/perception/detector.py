@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from lumen.config import DetectorConfig, HalfPrecision
-from lumen.perception.base import PerceptionError
+from lumen.perception.base import InferencePass, PerceptionError
 from lumen.perception.filters import minimum_detection_confidence
 from lumen.schemas import Detection, ModelInfo
 
@@ -130,6 +130,7 @@ class YoloDetector:
         config: DetectorConfig,
         *,
         require_all_classes: bool = True,
+        allowed_missing_classes: frozenset[str] = frozenset(),
     ) -> None:
         """Load the configured checkpoint lazily through Ultralytics."""
         self._device = resolve_device(config.device)
@@ -141,6 +142,7 @@ class YoloDetector:
         self._iou = config.iou
         self._imgsz = config.imgsz
         self._max_det = config.max_det
+        self.last_inference_pass = InferencePass(False, False)
         self._classes = list(config.classes)
 
         try:
@@ -156,23 +158,20 @@ class YoloDetector:
             raise PerceptionError(f"could not load detector model {config.model!r}: {exc}") from exc
 
         names = _class_map(self._model.names)
+        # Classification checkpoints expose labels but cannot produce detection boxes.
+        if getattr(self._model, "task", "detect") not in {"detect", "pose", "segment"}:
+            names = {}
         if require_all_classes:
-            missing = [name for name in self._classes if name not in names]
+            missing = [
+                name for name in self._classes if name not in names and name not in allowed_missing_classes
+            ]
             if missing:
                 available = ", ".join(sorted(names)) or "none"
                 raise PerceptionError(
                     f"detector model {config.model!r} does not expose configured classes "
                     f"{missing}; available classes: {available}"
                 )
-        else:
-            matched = [name for name in self._classes if name in names]
-            if not matched:
-                available = ", ".join(sorted(names)) or "none"
-                raise PerceptionError(
-                    f"detector model {config.model!r} exposes none of configured classes "
-                    f"{self._classes}; available classes: {available}"
-                )
-            self._classes = matched
+        self._classes = [name for name in self._classes if name in names]
         self._class_ids = [names[name] for name in self._classes]
         self._name_to_class_id = {name: names[name] for name in self._classes}
         self._id_to_name = {index: name for name, index in names.items()}
@@ -241,6 +240,7 @@ class YoloDetector:
             if name in self._name_to_class_id
         ]
         if not class_ids:
+            self.last_inference_pass = InferencePass(False, False)
             return []
         return self._predict(
             frame,
@@ -259,6 +259,9 @@ class YoloDetector:
         imgsz: int,
         max_det: int,
     ) -> list[Detection]:
+        self.last_inference_pass = InferencePass(False, False)
+        if not class_ids:
+            return []
         predict_args: dict[str, Any] = {
             "source": frame,
             "conf": confidence,
@@ -274,11 +277,15 @@ class YoloDetector:
             half=self._half,
             use_quantize=self._use_quantize,
         )
+        self.last_inference_pass = InferencePass(True, False)
         results = self._model.predict(**predict_args)
         if not results:
             return []
         boxes = getattr(results[0], "boxes", None)
-        if boxes is None or len(boxes) == 0:
+        if boxes is None:
+            return []
+        self.last_inference_pass = InferencePass(True, True)
+        if len(boxes) == 0:
             return []
         xyxy = boxes.xyxy.detach().cpu().numpy()
         confidence_values = boxes.conf.detach().cpu().numpy()
@@ -287,6 +294,7 @@ class YoloDetector:
         for index in range(len(classes)):
             x1, y1, x2, y2 = (float(value) for value in xyxy[index])
             if x2 <= x1 or y2 <= y1:
+                self.last_inference_pass = InferencePass(True, False)
                 continue
             class_id = int(classes[index])
             detections.append(

@@ -204,6 +204,62 @@ def test_inject_helpers_emit_style_blocks(monkeypatch: pytest.MonkeyPatch) -> No
     assert "--kai-color-background" in mock_markdown.call_args_list[1].args[0]
 
 
+def test_kpi_responsiveness_is_scoped_to_the_marked_columns_wrapper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_markdown = MagicMock()
+    monkeypatch.setattr(styling.st, "markdown", mock_markdown)
+    inject_global_styles()
+    stylesheet = "\n".join(call.args[0] for call in mock_markdown.call_args_list)
+    marker = (
+        '[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .lumen-kpi-row-marker)'
+    )
+    wrapper = '& + [data-testid="stLayoutWrapper"]:has(> [data-testid="stHorizontalBlock"])'
+    assert re.search(
+        rf"{re.escape(marker)}\s*\{{\s*display: none;\s*"
+        rf"{re.escape(wrapper)}\s*\{{\s*container-name: lumen-kpi-row;\s*"
+        r"container-type: inline-size;",
+        stylesheet,
+    )
+    assert re.findall(r"(?:^|[;{])\s*container(?:-type)?\s*:\s*([^;]+);", stylesheet) == [
+        "inline-size"
+    ]
+    assert "@container lumen-kpi-row (520px < width <= 820px)" in stylesheet
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in stylesheet
+    assert "@container lumen-kpi-row (width <= 520px)" in stylesheet
+    assert "grid-template-columns: minmax(0, 1fr);" in stylesheet
+    wrapped_text = stylesheet.split(wrapper, 1)[1].split("@container", 1)[0]
+    assert '[data-testid="stMetricValue"]' in wrapped_text
+    assert "white-space: normal;" in wrapped_text
+    assert "overflow: visible;" in wrapped_text
+    assert "text-overflow: clip;" in wrapped_text
+    assert "overflow-wrap: anywhere;" in wrapped_text
+
+
+def test_panel_motion_preserves_fullscreen_containing_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_markdown = MagicMock()
+    monkeypatch.setattr(styling.st, "markdown", mock_markdown)
+    inject_global_styles()
+    stylesheet = mock_markdown.call_args.args[0]
+
+    panel = r'\[data-testid="stLayoutWrapper"\]\s*>\s*\[data-testid="stVerticalBlock"\]'
+    hover = re.search(rf"{panel}\s*:hover\s*\{{([^}}]+)\}}", stylesheet).group(1)
+    assert re.search(r"\bbox-shadow\s*:", hover)
+    assert not re.search(r"(?:^|;)\s*(?:transform|translate)\s*:", hover)
+
+    entrance = re.search(rf"{panel}\s*\{{([^}}]*\banimation\s*:[^}}]+)\}}", stylesheet).group(1)
+    transition = re.search(r"\btransition\s*:\s*([^;]+)", entrance).group(1)
+    assert transition.split()[0] == "box-shadow"
+    assert "," not in transition
+    animation = re.search(r"\banimation\s*:\s*([\w-]+)", entrance).group(1)
+    keyframes = re.search(
+        rf"@keyframes\s+{animation}\s*\{{((?:[^{{}}]*\{{[^{{}}]*\}})+)\s*\}}", stylesheet
+    ).group(1)
+    assert set(re.findall(r"([\w-]+)\s*:", keyframes)) == {"opacity"}
+
+
 def test_foundation_modules_have_no_kai_mock_or_plotly_imports() -> None:
     for module_path in (Path(theme.__file__), Path(styling.__file__)):
         imported = _imported_top_modules(module_path)

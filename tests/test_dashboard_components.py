@@ -308,10 +308,30 @@ def test_kpi_row_renders_cards_and_handles_empty() -> None:
     assert not at.exception
     assert [metric.label for metric in at.metric] == ["A", "B", "C"]
     assert [metric.value for metric in at.metric] == [UNAVAILABLE_VALUE, "42", UNAVAILABLE_VALUE]
+    assert len(at.get("html")) == 1
+    assert "lumen-kpi-row-marker" in at.get("html")[0].proto.body
 
     empty_at = _run("kpi_row([])")
     assert not empty_at.exception
     assert len(empty_at.metric) == 0
+    assert not empty_at.get("html")
+
+
+def test_kpi_rows_without_keys_get_independent_layout_markers() -> None:
+    at = _run(
+        """
+        kpi_row([KpiCard("Source clip", "long_recorded_camera_source_filename.mp4")])
+        kpi_row([KpiCard("Pipeline provenance", "Synthetic fallback")])
+        """
+    )
+
+    assert not at.exception
+    assert all("lumen-kpi-row-marker" in marker.proto.body for marker in at.get("html"))
+    assert len(at.get("html")) == 2
+    assert [metric.value for metric in at.metric] == [
+        "long_recorded_camera_source_filename.mp4",
+        "Synthetic fallback",
+    ]
 
 
 def test_kpi_module_performs_no_calculation() -> None:

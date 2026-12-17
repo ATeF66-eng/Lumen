@@ -7,6 +7,7 @@ from collections.abc import Callable
 from lumen.config import RestrictedZoneEntryConfig, ZoneEntryConfig
 from lumen.context.zones import ZoneIndex, foot_point
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
+from lumen.events.runtime_coverage import RuleEvidence
 from lumen.schemas import EventType, FrameResult, Zone, ZoneKind
 
 
@@ -20,14 +21,32 @@ def observe_zone_entries(
     policy: LifecyclePolicy,
     zone_predicate: Callable[[Zone], bool],
     context_formatter: Callable[[int, Zone], str],
+    evidence: RuleEvidence | None = None,
 ) -> list[Observation]:
     """Build zone-entry observations for tracked persons matching ``zone_predicate``."""
     observations: list[Observation] = []
+    targets = [zone.id for zone in zones.zones if zone_predicate(zone)] if evidence else []
+    membership: dict[int, set[str]] = {}
     for detection in frame_result.detections:
         if detection.class_name != "person" or detection.track_id is None:
             continue
         foot_x, foot_y = foot_point(detection.bbox)
-        for zone in zones.containing(foot_x, foot_y):
+        contained = zones.containing(foot_x, foot_y)
+        if evidence is not None:
+            inside = {zone.id for zone in contained if zone_predicate(zone)}
+            membership[detection.track_id] = inside
+            previous = evidence.zone_membership.get(detection.track_id)
+            for zone_id in targets:
+                target = evidence.target(zone_id)
+                target.count("subject_opportunities")
+                target.count("polygon_checks")
+                target.count("observations", int(zone_id in inside))
+                if previous is None:
+                    target.count("initial_inside", int(zone_id in inside))
+                else:
+                    target.count("transition_checks")
+                    target.count("entries", int(zone_id in inside and zone_id not in previous))
+        for zone in contained:
             if not zone_predicate(zone):
                 continue
             observations.append(
@@ -50,6 +69,20 @@ def observe_zone_entries(
                     bbox=detection.bbox,
                     rule_version=rule_version,
                 )
+            )
+    if evidence is not None:
+        tracking_gaps: set[str] = set()
+        for track_id in evidence.zone_membership.keys() - membership.keys():
+            for zone_id in evidence.zone_membership[track_id]:
+                tracking_gaps.add(zone_id)
+                target = evidence.target(zone_id)
+                target.count("tracking_gaps")
+        evidence.zone_membership = membership
+        for zone_id in targets:
+            target = evidence.target(zone_id)
+            target.count("geometry_frames")
+            target.decision(
+                evidence.inference_valid and not evidence.untracked and zone_id not in tracking_gaps
             )
     return observations
 
@@ -86,7 +119,9 @@ class ZoneEntryRule:
             self._include_restricted or zone.kind is not ZoneKind.RESTRICTED
         )
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return one observation per person track inside each entry-emitting zone."""
         if not self._config.enabled:
             return []
@@ -98,6 +133,7 @@ class ZoneEntryRule:
             event_type=EventType.ZONE_ENTRY,
             policy=self._policy,
             zone_predicate=self._matches_zone,
+            evidence=evidence,
             context_formatter=lambda track_id, zone: (
                 f"Person track {track_id} was observed with the foot point "
                 f"inside zone {zone.name!r} (zone_id={zone.id})."
@@ -125,7 +161,9 @@ class RestrictedZoneEntryRule:
             cooldown_s=config.cooldown_s,
         )
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return one observation per person track inside each enabled restricted zone."""
         if not self._config.enabled:
             return []
@@ -137,6 +175,7 @@ class RestrictedZoneEntryRule:
             event_type=EventType.RESTRICTED_ZONE_ENTRY,
             policy=self._policy,
             zone_predicate=lambda zone: zone.kind is ZoneKind.RESTRICTED,
+            evidence=evidence,
             context_formatter=lambda track_id, zone: (
                 f"Person track {track_id} was observed with the foot point inside restricted zone "
                 f"{zone.name!r} (zone_id={zone.id}). Reviewable candidate only; never triggers "

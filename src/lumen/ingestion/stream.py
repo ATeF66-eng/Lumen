@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
-from lumen.config import LoadedConfig
+from lumen.config import ConfigError, LoadedConfig, get_settings
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoError, VideoMetadata, resize_for_inference
-from lumen.schemas import TimestampSource, utcnow
+from lumen.schemas import CoverageTermination, TimestampSource, utcnow
 
 if TYPE_CHECKING:
     from lumen.pipeline.run import RunResult
@@ -67,6 +67,11 @@ class StreamReader:
             raise ValueError("fallback_fps must be positive")
 
         self._is_uri = is_stream_uri(source)
+        if self._is_uri and get_settings().is_public_demo:
+            raise ConfigError(
+                "Stream ingestion is disabled in public demonstration mode. "
+                "Set LUMEN_DEMO_MODE=normal for local or production runs."
+            )
         self.source: str | Path = str(source).strip() if self._is_uri else Path(source).resolve()
         if not self._is_uri and not Path(self.source).exists():
             raise VideoError(f"stream source file does not exist: {self.source}")
@@ -78,6 +83,8 @@ class StreamReader:
         self._capture_factory = capture_factory or cv2.VideoCapture
         self._closed = False
         self._iterated = False
+        self.decoded_frames = 0
+        self.termination_reason: CoverageTermination = "unknown"
         self._capture = self._open_capture()
         self._metadata = self._read_metadata()
 
@@ -149,18 +156,33 @@ class StreamReader:
         schedule = SamplingSchedule(self.metadata.fps, target_fps)
         frame_index = 0
         emitted = 0
+        discontinuous = False
         while True:
-            ok, frame = self._capture.read()
-            if not ok:
-                if self._is_uri and self._try_reconnect():
+            try:
+                ok, frame = self._capture.read()
+                if not ok and self._is_uri and self._try_reconnect():
+                    discontinuous = True
                     ok, frame = self._capture.read()
-                if not ok:
-                    if frame_index == 0:
-                        raise VideoError(f"could not decode the first frame: {self.source}")
-                    break
+            except Exception:
+                self.termination_reason = "decode_exception"
+                raise
+            if not ok or frame is None or frame.size == 0:
+                if self._is_uri or 0 < frame_index < self.metadata.frame_count:
+                    self.termination_reason = "premature_decode_failure"
+                elif (
+                    not ok and frame_index > 0 and frame_index == self.metadata.frame_count
+                ):
+                    self.termination_reason = "end_of_input"
+                if frame_index == 0:
+                    raise VideoError(f"could not decode the first frame: {self.source}")
+                break
 
+            self.decoded_frames += 1
             video_time_s = frame_index / self.metadata.fps
             if self._max_duration_s is not None and video_time_s > self._max_duration_s:
+                self.termination_reason = (
+                    "premature_decode_failure" if discontinuous else "interval_limit"
+                )
                 break
             frame_index += 1
             if not schedule.accept(video_time_s):
@@ -176,6 +198,9 @@ class StreamReader:
             )
             emitted += 1
             if max_frames is not None and emitted >= max_frames:
+                self.termination_reason = (
+                    "premature_decode_failure" if discontinuous else "processing_limit"
+                )
                 break
 
     def close(self) -> None:
@@ -241,6 +266,11 @@ def run_stream(
     """Run the Lumen pipeline on a live RTSP URI or bounded video stream."""
     from lumen.pipeline.run import run_ingestion
 
+    if get_settings().is_public_demo:
+        raise ConfigError(
+            "Stream ingestion is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
     started = time.perf_counter()
     anchor = (
         None
@@ -295,6 +325,11 @@ def run_multi_stream(
     pose_factory: Callable[[StreamRunSpec], Any] | None = None,
 ) -> MultiStreamSummary:
     """Run multiple camera streams concurrently and measure aggregate throughput."""
+    if get_settings().is_public_demo:
+        raise ConfigError(
+            "Stream ingestion is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
     if not specs:
         raise ValueError("at least one stream spec is required")
     workers = min(len(specs), max_workers or len(specs))

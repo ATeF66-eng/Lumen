@@ -2,9 +2,9 @@ schema_version: "1.0"
 title: "Lumen Capability & Readiness Matrix"
 reviewed_at: "2026-12-05"
 disclaimer: >
-  Honest capability inventory rendered directly from docs/features.yaml. Statuses must be reviewed
-  explicitly; simulated Demo Mode replays and planned roadmap items are not active production
-  capabilities. Lumen never outputs face recognition, worker scores, or automated disciplinary verdicts.
+  Capability status describes the current MVP. Recorded analysis and replay have been demonstrated.
+  Site deployment and customer validation have yet to be established.
+  Lumen uses temporary tracking IDs and presents safety observations for human review.
 
 features:
   - id: video_and_stream_ingestion
@@ -13,17 +13,16 @@ features:
     status: implemented
     phase: "Phase 1 / 1.5"
     summary: >
-      Deterministic sampling, inference resize with native-pixel back-mapping, timestamp provenance
-      (cli, container_metadata, video_relative, synthetic), static camera motion check, and
-      lumen stream / run_multi_stream runner.
+      Recorded video analysis includes frame sampling, timestamp provenance, and a camera motion
+      check. Live Monitoring can show annotated frames from an authenticated live worker.
     evidence_paths:
       - "src/lumen/ingestion/video.py"
       - "src/lumen/ingestion/stream.py"
       - "src/lumen/camera/motion.py"
       - "tests/test_stream.py"
     limitations: >
-      Live Monitoring in the core 8-page dashboard stays offline for recorded runs; 24/7 RTSP daemon
-      orchestration requires external service supervision.
+      Live display requires a configured worker delivering frames. Continuous operation
+      requires external service supervision and has yet to be validated in a factory.
 
   - id: person_detection_pose_tracking
     name: "2D Person Detection, COCO-17 Pose & Tracking"
@@ -153,8 +152,8 @@ features:
     status: simulated
     phase: "Demo Mode D0/D1"
     summary: >
-      lumen demo seed projects multiple recorded runs onto one shared synthetic clock and drives a
-      2-6 tile HTML video wall with people count, status chips, and SIMULATED / DEMO REPLAY badges.
+      The authenticated Camera Wall replays completed real-model recordings on a shared playback
+      clock. The public demonstration uses its isolated illustrative replay dataset.
     evidence_paths:
       - "demo/demo.yaml"
       - "src/lumen/demo/seed.py"

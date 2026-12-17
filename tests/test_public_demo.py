@@ -169,7 +169,7 @@ def test_concurrent_bootstrap_runs_seed_only_once(
         return session
 
     monkeypatch.setattr(public_demo, "seed_demo_manifest", fake_seed)
-    monkeypatch.setattr(public_demo, "_reset_public_repository", lambda _: None)
+    monkeypatch.setattr(public_demo, "_reset_public_repository", lambda *_, **__: None)
     monkeypatch.setattr(public_demo, "_validate_repository_runs", lambda *_, **__: None)
     monkeypatch.setattr(
         public_demo,

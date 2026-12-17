@@ -7,13 +7,14 @@ invents a clock: without a trusted timestamp it emits nothing.
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from lumen.config import AbsenceConfig
 from lumen.context.zones import ZoneIndex
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
 from lumen.events.rules.base import debounce_frames_for_seconds
+from lumen.events.runtime_coverage import RuleEvidence
 from lumen.schemas import (
     TRUSTED_TIMESTAMP_SOURCES,
     Detection,
@@ -82,15 +83,22 @@ class AbsenceRule:
             hysteresis_frames=1,
             cooldown_s=0.0,
         )
+        self._coverage_minutes: dict[str, set[datetime]] = {}
+        self._coverage_decision_minutes: dict[str, set[datetime]] = {}
+        self._coverage_vacancy: dict[str, int] = {}
+        self._coverage_anchor: datetime | None = None
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return one observation per expected-occupancy workstation that is empty."""
         if not self._config.enabled or not self._profiles:
             return []
         timestamp = frame_result.timestamp
-        if timestamp is None:
-            return []
-        if frame_result.timestamp_source not in TRUSTED_TIMESTAMP_SOURCES:
+        if timestamp is None or frame_result.timestamp_source not in TRUSTED_TIMESTAMP_SOURCES:
+            if evidence is not None:
+                for target in evidence.targets.values():
+                    target.count("clock_gaps")
             return []
 
         persons = [
@@ -98,15 +106,45 @@ class AbsenceRule:
             for detection in frame_result.detections
             if detection.class_name == "person"
         ]
+        clock_aligned = True
+        if evidence is not None:
+            anchor = timestamp - timedelta(seconds=frame_result.video_time_s)
+            if self._coverage_anchor is None:
+                self._coverage_anchor = anchor
+            clock_aligned = anchor == self._coverage_anchor
         observations: list[Observation] = []
         for profile in self._profiles:
+            target = evidence.target(profile.id) if evidence is not None else None
+            if target is not None:
+                target.count("trusted_clock_samples")
+                if not clock_aligned:
+                    target.count("clock_gaps")
             if not any(
                 occupancy_window_active(window, timestamp)
                 for window in profile.expected_occupancy
             ):
+                self._coverage_vacancy.pop(profile.id, None)
                 continue
             zone_ids = set(profile.zone_ids)
-            if any(person_in_zones(person, zone_ids, self._zones) for person in persons):
+            occupied = any(person_in_zones(person, zone_ids, self._zones) for person in persons)
+            if target is not None:
+                target.count("scheduled_samples")
+                target.count("untracked_persons", evidence.untracked)
+                usable = clock_aligned and evidence.inference_valid and (occupied or not evidence.untracked)
+                target.decision(usable)
+                if not usable:
+                    self._coverage_vacancy.pop(profile.id, None)
+                else:
+                    target.count("observations")
+                    target.count("occupied_samples" if occupied else "vacant_samples")
+                    minute = timestamp.replace(second=0, microsecond=0)
+                    self._coverage_minutes.setdefault(profile.id, set()).add(minute)
+                    streak = 0 if occupied else self._coverage_vacancy.get(profile.id, 0) + 1
+                    self._coverage_vacancy[profile.id] = streak
+                    if occupied or streak >= self._policy.debounce_frames:
+                        target.count("decision_windows")
+                        self._coverage_decision_minutes.setdefault(profile.id, set()).add(minute)
+            if occupied:
                 continue
             observations.append(
                 Observation(
@@ -134,3 +172,46 @@ class AbsenceRule:
                 )
             )
         return observations
+
+    def finish_coverage(
+        self, evidence: RuleEvidence, start: datetime, end: datetime,
+    ) -> None:
+        """Check the declared interval for schedule segments skipped between samples.
+
+        Occupancy schedules use local wall-clock minutes. Walking UTC minutes also handles
+        repeated or skipped local time at DST transitions, using the rule's schedule predicate.
+        """
+        first_minute = start.astimezone(UTC).replace(second=0, microsecond=0)
+        end = end.astimezone(UTC)
+        for profile in self._profiles:
+            target = evidence.target(profile.id)
+            seen = self._coverage_minutes.get(profile.id, set())
+            decisions = self._coverage_decision_minutes.get(profile.id, set())
+            target.count("schedule_intervals", len(profile.expected_occupancy))
+            minute = first_minute
+            in_schedule = False
+            segment_observed = False
+            segment_decided = False
+            while minute <= end:
+                scheduled = any(
+                    occupancy_window_active(window, minute) for window in profile.expected_occupancy
+                )
+                if scheduled:
+                    if not in_schedule:
+                        target.count("overlapping_schedule_intervals")
+                        segment_observed = False
+                        segment_decided = False
+                    if minute in seen and not segment_observed:
+                        target.count("observed_schedule_intervals")
+                        segment_observed = True
+                    if minute not in seen:
+                        target.count("input_gaps")
+                    segment_decided |= minute in decisions
+                elif in_schedule and not segment_decided:
+                    target.count("input_gaps")
+                minute += timedelta(minutes=1)
+                in_schedule = scheduled
+            if not target.counts["overlapping_schedule_intervals"]:
+                target.not_applicable = True
+            elif in_schedule and not segment_decided:
+                target.count("input_gaps")

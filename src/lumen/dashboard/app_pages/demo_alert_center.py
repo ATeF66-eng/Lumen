@@ -7,7 +7,15 @@ import html
 import streamlit as st
 
 import lumen.demo.notifications as demo_notifications
+from lumen.auth.audit import add_security_audit_in_session
+from lumen.auth.rbac import Permission
 from lumen.config import get_settings
+from lumen.dashboard.auth import (
+    current_auth_context,
+    get_dashboard_auth_service,
+    require_backend_permission,
+    require_dashboard_access,
+)
 from lumen.dashboard.components import (
     KpiCard,
     empty_state,
@@ -20,8 +28,11 @@ from lumen.dashboard.components import (
 from lumen.dashboard.data import (
     REVIEW_STATUS_LABELS,
     REVIEW_STATUS_TONES,
+    RunSource,
     artifact_path,
+    event_display_title,
     format_confidence,
+    run_source,
 )
 from lumen.dashboard.demo_data import (
     DEFAULT_DEMO_SESSION_PATH,
@@ -30,7 +41,9 @@ from lumen.dashboard.demo_data import (
     format_demo_clock,
     load_demo_wall_tiles,
     newly_triggered_events,
+    wall_source,
 )
+from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.demo.notifications import (
@@ -111,11 +124,10 @@ def _render_evidence_and_review(
     run = run_by_id.get(event.run_id)
     public_demo = get_settings().is_public_demo
     with panel(
-        f"{item.display_name} · {event.event_type.value}",
+        f"{item.display_name} · {event_display_title(event.event_type)}",
         eyebrow="Candidate inspection & review",
         description=(
-            f"Event {event.event_id} · +{item.clock_start_s:.1f}s on demo clock · "
-            "Observations only; human review decides."
+            f"At +{item.clock_start_s:.1f} s on the replay clock. Evidence awaits human assessment."
         ),
         key="demo_alert_detail_panel",
     ):
@@ -123,6 +135,8 @@ def _render_evidence_and_review(
             f"{_SEVERITY_LABELS[item.severity]} · {REVIEW_STATUS_LABELS[event.review_status]}",
             tone=REVIEW_STATUS_TONES[event.review_status],
         )
+        if run is not None:
+            st.caption(run_source(run).value)
         st.caption(
             f"Area: {item.area} · Track: {event.track_id if event.track_id is not None else 'n/a'} · "
             f"Zone: {event.zone_id or 'n/a'} · Confidence: {format_confidence(event.confidence)}"
@@ -136,8 +150,8 @@ def _render_evidence_and_review(
             clip_path = artifact_path(run, event.evidence.clip_path)
 
         if clip_path is not None:
-            st.video(str(clip_path), alt=f"Head-blurred evidence clip for {event.event_id}")
-            st.caption(f"Evidence clip ({clip_path.name}) · Head blur applied by default.")
+            render_evidence_media(clip_path, alt=f"Head-blurred evidence clip for {event.event_id}")
+            st.caption("Head blur applied by default.")
         else:
             empty_state(
                 "No evidence clip on disk",
@@ -154,7 +168,8 @@ def _render_evidence_and_review(
             if keyframes:
                 cols = st.columns(min(3, len(keyframes)))
                 for idx, kf in enumerate(keyframes):
-                    cols[idx % len(cols)].image(str(kf), caption=kf.name)
+                    with cols[idx % len(cols)]:
+                        render_evidence_media(kf, alt=f"Keyframe for {event.event_id}")
 
         st.markdown("**Rule explanation**")
         st.write(event.explanation)
@@ -172,6 +187,17 @@ def _render_evidence_and_review(
                     "Reviewed at "
                     f"{event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
                 )
+            return
+
+        auth_ctx = current_auth_context() or require_dashboard_access(Permission.EVENTS_READ)
+        if not auth_ctx.can(Permission.EVENTS_REVIEW):
+            st.info(
+                f"Read-only access (role `{auth_ctx.role.value}`). "
+                "Recording review decisions requires Operator, Engineer, or Admin.",
+                icon=":material/lock:",
+            )
+            st.markdown("**Recorded review note**")
+            st.write(event.review_note or "No human review note is recorded for this candidate.")
             return
 
         note = st.text_area(
@@ -197,12 +223,53 @@ def _render_evidence_and_review(
                         st.error("Enter a brief human review rationale before submitting.")
                         continue
                     try:
+                        require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
+                        auth_service = (
+                            get_dashboard_auth_service() if auth_ctx.is_authenticated else None
+                        )
+                        shared_db = (
+                            auth_service is not None
+                            and auth_service._database.engine is repository.database.engine
+                        )
+
+                        def _demo_review_audit_hook(
+                            session: object, *, review_val: str = target_status.value
+                        ) -> None:
+                            add_security_audit_in_session(
+                                session,  # type: ignore[arg-type]
+                                actor_user_id=auth_ctx.user_id,
+                                actor_label=auth_ctx.actor_label,
+                                action="event.reviewed",
+                                outcome="success",
+                                target_type="event",
+                                target_id=event.event_id,
+                                request_id=auth_ctx.request_id,
+                                source_ip=auth_ctx.source_ip,
+                                metadata={"review_status": review_val},
+                            )
+
                         repository.review_event(
                             event.event_id,
                             target_status,
                             note=note.strip(),
-                            actor="local",
+                            actor=auth_ctx.actor_label,
+                            session_hook=_demo_review_audit_hook if shared_db else None,
                         )
+                        if (
+                            auth_ctx.is_authenticated
+                            and not shared_db
+                            and auth_service is not None
+                            and not auth_service.read_only
+                        ):
+                            auth_service.record_audit_event(
+                                actor=auth_ctx,
+                                action="event.reviewed",
+                                outcome="success",
+                                target_type="event",
+                                target_id=event.event_id,
+                                metadata={"review_status": target_status.value},
+                                fail_closed=False,
+                            )
                     except Exception as exc:
                         st.error(f"Review failed: {exc}")
                     else:
@@ -236,6 +303,27 @@ def _render_notification_preview(
             st.info(
                 f"{PUBLIC_DEMO_LABEL}. No notification is sent or written to disk.",
                 icon=":material/notifications_off:",
+            )
+            st.html(build_phone_preview_html(preview_msg, simulated=True, feed_entries=[]))
+        return
+
+    auth_ctx = current_auth_context() or require_dashboard_access(Permission.EVENTS_READ)
+    if not auth_ctx.can(Permission.NOTIFICATIONS_DISPATCH):
+        preview_msg = format_alert_message(
+            item.event,
+            display_name=item.display_name,
+            area=item.area,
+            language=preview_lang,
+        )
+        with panel(
+            "Notification preview",
+            eyebrow="SIMULATED / DEMO REPLAY · Read-only",
+            description="Notification dispatch requires Operator, Engineer, or Admin.",
+            key="demo_notification_preview_panel",
+        ):
+            st.info(
+                f"Read-only access (role `{auth_ctx.role.value}`). Notification dispatch is disabled.",
+                icon=":material/lock:",
             )
             st.html(build_phone_preview_html(preview_msg, simulated=True, feed_entries=[]))
         return
@@ -292,6 +380,7 @@ def _render_notification_preview(
                 key="demo_notify_dispatch_btn",
                 width="stretch",
             ):
+                require_backend_permission(auth_ctx, Permission.NOTIFICATIONS_DISPATCH)
                 dispatcher = NotificationDispatcher(
                     [
                         ConsoleNotificationBackend(enabled=use_console),
@@ -328,6 +417,7 @@ def _render_notification_preview(
 
 def render() -> None:
     """Render the Demo Mode Alert Center page."""
+    require_dashboard_access(Permission.EVENTS_READ)
     repository = load_repository()
     settings = get_settings()
     public_demo = settings.is_public_demo
@@ -375,16 +465,18 @@ def render() -> None:
         render_standard_section(
             "Candidate alert stream",
             "No runs loaded for Alert Center replay.",
-            empty_title="No Demo Mode runs seeded yet",
+            empty_title="No replay scenarios available",
             empty_message=(
-                "Run `lumen demo seed --manifest demo/demo.yaml` (or `--fallback-synthetic`) "
-                "before opening Alert Center."
+                "Candidate alerts appear here when a replay scenario is available."
             ),
             empty_tone="info",
             eyebrow="Alert stream",
             key="demo_alert_center_empty",
         )
         return
+
+    if {wall_source(tile) for tile in tiles if tile.events} == {RunSource.ILLUSTRATIVE}:
+        st.caption("The candidates in this replay come from an illustrative workflow scenario.")
 
     max_clock = (
         session.loop_duration_s
@@ -428,7 +520,7 @@ def render() -> None:
         if clock_s > 0.0:
             st.toast(
                 f"[{_SEVERITY_LABELS[item.severity]}] {item.display_name}: "
-                f"{item.event.event_type.value} (candidate for review)",
+                f"{event_display_title(item.event.event_type)} (candidate for review)",
                 icon=":material/notifications_active:",
             )
 
@@ -451,7 +543,7 @@ def render() -> None:
             KpiCard(
                 "Triggered candidates",
                 value=len(active_events),
-                context=f"Out of {total_events} total candidates across {len(tiles)} camera(s).",
+                context=f"From {total_events} candidates across {len({tile.camera_id for tile in tiles})} sources.",
             ),
             KpiCard(
                 "High severity",
@@ -531,7 +623,7 @@ def render() -> None:
             status_indicator(
                 (
                     f"{_SEVERITY_LABELS[item.severity]} · {item.display_name} · "
-                    f"+{item.clock_start_s:.1f}s · {ev.review_status.value}"
+                    f"+{item.clock_start_s:.1f} s · {REVIEW_STATUS_LABELS[ev.review_status]}"
                 ),
                 tone=_SEVERITY_TONES[item.severity],
             )

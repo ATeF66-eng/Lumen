@@ -372,6 +372,20 @@ class NotificationDispatcher:
         simulated: bool = True,
     ) -> list[DeliveryResult]:
         """Deliver ``message`` across every backend, recording sent/skipped/error states."""
+        if get_settings().is_public_demo:
+            now = utcnow()
+            return [
+                DeliveryResult(
+                    backend=getattr(backend, "name", "unknown"),
+                    status="skipped",
+                    detail="Notification dispatch is disabled in the public demonstration.",
+                    dispatched_at=now,
+                    event_id=message.event_id,
+                    language=message.language,
+                    simulated=simulated,
+                )
+                for backend in self._backends
+            ]
         return [backend.send(message, simulated=simulated) for backend in self._backends]
 
 

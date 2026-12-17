@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,9 +18,9 @@ from pydantic import ValidationError, field_validator, model_validator
 from lumen.config import (
     ConfigError,
     LoadedConfig,
+    current_public_demo_seed_scope,
     get_settings,
     load_config,
-    render_config_text,
     unsafe_demo_output_reason,
     with_config,
 )
@@ -50,6 +52,28 @@ from lumen.storage import Repository
 logger = logging.getLogger(__name__)
 
 DEFAULT_DEMO_MANIFEST = Path("demo/demo.yaml")
+DEMO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def validate_demo_id(value: str) -> str:
+    """Validate that ``demo_id`` is a safe single-segment identifier.
+
+    Accepted format: ``^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`` (1 to 64 ASCII
+    alphanumerics, underscores, or hyphens, starting with an alphanumeric).
+    Rejects path separators, ``.`` / ``..`` traversal, null bytes, and
+    leading/trailing whitespace before use in run IDs or filesystem metadata.
+    """
+    if not isinstance(value, str):
+        raise ValueError("demo_id must be a string")
+    if "\x00" in value or value != value.strip():
+        raise ValueError("demo_id must not contain null bytes or surrounding whitespace")
+    if "/" in value or "\\" in value or ".." in value or value in {".", ".."}:
+        raise ValueError("demo_id must not contain path separators or traversal components")
+    if not DEMO_ID_PATTERN.fullmatch(value):
+        raise ValueError(
+            "demo_id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        )
+    return value
 
 
 class DemoCameraSpec(LumenModel):
@@ -105,7 +129,12 @@ class DemoManifest(LumenModel):
     loop_duration_s: float = 40.0
     cameras: list[DemoCameraSpec]
 
-    @field_validator("demo_id", "title")
+    @field_validator("demo_id")
+    @classmethod
+    def _valid_demo_id(cls, value: str) -> str:
+        return validate_demo_id(value)
+
+    @field_validator("title")
     @classmethod
     def _non_empty_meta(cls, value: str) -> str:
         stripped = value.strip()
@@ -270,21 +299,17 @@ def _override_camera_config(
         updated_cfg = type(loaded.config).model_validate(data)
     except ValidationError as exc:
         raise DemoError(f"invalid config override for camera {camera.id!r}:\n{exc}") from exc
-    rebuilt = with_config(loaded, updated_cfg, comment="Demo Mode seeded configuration")
     if zones_override is not None:
-        return LoadedConfig(
-            config=rebuilt.config,
-            path=rebuilt.path,
-            config_hash=rebuilt.config_hash,
+        return with_config(
+            loaded,
+            updated_cfg,
+            comment="Demo Mode seeded configuration",
             zones=zones_override,
             zones_path=zones_path,
             workstations=(),
             workstation_paths=(),
-            config_text=render_config_text(updated_cfg, comment="Demo Mode seeded configuration"),
-            machine_telemetry=loaded.machine_telemetry,
-            machine_telemetry_path=loaded.machine_telemetry_path,
         )
-    return rebuilt
+    return with_config(loaded, updated_cfg, comment="Demo Mode seeded configuration")
 
 
 def _scale_polygon_to_demo(
@@ -333,6 +358,7 @@ def _synthetic_fallback_config(
     data["output"]["write_db"] = True
     data["context"]["zones_file"] = None
     data["context"]["workstation_files"] = []
+    data["context"]["machine_telemetry_file"] = None
 
     updated_cfg = type(loaded.config).model_validate(data)
     zone_kind = (
@@ -378,18 +404,14 @@ def _synthetic_fallback_config(
         resolution=(DEMO_WIDTH, DEMO_HEIGHT),
         zones=fallback_zone_list,
     )
-    return LoadedConfig(
-        config=updated_cfg,
-        path=loaded.path,
-        config_hash=loaded.config_hash,
+    return with_config(
+        replace(loaded, machine_telemetry=None, machine_telemetry_path=None),
+        updated_cfg,
+        comment="Demo Mode synthetic fallback configuration",
         zones=fallback_zones,
         zones_path=None,
         workstations=(),
         workstation_paths=(),
-        config_text=render_config_text(
-            updated_cfg,
-            comment="Demo Mode synthetic fallback configuration",
-        ),
     )
 
 
@@ -414,16 +436,40 @@ def seed_demo_manifest(
     ownership and cleared owned camera subdirectories, so ``output_dir`` itself is never
     recursively deleted.
     """
-    resolved_manifest = Path(manifest_path).resolve()
-    manifest = load_demo_manifest(resolved_manifest)
-    manifest_dir = resolved_manifest.parent
-    repo_root = _detect_repo_root(manifest_dir)
-
     unsafe_reason = unsafe_demo_output_reason(output_dir)
     if unsafe_reason is not None:
         raise DemoError(f"refusing demo seed output {output_dir}: {unsafe_reason}")
 
+    settings = get_settings()
     resolved_out = Path(output_dir).resolve()
+    if settings.is_public_demo:
+        scope = current_public_demo_seed_scope()
+        if scope is None:
+            raise DemoError(
+                "Demo seeding is disabled in public demonstration mode. "
+                "Set LUMEN_DEMO_MODE=normal for local or production seeding."
+            )
+        if (
+            not force_synthetic
+            or force
+            or resolved_out != scope.output_dir
+            or database_url != scope.database_url
+            or repository is not None
+        ):
+            raise DemoError(
+                "Public demonstration seeding only permits controlled synthetic initialization "
+                "into the isolated public demo storage."
+            )
+
+    resolved_manifest = Path(manifest_path).resolve()
+    manifest = load_demo_manifest(resolved_manifest)
+    try:
+        validated_demo_id = validate_demo_id(manifest.demo_id)
+    except ValueError as exc:
+        raise DemoError(f"invalid demo_id in manifest: {exc}") from exc
+    manifest_dir = resolved_manifest.parent
+    repo_root = _detect_repo_root(manifest_dir)
+
     if resolved_out.exists() and not resolved_out.is_dir():
         raise DemoError(f"demo seed output path is not a directory: {resolved_out}")
     if not allow_nonempty_output and resolved_out.exists() and any(resolved_out.iterdir()):
@@ -435,10 +481,14 @@ def seed_demo_manifest(
         shutil.rmtree(resolved_out)
     resolved_out.mkdir(parents=True, exist_ok=True)
 
-    settings = get_settings()
     resolved_database_url = database_url or settings.effective_database_url
+    sqlite_creator = scope.sqlite_creator if settings.is_public_demo and scope is not None else None
     owns_repo = repository is None
-    active_repo = repository or Repository.from_url(resolved_database_url)
+    active_repo = repository or Repository.from_url(
+        resolved_database_url,
+        sqlite_creator=sqlite_creator,
+        sqlite_journal_mode="DELETE" if sqlite_creator is not None else None,
+    )
     if owns_repo:
         active_repo.initialize()
 
@@ -508,7 +558,7 @@ def seed_demo_manifest(
                 wall_clock=manifest.timeline_start + timedelta(seconds=camera.offset_s),
                 source=TimestampSource.SYNTHETIC,
             )
-            run_id = f"{manifest.demo_id}_{camera.id}_{run_stamp}"
+            run_id = f"{validated_demo_id}_{camera.id}_{run_stamp}"
 
             if use_synthetic:
                 logger.warning(
@@ -541,6 +591,7 @@ def seed_demo_manifest(
                     max_frames=camera.max_frames,
                     run_id=run_id,
                     probe_container=False,
+                    synthetic_input=True,
                     detector=FakeDetector(build_detection_script(restricted_zone=restricted_zone)),
                     tracker=FakeTracker(),
                     pose_estimator=FakePose(),
@@ -618,6 +669,8 @@ def seed_demo_manifest(
     if write_session_marker:
         session_path = resolved_out / "demo_session.json"
         temporary = session_path.with_suffix(".json.tmp")
+        if session_path.is_symlink() or temporary.is_symlink():
+            raise DemoError("demo session marker path must not be a symlink")
         temporary.write_text(
             session.model_dump_json(indent=2) + "\n",
             encoding="utf-8",

@@ -12,8 +12,9 @@ to `schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera mo
 addition is the optional `phone_confirmation` object on `Detection` and `DetectionRecord`; the raw
 class name, bbox, and confidence are unchanged. The `1.3` addition is the optional `stitched_from`
 id on `Detection` and `DetectionRecord`; it records a motion-only tracklet merge and is never an
-appearance embedding. Existing fields keep their meaning, and readers of older versions treat
-new optional fields as absent.
+appearance embedding. Current readers accept manifests written before these additions. Older
+strict readers reject fields they do not recognize. The optional `rule_coverage` object on
+`RunManifest` has its own schema version, independent of the outer manifest version.
 
 Every record that describes a moment in a video carries:
 
@@ -124,6 +125,26 @@ the effective YAML as `LoadedConfig.config_text` for the run snapshot. Presets c
 sampling and detector/tracker/pose/phone-detection tuning settings; they cannot change the camera,
 context files, rules, evidence policy, output policy, or logging.
 
+`events.required_rules` is an opt-in list and defaults to `[]`. For example:
+
+```yaml
+events:
+  required_rules:
+    - restricted_zone_entry
+    - possible_missing_ppe
+  possible_missing_ppe:
+    enabled: true
+```
+
+Supported IDs are `zone_entry`, `restricted_zone_entry`, `possible_phone_use`,
+`unexpected_absence`, `inactivity_candidate`, and `possible_missing_ppe`. Validation rejects
+duplicates, unknown IDs, and required rules whose event configuration has `enabled: false`,
+including rules that default to disabled. Enabled rules outside the list are optional. The field
+does not change rule switches or resolve runtime prerequisites such as zone availability or a
+PPE backend. Presets preserve the list, and effective configuration overrides validate it again.
+Effective YAML and the configuration hash include the list when it contains rule IDs. Omitted
+and explicitly empty lists produce the same YAML snapshot and hash as before this addition.
+
 `camera.expected_static` and `camera.motion_threshold_px` control the one-warning motion check.
 `preprocess` is a sibling block with every step off by default; it is not part of a preset overlay.
 
@@ -188,6 +209,68 @@ Manifest counts are run summaries: `frames` and `detections` are totals, `tracke
 distinct temporary person track ids after optional stitching (not per-frame detections), `phones`
 counts detections whose class is in the configured phone-class list, `poses` counts frame-level
 keypoint records, and `feature_windows` counts emitted movement feature rows.
+
+#### Safety rule coverage
+
+`RunManifest.rule_coverage` can carry a `RunRuleCoverage` object with
+`schema_version: "1.0"`, an `outcome`, and a `rules` list. Its `config_hash` must match
+the manifest. It supports an optional `profile_id`, an effective `context_hash` (SHA-256),
+the processed `processing_interval` in seconds relative to the start of the video, and a
+`termination_reason` when available. A verified source end, a reached frame limit, or a reached
+interval limit can complete the declared input scope. Premature decode failure, decode exceptions,
+cancellation, evaluation errors, processing errors, and unknown termination leave it incomplete.
+
+Each rule appears once and records its `rule_id`, `rule_version`, `intent` (`required`,
+`optional`, or `disabled`), and coverage measurement. A target carries the same measurement
+fields with a `scope` of `camera`, `zone`, `workstation`, or `ppe_item`, and a `target_id`.
+A PPE item may include a `zone_id` to distinguish the same item in different zones. Targets
+have unique identities within a rule. An evaluated rule with targets must have at least one
+evaluated target. Other targets must be evaluated, verified as inapplicable, or explicitly
+skipped when the rule is optional.
+
+| Field | States and meaning |
+| --- | --- |
+| Readiness | `pending` means prerequisites are unresolved. `ready` means they are met. `skipped` means the scope was disabled or optional and unavailable. `blocked` means a required prerequisite failed. |
+| Evaluation | `evaluated` means the applicable scope was covered. `partial` means evaluation left part of that scope uncovered. `not_applicable` means the prerequisites were met and evidence established there were no applicable opportunities. `not_started` means evaluation has yet to begin or could not begin. |
+| Outcome | `complete` means all enabled rule records were evaluated or verified as inapplicable. `complete_with_skips` also allows unavailable optional rules. `blocked` means a required rule was blocked. `incomplete` means processing was interrupted or an enabled rule's evaluation remained unfinished. `unknown` means no overall conclusion is available. |
+
+Skipped, blocked, partial, and inapplicable measurements require stable `reason_codes`.
+Examples include `disabled_by_config`, `missing_context`, `missing_backend`, `untrusted_clock`,
+`no_applicable_opportunities`, and `processing_interrupted`. Disabled rule records use
+`skipped` and `disabled_by_config` and do not count toward skips in the outcome.
+
+`candidate_count`, `applicable_opportunities`, and `evaluated_opportunities` are measured
+nonnegative integers or `null` when unavailable. A measured candidate count of zero with
+`evaluation: evaluated` means the rule evaluated its applicable scope and emitted no candidates.
+Rule construction, empty observations, and a zero candidate count alone establish no evaluation.
+
+The pipeline enforces required-rule readiness before inference and finalizes coverage from
+run-local observations. Target `runtime_counts` distinguish rule frames, valid primary inference
+frames, subject opportunities, rule-specific decisions, and unavailable inputs. Zone entry uses
+valid foot-point checks per frame, including frames without eligible tracks. Phone and PPE use
+person-level opportunities. Absence measures occupancy samples inside scheduled intervals and
+checks for covered decision windows. Inactivity measures completed movement windows and records
+configured or telemetry-based exclusions.
+
+`video_evidence` includes decoded, sampled, processed, and valid inference frame counts and
+the last decoded and processed indices. `reported_source_frame_count` comes from the container
+or reader and `source_frame_count` is populated when sequential decoding reaches its declared
+end. Presentation timing is checked against the nominal sampling clock when the decoder exposes
+it. Divergent timing leaves coverage incomplete. Absence and inactivity also require verified
+timing. `processing_interval` gives the first and last successfully processed sample times
+when available. Read `video_evidence.timing` alongside this interval.
+
+`finalized_candidates` attributes each finalized event ID and rule version to its resolved
+targets. One PPE candidate can cover several items and zones over its lifetime. Each event
+contributes once to its rule and once to each attributable target. Unattributed events have an
+explicit reason. `provenance` records declared synthetic input separately from initialized
+perception backend identity. Coverage describes execution of the configured evaluation path.
+Model accuracy and real-model pilot acceptance require separate evidence.
+
+Historical manifests with absent coverage remain valid and are understood as unknown. An
+explicit `null` is accepted and serialized as an omitted field, preserving existing manifest
+output when coverage is absent. Coverage is never inferred from historical models, configuration,
+candidates, or counts.
 
 ### `lumen.perception.base`
 
@@ -589,7 +672,16 @@ BoT-SORT require the small `lap` dependency; it is declared in `pyproject.toml`.
 ## 8. Storage/API contracts (M4+)
 
 - `runs` stores the full `RunManifest` JSON plus indexed run id, camera, status, timestamps, output
-  root, and frame count.
+  root, and frame count. The optional coverage object uses the existing `manifest_json` field
+  and requires no database migration.
+- `POST /runs` accepts a structurally valid coverage object along with the rest of the caller's
+  manifest. The repository stores it and `GET /runs` returns it. Caller authentication and schema
+  validation do not establish how the coverage was produced. Treat imported reports as unverified.
+  Any future operational use needs recorded producer provenance and verification at the trust
+  boundary before treating imported coverage as pipeline evidence.
+- Deploy updated readers before any writer emits coverage, including external API clients that
+  register manifests. A prior strict reader rejects `rule_coverage` on API responses, manifest
+  files, or stored rows it attempts to parse. A prior API rejects it on incoming manifests.
 - `events` stores the full `Event` JSON plus indexed camera, type, zone, workstation, start time,
   rule, and review fields.
 - `clips` stores one evidence clip per event: run-relative path, frame range, frame count, bbox,
@@ -599,9 +691,10 @@ BoT-SORT require the small `lap` dependency; it is declared in `pyproject.toml`.
 - `GET /events` filters are combined with AND: UTC `date` on `start_timestamp`, `camera_id`,
   `zone_id`, `event_type`, `review_status`, and `run_id`, then `limit`/`offset`. The response
   carries the total count before paging.
-- Review transitions: `pending -> confirmed|dismissed|uncertain` and corrections among reviewed
-  states. `pending` is never accepted through the API. Every accepted change writes an audit row
-  with actor `api` when a key is configured, otherwise `local`.
+- Human review moves an event from `pending` to `confirmed`, `dismissed`, or `uncertain`, and
+  can correct a reviewed state. Each new decision requires a string rationale of 1–2000 characters
+  after trimming. The audit row records the trimmed note and the actor resolved by the caller's
+  authentication mode. Historical rows can still have a null note.
 - `GET /clips/{id}` serves only files under the registered run output root; absolute paths,
   `..` traversal, and missing files return `404`.
 - Optional API key auth uses `LUMEN_API_KEY` and the `X-API-Key` header. `/health` stays open. When

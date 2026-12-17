@@ -7,6 +7,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from lumen.dashboard.data import event_display_title
 from lumen.dashboard.demo_data import DemoWallTile
 from lumen.dashboard.theme import COLOR_TOKENS
 
@@ -20,13 +21,17 @@ def build_camera_wall_html(
     tiles: list[DemoWallTile],
     media_urls: dict[str, str],
     *,
-    timeline_start: datetime,
+    timeline_start: datetime | None,
     loop_duration_s: float,
     columns: int = 2,
     initial_speed: float = 1.0,
+    media_proofs: dict[str, str] | None = None,
 ) -> str:
     """Build Brand-Kit styled HTML/JS markup for the 2-6 tile synchronized Camera Wall."""
     c = COLOR_TOKENS
+    proofs = media_proofs or {}
+    replay_label = "SIMULATED / DEMO REPLAY" if timeline_start else "Recorded playback"
+    tile_label = "Demo replay" if timeline_start else "Recording"
     tile_specs = [
         {
             "camera_id": tile.camera_id,
@@ -34,6 +39,7 @@ def build_camera_wall_html(
             "area": tile.area,
             "run_id": tile.run_id,
             "media_url": media_urls.get(tile.run_id, ""),
+            "media_proof": proofs.get(tile.run_id),
             "offset_s": tile.offset_s,
             "loop_length_s": tile.loop_length_s,
             "used_synthetic_fallback": tile.used_synthetic_fallback,
@@ -41,7 +47,7 @@ def build_camera_wall_html(
             "events": [
                 {
                     "id": item.event.event_id,
-                    "type": item.event.event_type.value,
+                    "type": event_display_title(item.event.event_type),
                     "severity": item.severity,
                     "start_s": round(item.event.start_video_time_s, 2),
                     "end_s": round(item.event.end_video_time_s, 2),
@@ -54,37 +60,45 @@ def build_camera_wall_html(
         for tile in tiles
     ]
     wall_payload = {
-        "timeline_start_ms": int(timeline_start.timestamp() * 1000),
+        "timeline_start_ms": int(timeline_start.timestamp() * 1000) if timeline_start else None,
         "loop_duration_s": max(1.0, float(loop_duration_s)),
         "initial_speed": float(initial_speed),
         "tiles": tile_specs,
     }
     cols = max(1, min(3, int(columns)))
-    tiles_markup = "\n".join(
-        f"""
+    tile_markup = []
+    for idx, tile in enumerate(tiles):
+        url = media_urls.get(tile.run_id)
+        video = '<div class="no-video">No annotated MP4 available</div>'
+        if url:
+            source = "" if tile.run_id in proofs else f' src="{html.escape(url)}"'
+            video = (
+                f'<video class="tile-video" data-idx="{idx}" '
+                f'muted playsinline preload="auto"{source}></video>'
+            )
+        tile_markup.append(f"""
         <article class="wall-tile" data-idx="{idx}">
           <header class="tile-head">
             <div>
               <div class="tile-title">{html.escape(tile.display_name)}</div>
               <div class="tile-sub">{html.escape(tile.camera_id)} · {html.escape(tile.area)} · offset +{tile.offset_s:.1f}s</div>
             </div>
-            <span class="demo-badge">DEMO REPLAY</span>
+            <span class="demo-badge">{tile_label}</span>
           </header>
           <div class="video-wrap">
-            {f'<video class="tile-video" data-idx="{idx}" muted playsinline preload="auto" src="{html.escape(media_urls[tile.run_id])}"></video>' if tile.run_id in media_urls else '<div class="no-video">No annotated MP4 available</div>'}
+            {video}
             <div class="offset-curtain" data-curtain="{idx}" style="display:none;">
               <span>Scheduled on shared clock at +{tile.offset_s:.1f}s</span>
             </div>
           </div>
           <footer class="tile-foot">
             <span class="metric-pill">People: <strong data-people="{idx}">0</strong></span>
-            <span class="status-chip" data-status="{idx}">Monitoring</span>
+            <span class="status-chip" data-status="{idx}">Replay</span>
             <span class="last-evt" data-event="{idx}">No candidate yet</span>
           </footer>
         </article>
-        """
-        for idx, tile in enumerate(tiles)
-    )
+        """)
+    tiles_markup = "\n".join(tile_markup)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -187,8 +201,8 @@ def build_camera_wall_html(
       <input type="checkbox" id="loopChk" checked /> Loop
     </label>
     <input type="range" class="scrubber" id="scrubber" min="0" max="{max(1.0, float(loop_duration_s)):.1f}" step="0.1" value="0" />
-    <span class="clock-readout" id="clockLabel">00:00:00 UTC (+0.0s)</span>
-    <span class="sim-banner">SIMULATED / DEMO REPLAY</span>
+    <span class="clock-readout" id="clockLabel">+0.0 s</span>
+    <span class="sim-banner">{html.escape(replay_label)}</span>
   </div>
 
   <div class="wall-grid">
@@ -211,7 +225,8 @@ def build_camera_wall_html(
   let lastTickMs = performance.now();
   speedSel.value = String(speed);
 
-  function fmtUtc(offsetSec) {{
+  function formatClock(offsetSec) {{
+    if (SPEC.timeline_start_ms === null) return `+${{offsetSec.toFixed(1)}} s`;
     const d = new Date(SPEC.timeline_start_ms + Math.round(offsetSec * 1000));
     const hh = String(d.getUTCHours()).padStart(2, "0");
     const mm = String(d.getUTCMinutes()).padStart(2, "0");
@@ -231,7 +246,7 @@ def build_camera_wall_html(
   }}
 
   function syncWall(forceSeek) {{
-    clockLabel.textContent = fmtUtc(clockS);
+    clockLabel.textContent = formatClock(clockS);
     scrubber.value = clockS.toFixed(1);
 
     SPEC.tiles.forEach((tile, idx) => {{
@@ -286,13 +301,13 @@ def build_camera_wall_html(
 
       if (statusEl) {{
         if (highActive) {{
-          statusEl.textContent = "Restricted / High alert";
+          statusEl.textContent = "Restricted-zone candidate";
           statusEl.className = "status-chip crit";
         }} else if (candActive) {{
           statusEl.textContent = "Candidate active";
           statusEl.className = "status-chip warn";
         }} else {{
-          statusEl.textContent = "Monitoring";
+          statusEl.textContent = "Replay";
           statusEl.className = "status-chip";
         }}
       }}
@@ -346,6 +361,25 @@ def build_camera_wall_html(
     syncWall(false);
   }}, 100);
 
+  SPEC.tiles.forEach(async (tile, idx) => {{
+    if (!tile.media_proof) return;
+    const video = document.querySelector(`video[data-idx="${{idx}}"]`);
+    try {{
+      const response = await fetch(tile.media_url, {{
+        method: "POST",
+        headers: {{ Authorization: `Bearer ${{tile.media_proof}}` }},
+        credentials: "same-origin",
+      }});
+      if (!response.ok) throw new Error("Camera Wall media authorization failed");
+      video.addEventListener("loadedmetadata", () => syncWall(true), {{ once: true }});
+      video.src = tile.media_url;
+    }} catch (_) {{
+      const message = document.createElement("div");
+      message.className = "no-video";
+      message.textContent = "Video unavailable";
+      video.replaceWith(message);
+    }}
+  }});
   syncWall(true);
 }})();
 </script>

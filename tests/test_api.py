@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lumen.api import create_app
-from lumen.config import Settings
+from lumen.config import Settings, get_settings
 from lumen.demo import run_demo
 from lumen.schemas import EventType, ReviewStatus, RunStatus
 from lumen.storage import Repository
@@ -38,14 +38,20 @@ def build_client(
     admin_api_key: str | None = None,
 ) -> TestClient:
     settings = Settings(
+        demo_mode="normal",
         database_url=repository.database_url,
         api_key=api_key,
         viewer_api_key=viewer_api_key,
         reviewer_api_key=reviewer_api_key,
         admin_api_key=admin_api_key,
         output_dir=tmp_path / "outputs",
+        # These tests exercise explicit local development without users.
+        allow_insecure_local_api=True,
     )
-    return TestClient(create_app(settings=settings, repository=repository))
+    return TestClient(
+        create_app(settings=settings, repository=repository),
+        client=("127.0.0.1", 50000),
+    )
 
 
 def test_health_is_open_and_warns_when_auth_is_disabled(
@@ -59,7 +65,7 @@ def test_health_is_open_and_warns_when_auth_is_disabled(
     assert response.json()["status"] == "ok"
     assert response.json()["database"] == "ok"
     assert response.json()["version"]
-    assert "LUMEN_API_KEY is not set" in caplog.text
+    assert "local unauthenticated API development mode" in caplog.text
 
 
 def test_health_reports_database_failure(
@@ -97,7 +103,7 @@ def test_api_key_protects_data_endpoints_but_not_health(
 
     unauthorized = client.patch(
         "/events/event-1/review",
-        json={"review_status": "dismissed"},
+        json={"review_status": "dismissed", "note": "Checked the evidence."},
     )
     assert unauthorized.status_code == 401
 
@@ -126,7 +132,7 @@ def test_event_filters_detail_and_pagination(repository: Repository, tmp_path: P
         run_id="run-2",
         camera_id="cam02",
     )
-    repository.review_event("e1", ReviewStatus.CONFIRMED, actor="local")
+    repository.review_event("e1", ReviewStatus.CONFIRMED, note="Checked the evidence.", actor="local")
     client = build_client(repository, tmp_path)
 
     response = client.get("/events")
@@ -184,7 +190,7 @@ def test_review_transitions_and_audit_history(repository: Repository, tmp_path: 
 
     pending = client.patch(
         "/events/event-1/review",
-        json={"review_status": "pending"},
+        json={"review_status": "pending", "note": "Requested a queue reset."},
     )
     assert pending.status_code == 400
     assert "cannot be set back to pending" in pending.json()["detail"]
@@ -224,12 +230,43 @@ def test_review_transitions_and_audit_history(repository: Repository, tmp_path: 
     assert (
         client.patch(
             "/events/missing/review",
-            json={"review_status": "confirmed"},
+            json={"review_status": "confirmed", "note": "Checked the evidence."},
         ).status_code
         == 404
     )
-    invalid = client.patch("/events/event-1/review", json={"review_status": "bogus"})
+    invalid = client.patch("/events/event-1/review", json={"review_status": "bogus", "note": "Checked the evidence."})
     assert invalid.status_code == 422
+
+
+@pytest.mark.parametrize("status", ["confirmed", "dismissed", "uncertain"])
+def test_api_requires_rationale_for_every_review_decision(
+    repository: Repository, tmp_path: Path, status: str
+) -> None:
+    original = make_event()
+    seed_run(repository, tmp_path / "run-1", [original])
+    client = build_client(repository, tmp_path, reviewer_api_key="review-key")
+    headers = {"X-API-Key": "review-key"}
+    url = f"/events/{original.event_id}/review"
+    for fields in ({}, *({"note": note} for note in (None, "", " \t\n ", "x" * 2001, 123))):
+        response = client.patch(url, json={"review_status": status, **fields}, headers=headers)
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "note"]
+    assert repository.get_event(original.event_id) == original
+    assert repository.list_audit(original.event_id) == []
+
+    rationale = "x" * 2000
+    response = client.patch(
+        url, json={"review_status": status, "note": f" \n{rationale}\t "}, headers=headers
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["event"]["review_status"] == status
+    assert payload["event"]["review_note"] == rationale
+    assert payload["audit"]["action"] == "review"
+    assert payload["audit"]["note"] == rationale
+    assert payload["audit"]["new_value"]["review_status"] == status
+    assert payload["audit"]["actor"] == "api:reviewer"
+    assert repository.list_audit(original.event_id)[0].actor == "api:reviewer"
 
 
 def test_clip_serving_rejects_traversal_and_missing_files(
@@ -305,47 +342,52 @@ def test_create_run_endpoint_and_duplicate_conflict(
 
 
 def test_pipeline_persistence_is_readable_through_the_api(
-    repository: Repository, tmp_path: Path
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    result = run_demo(
-        config_path=ROOT / "configs" / "demo.yaml",
-        output_dir=tmp_path / "demo",
-        repository=repository,
-    )
-    stored, total = repository.list_events()
-    assert total == 3
-    zone_event = next(event for event in stored if event.event_type is EventType.ZONE_ENTRY)
-    event_id = zone_event.event_id
-    stored_run = repository.get_run("demo")
-    assert stored_run is not None
-    assert stored_run.manifest.status is RunStatus.COMPLETED
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        result = run_demo(
+            config_path=ROOT / "configs" / "demo.yaml",
+            output_dir=tmp_path / "demo",
+            repository=repository,
+        )
+        stored, total = repository.list_events()
+        assert total == 3
+        zone_event = next(event for event in stored if event.event_type is EventType.ZONE_ENTRY)
+        event_id = zone_event.event_id
+        stored_run = repository.get_run("demo")
+        assert stored_run is not None
+        assert stored_run.manifest.status is RunStatus.COMPLETED
 
-    client = build_client(repository, tmp_path)
-    events = client.get("/events").json()
-    assert events["total"] == 3
-    assert {item["event_id"] for item in events["items"]} == {
-        event.event_id for event in stored
-    }
+        client = build_client(repository, tmp_path)
+        events = client.get("/events").json()
+        assert events["total"] == 3
+        assert {item["event_id"] for item in events["items"]} == {
+            event.event_id for event in stored
+        }
 
-    detail = client.get(f"/events/{event_id}")
-    assert detail.status_code == 200
-    assert detail.json()["event_type"] == EventType.ZONE_ENTRY.value
+        detail = client.get(f"/events/{event_id}")
+        assert detail.status_code == 200
+        assert detail.json()["event_type"] == EventType.ZONE_ENTRY.value
 
-    clip = client.get(f"/clips/{event_id}")
-    assert clip.status_code == 200
-    assert len(clip.content) > 0
-    clip_path = zone_event.evidence.clip_path
-    assert clip_path is not None
-    assert clip.content == (result.run.output_dir / clip_path).read_bytes()
+        clip = client.get(f"/clips/{event_id}")
+        assert clip.status_code == 200
+        assert len(clip.content) > 0
+        clip_path = zone_event.evidence.clip_path
+        assert clip_path is not None
+        assert clip.content == (result.run.output_dir / clip_path).read_bytes()
 
-    reviewed = client.patch(
-        f"/events/{event_id}/review",
-        json={"review_status": "confirmed", "note": "Demo event reviewed."},
-    )
-    assert reviewed.status_code == 200
-    audit = client.get(f"/events/{event_id}/audit").json()
-    assert len(audit) == 1
-    assert audit[0]["actor"] == "local"
+        reviewed = client.patch(
+            f"/events/{event_id}/review",
+            json={"review_status": "confirmed", "note": "Demo event reviewed."},
+        )
+        assert reviewed.status_code == 200
+        audit = client.get(f"/events/{event_id}/audit").json()
+        assert len(audit) == 1
+        assert audit[0]["actor"] == "local"
+    finally:
+        get_settings.cache_clear()
 
 
 def test_rbac_roles_enforced_across_endpoints(
@@ -364,7 +406,7 @@ def test_rbac_roles_enforced_across_endpoints(
     assert (
         client.patch(
             "/events/event-1/review",
-            json={"review_status": "confirmed"},
+            json={"review_status": "confirmed", "note": "Checked the evidence."},
             headers={"X-API-Key": "view-key"},
         ).status_code
         == 403
@@ -444,3 +486,49 @@ def test_create_app_refuses_public_demo_mode(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="disabled in public demonstration mode"):
         create_app(settings=settings)
+
+
+def test_create_app_refuses_missing_demo_mode_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="disabled in public demonstration mode"):
+            create_app()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_blank_api_key_does_not_enable_or_authenticate(
+    repository: Repository,
+    tmp_path: Path,
+) -> None:
+    from pydantic import SecretStr
+
+    from lumen.api.auth import _resolve_key
+
+    settings = Settings(
+        demo_mode="normal",
+        database_url=repository.database_url,
+        output_dir=tmp_path / "outputs",
+        api_key="   ",  # type: ignore[arg-type]
+    )
+    assert settings.has_auth_configured is False
+    client = TestClient(create_app(settings=settings, repository=repository))
+    assert client.get("/health").status_code == 200
+
+    constructed = Settings.model_construct(
+        demo_mode="normal",
+        database_url=repository.database_url,
+        output_dir=tmp_path / "outputs",
+        api_key=SecretStr("   "),
+        viewer_api_key=None,
+        reviewer_api_key=None,
+        admin_api_key=None,
+    )
+    assert constructed.has_auth_configured is False
+    assert _resolve_key(constructed, "   ") is None

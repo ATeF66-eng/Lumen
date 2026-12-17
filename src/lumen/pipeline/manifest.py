@@ -5,15 +5,18 @@ from __future__ import annotations
 import logging
 import platform
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from lumen import __version__
 from lumen.config import AppConfig, LoadedConfig
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.video import VideoMetadata
 from lumen.pipeline.writers import write_json
-from lumen.schemas import CameraMotionStats, ModelInfo, RunManifest, RunStatus
+from lumen.schemas import CameraMotionStats, ModelInfo, RunManifest, RunRuleCoverage, RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +170,7 @@ def build_manifest(
     models: list[ModelInfo] | None = None,
     peak_rss_mb: float | None = None,
     camera_motion: CameraMotionStats | None = None,
+    rule_coverage: RunRuleCoverage | None = None,
 ) -> RunManifest:
     """Build a schema-valid run manifest."""
     config = loaded_config.config
@@ -196,6 +200,7 @@ def build_manifest(
         outputs=outputs,
         counts=counts,
         camera_motion=camera_motion,
+        rule_coverage=rule_coverage,
         status=status,
         error=error,
         python_version=platform.python_version(),
@@ -204,6 +209,20 @@ def build_manifest(
     )
 
 
+@contextmanager
+def staged_manifest(path: Path, manifest: RunManifest) -> Iterator[Path]:
+    """Prepare manifest JSON on the destination filesystem before publishing it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=".manifest-", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        write_json(temporary, manifest)
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write_manifest(path: Path, manifest: RunManifest) -> None:
-    """Write a manifest as JSON next to run outputs."""
-    write_json(path, manifest)
+    """Replace the manifest atomically once its JSON is ready."""
+    with staged_manifest(path, manifest) as temporary:
+        temporary.replace(path)

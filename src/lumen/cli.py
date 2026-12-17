@@ -7,20 +7,31 @@ that belong to later milestones fail with a clear message instead of pretending 
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
+from pydantic import ValidationError
 
 from lumen import __version__
+from lumen.auth.service import AuthService
+from lumen.auth.startup import AuthStartupError, ensure_auth_startup
 from lumen.camera.check import check_video
-from lumen.config import ConfigError, PresetConfig, get_settings, load_config, load_preset
+from lumen.cli_auth import auth_app, db_app
+from lumen.config import (
+    ConfigError,
+    PresetConfig,
+    Settings,
+    get_settings,
+    is_loopback_host,
+    load_config,
+    load_preset,
+)
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
 from lumen.demo import DemoError, run_demo, seed_demo_manifest
@@ -39,6 +50,7 @@ from lumen.perception.base import PerceptionError
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import ZoneKind, export_schemas
 from lumen.storage import Repository, StorageError
+from lumen.storage.db import Database
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +60,20 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+app.add_typer(auth_app, name="auth")
+app.add_typer(db_app, name="db")
 
 
-def _fail(message: str, *, code: int = 1) -> None:
+def _fail(message: str, *, code: int = 1) -> NoReturn:
     typer.secho(f"Error: {message}", err=True, fg=typer.colors.RED)
     raise typer.Exit(code=code)
+
+
+def _load_settings() -> Settings:
+    try:
+        return get_settings()
+    except (ValidationError, ConfigError) as exc:
+        _fail(f"Invalid configuration: {exc}")
 
 
 def _repo_root() -> Path | None:
@@ -102,17 +123,6 @@ def _load_preset_by_name(name: str) -> PresetConfig:
     if not path.is_file():
         _fail(f"Preset {normalized!r} was not found at {path}")
     return load_preset(path)
-
-
-def _is_loopback_host(host: str) -> bool:
-    """Return true for localhost and loopback IP literals."""
-    normalized = host.strip().lower()
-    if normalized == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(normalized).is_loopback
-    except ValueError:
-        return False
 
 
 @app.command()
@@ -165,6 +175,12 @@ def run(
 ) -> None:
     """Process a recorded video into detections, tracks, features, annotated video, and a manifest."""
     configure_logging(level=log_level or "INFO", fmt="json")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Pipeline runs are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
     config_path = _resolve_config_path(config, "configs/default.yaml")
     try:
         preset_config = _load_preset_by_name(preset) if preset is not None else None
@@ -214,6 +230,12 @@ def export_schemas_command(
     ] = Path("schemas"),
 ) -> None:
     """Write deterministic JSON Schemas for all public contracts."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Schema export writes files to disk and is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or development exports."
+        )
     written = export_schemas(out)
     typer.echo(f"Exported {len(written)} schemas to {out}")
 
@@ -255,19 +277,41 @@ def serve(
     """Serve the FastAPI application."""
     import uvicorn
 
-    settings = get_settings()
+    settings = _load_settings()
     configure_logging(level=settings.log_level, fmt=settings.log_format)
     if settings.is_public_demo:
         _fail(
             "The Lumen API is disabled in public demonstration mode because it exposes "
-            "write endpoints. Unset LUMEN_DEMO_MODE=public to serve the API."
+            "write endpoints. Set LUMEN_DEMO_MODE=normal to serve the API."
         )
     resolved_host = host or settings.host
-    if not _is_loopback_host(resolved_host) and not settings.has_auth_configured:
+    if settings.allow_insecure_local_api and (
+        settings.deployment_profile != "local"
+        or settings.trusted_proxy_headers
+        or not is_loopback_host(resolved_host)
+        or not is_loopback_host(settings.host)
+    ):
         _fail(
-            f"Refusing to bind {resolved_host!r} without API key configuration. "
-            "Set LUMEN_API_KEY (or role keys) or bind a loopback host such as 127.0.0.1."
+            "LUMEN_ALLOW_INSECURE_LOCAL_API=1 requires LUMEN_DEPLOYMENT_PROFILE=local, "
+            "LUMEN_TRUSTED_PROXY_HEADERS=0, and a loopback --host and LUMEN_HOST."
         )
+    if not settings.has_auth_configured and (
+        not is_loopback_host(resolved_host) or not is_loopback_host(settings.host)
+    ):
+        _fail(
+            f"Refusing to bind {resolved_host!r} without authentication configuration. "
+            "Set LUMEN_AUTH_SECRET or LUMEN_API_KEY (or role keys), or bind a loopback host such as 127.0.0.1."
+        )
+    if settings.auth_startup_required:
+        try:
+            auth_db = Database(settings.effective_auth_database_url)
+            auth_db.create_all()
+            try:
+                ensure_auth_startup(settings, AuthService(auth_db, settings))
+            finally:
+                auth_db.dispose()
+        except (AuthStartupError, StorageError) as exc:
+            _fail(str(exc))
     uvicorn.run(
         "lumen.api.app:create_app",
         factory=True,
@@ -283,7 +327,9 @@ def dashboard(
     port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8501,
 ) -> None:
     """Launch the Streamlit review dashboard with the current interpreter."""
-    app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
+    settings = _load_settings()
+    script = "app.py" if settings.is_public_demo else "compose_app.py"
+    app_path = Path(__file__).resolve().parent / "dashboard" / script
     if not app_path.is_file():
         _fail(f"Dashboard app not found: {app_path}")
     command = [
@@ -339,6 +385,12 @@ def zones_draw(
     ] = False,
 ) -> None:
     """Draw native-pixel zone polygons on the first video frame."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Zone drawing writes YAML files and is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local zone authoring."
+        )
     safe_camera = "".join(char if char.isalnum() or char in "-_" else "_" for char in camera_id)
     out_path = out or Path("configs/zones") / f"{safe_camera or 'camera'}.yaml"
     typer.echo(
@@ -470,6 +522,12 @@ def demo(
     if ctx.invoked_subcommand is not None:
         return
     configure_logging(level="INFO", fmt="text")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Local demo runs write to operational storage and are disabled in public "
+            "demonstration mode. Set LUMEN_DEMO_MODE=normal for local runs."
+        )
     config_path = _resolve_config_path(config, "configs/demo.yaml")
     try:
         result = run_demo(config_path=config_path, output_dir=output_dir, force=force)
@@ -527,6 +585,12 @@ def demo_seed(
 ) -> None:
     """Run the pipeline per camera in ``demo/demo.yaml`` onto one shared synthetic clock."""
     configure_logging(level="INFO", fmt="text")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Manual demo seeding writes to operational storage and is disabled in public "
+            "demonstration mode. Set LUMEN_DEMO_MODE=normal for local runs."
+        )
     manifest_path = _resolve_config_path(manifest, "demo/demo.yaml")
     try:
         session = seed_demo_manifest(
@@ -600,6 +664,12 @@ def stream(
 ) -> None:
     """Process a live RTSP/HTTP stream or bounded video source into events and evidence."""
     configure_logging(level="INFO", fmt="json")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Pipeline runs are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local or production runs."
+        )
     config_path = _resolve_config_path(config, "configs/default.yaml")
     try:
         preset_config = _load_preset_by_name(preset) if preset is not None else None
@@ -736,6 +806,12 @@ def bench(
 ) -> None:
     """Benchmark named presets on one clip and write reports/bench.md."""
     configure_logging(level=log_level or "INFO", fmt="json")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Benchmark runs write artifacts and reports and are disabled in public "
+            "demonstration mode. Set LUMEN_DEMO_MODE=normal for local benchmarks."
+        )
     names = [name.strip() for name in presets.split(",") if name.strip()]
     if not names:
         _fail("At least one preset name is required.")
@@ -789,13 +865,39 @@ def bench(
 def purge(
     older_than_days: Annotated[int, typer.Option("--older-than-days", min=0)] = 30,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Report without deleting.")] = False,
+    reconcile_only: Annotated[
+        bool,
+        typer.Option(
+            "--reconcile-only",
+            help="Retry pending or failed evidence deletions from the outbox without purging new events.",
+        ),
+    ] = False,
 ) -> None:
     """Delete old events and evidence files, and write an audit summary."""
-    settings = get_settings()
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Repository purge is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal to manage operational storage."
+        )
     try:
         repository = Repository.from_url(settings.effective_database_url)
     except StorageError as exc:
         _fail(str(exc))
+    if reconcile_only:
+        try:
+            repository.initialize()
+            reconciled = repository.reconcile_evidence_deletions()
+        except (StorageError, ValueError, OSError) as exc:
+            _fail(str(exc))
+        finally:
+            repository.dispose()
+        typer.echo(
+            f"Reconciled {reconciled.processed} outbox item(s): "
+            f"deleted={reconciled.deleted}, missing={reconciled.missing_files}, "
+            f"failed={reconciled.failed}, skipped_referenced={reconciled.skipped_referenced}"
+        )
+        return
     try:
         repository.initialize()
         result = repository.purge(older_than_days, dry_run=dry_run, actor="local")
@@ -827,7 +929,12 @@ def purge_run_artifacts(
     ] = False,
 ) -> None:
     """Preview or remove annotated videos and JSONL exports from old runs."""
-    settings = get_settings()
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Repository purge is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal to manage operational storage."
+        )
     try:
         repository = Repository.from_url(settings.effective_database_url, read_only=not apply)
     except StorageError as exc:
@@ -939,11 +1046,17 @@ def eval_report(
     ] = None,
 ) -> None:
     """Evaluate one completed run and write a Markdown report."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Evaluation reports write files and are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for offline evaluation."
+        )
     repository: Repository | None = None
     try:
         if include_reviews:
             repository = Repository.from_url(
-                database_url or get_settings().effective_database_url
+                database_url or settings.effective_database_url
             )
             repository.initialize()
         result = evaluate_run(
@@ -990,10 +1103,16 @@ def eval_reviews(
     ] = None,
 ) -> None:
     """Show per-rule precision from confirmed and dismissed reviews."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail(
+            "Evaluation review metrics are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for offline evaluation."
+        )
     repository: Repository | None = None
     try:
         repository = Repository.from_url(
-            database_url or get_settings().effective_database_url
+            database_url or settings.effective_database_url
         )
         repository.initialize()
         result = evaluate_reviews(repository, run_id=run_id)

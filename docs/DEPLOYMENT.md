@@ -1,5 +1,8 @@
 # Deploying the dashboard
 
+For a single Linux host running the authenticated dashboard and API behind
+Caddy, see the [single-host Compose guide](DEPLOYMENT_COMPOSE.md).
+
 The dashboard has two deployment shapes. The free public synthetic demo runs on
 Streamlit Community Cloud with the lightweight `requirements.txt` and no
 container. The full review dashboard runs in the included CPU-only `Dockerfile`
@@ -17,9 +20,9 @@ section for the trade-off and how to enable durable storage.
 Live app: <https://lumen-demo.streamlit.app>
 
 The repository's root `.streamlit/config.toml` and `requirements.txt` are the
-Community Cloud configuration. The app reads the public-demo switch from a
-top-level Community Cloud secret, which Streamlit exposes as an environment
-variable:
+Community Cloud configuration. When `LUMEN_DEMO_MODE` is unset, Lumen defaults
+to `"public"` so unconfigured deployments fail safe into read-only synthetic
+demo mode; Community Cloud secrets may also set it explicitly:
 
 ```toml
 LUMEN_DEMO_MODE = "public"
@@ -39,9 +42,9 @@ To redeploy or fork the demo:
 The free demo is read-only. It hides Upload & Run and Draw Zones from
 navigation; their direct routes explain that writes are disabled. It does not
 install torch/ultralytics, so it cannot run real inference. Do not add
-operational footage or labels to this app. No dashboard password is needed
-because there are no write controls or operational data; the password gate is
-for the full container deployment below.
+operational footage or labels to this app. No authentication is needed because
+there are no write controls or operational data; per-user RBAC applies to the
+full container deployment below.
 
 The rest of this guide deploys the full review dashboard in a container.
 
@@ -56,8 +59,21 @@ The rest of this guide deploys the full review dashboard in a container.
   YOLO model, or mount custom weights and point the config at them.
 - Drops privileges to the `lumen` user after fixing ownership of the mounted
   volume.
-- Starts with `LUMEN_REQUIRE_DASHBOARD_AUTH=1` and refuses to start without
-  `LUMEN_DASHBOARD_PASSWORD`.
+- Starts with `LUMEN_DEMO_MODE=normal` and `LUMEN_DEPLOYMENT_PROFILE=container`.
+  Per-user RBAC is the production default: the entrypoint fails closed unless
+  `LUMEN_AUTH_ENABLED=1` and a valid `LUMEN_AUTH_SECRET` are set, and it runs
+  `lumen auth startup-check` to provision an explicitly configured first
+  administrator and verify that a usable administrator exists.
+- Fails closed when `LUMEN_DEMO_MODE` is missing, blank, or invalid, when
+  `LUMEN_DEPLOYMENT_PROFILE` is blank or invalid, when the auth secret is
+  missing, blank, too short, or an obvious placeholder, when legacy
+  `LUMEN_DASHBOARD_PASSWORD` is combined with RBAC, and when authentication is
+  enabled but no active administrator can be verified. Partial administrator
+  bootstrap configuration also fails closed.
+- When the container is run explicitly with `LUMEN_DEMO_MODE=public` for a
+  public read-only synthetic demo deployment, authentication and administrator
+  bootstrap are not required (and bootstrap variables are rejected) because
+  write routes and operational storage are disabled.
 - Locks privacy head blur on (`LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`), so the upload
   page cannot disable it.
 - Keeps Draw Zones YAMLs with the container data: when a volume is mounted,
@@ -72,8 +88,13 @@ The rest of this guide deploys the full review dashboard in a container.
 |---|---|---|
 | `LUMEN_DATABASE_URL` | `sqlite:////data/lumen.db` | SQLite database (durable only with a volume) |
 | `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts, uploads, annotated video |
-| `LUMEN_DASHBOARD_PASSWORD` | a strong secret | Shared login password |
-| `LUMEN_REQUIRE_DASHBOARD_AUTH` | `1` | Fail closed when the password is missing |
+| `LUMEN_DEMO_MODE` | `normal` | Explicit deployment mode (`normal` or `public`; unset defaults to `public` in Python, missing/blank/invalid fails closed in container entrypoint) |
+| `LUMEN_DEPLOYMENT_PROFILE` | `container` | Set by the image. `production` and `container` require RBAC in `normal` mode and reject the local unauthenticated API opt-in and legacy shared password. |
+| `LUMEN_AUTH_ENABLED` | `1` | Per-user RBAC authentication. Required in `normal` production/container deployments. |
+| `LUMEN_AUTH_SECRET` | a strong secret | Session/API signing secret, at least 32 random characters. Required when RBAC is enabled; placeholders and repeated values are rejected. |
+| `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable without the required companions fails closed. |
+| `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. Remove it after the first successful start; existing users are never overwritten or reset. |
+| `LUMEN_DASHBOARD_PASSWORD` | unset | Legacy local-only shared password. Do not use in production/container profiles; it is rejected alongside RBAC there and provides no per-user identity or audit attribution. |
 | `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Keep head blur mandatory |
 | `MAX_UPLOAD_MB` | `200` | Streamlit upload limit |
 | `YOLO_CONFIG_DIR` | `/data/ultralytics` | Ultralytics settings |
@@ -88,7 +109,9 @@ paths survive restarts only when `/data` is a mounted volume.
 1. Push this repository to GitHub.
 2. In Render, choose **New → Blueprint** and select the repository.
 3. Render reads `render.yaml`. Apply the blueprint and enter a strong
-   `LUMEN_DASHBOARD_PASSWORD` when prompted.
+   `LUMEN_AUTH_SECRET` (at least 32 random characters) and the one-time
+   `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` when prompted. The blueprint also sets
+   `LUMEN_BOOTSTRAP_ADMIN_USERNAME=admin`.
 4. The checked-in blueprint uses the **Free** plan with no disk, which costs
    $0 while it is within Render's free-instance limit. The dashboard, login
    gate, and Draw Zones UI work, but the SQLite database, uploads, outputs, and
@@ -99,8 +122,11 @@ paths survive restarts only when `/data` is a mounted volume.
    Standard (2 GB) plan currently costs $25/month plus $0.25/GB/month for the
    10 GB disk.
 
-The service starts only after the password is set. If the Blueprint is applied
-without it, the container exits with a clear error in the logs.
+The service starts only after the auth secret and bootstrap administrator are
+set and the active-administrator startup check passes. If the Blueprint is
+applied without them, the container exits with a clear error in the logs. After
+the first successful start, remove `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` from the
+service; the administrator is never recreated or reset.
 
 ## Fly.io
 
@@ -108,9 +134,13 @@ without it, the container exits with a clear error in the logs.
 fly auth login
 # Change `app` in fly.toml to a globally unique name first.
 fly volumes create lumen_data --size 10 --region iad
-fly secrets set LUMEN_DASHBOARD_PASSWORD="replace-with-a-long-random-password"
+fly secrets set LUMEN_AUTH_SECRET="<at-least-32-random-characters>"
+fly secrets set LUMEN_BOOTSTRAP_ADMIN_USERNAME="admin"
+fly secrets set LUMEN_BOOTSTRAP_ADMIN_PASSWORD="<one-time-strong-password>"
 fly deploy
 fly open
+# After the first successful start:
+fly secrets unset LUMEN_BOOTSTRAP_ADMIN_PASSWORD
 ```
 
 For private access without a public URL, remove the `[http_service]` block from
@@ -127,49 +157,125 @@ Then open `http://127.0.0.1:8501`.
 1. Create a project from the GitHub repository.
 2. Railway detects the `Dockerfile`.
 3. Add a volume mounted at `/data`.
-4. Set `LUMEN_DATABASE_URL`, `LUMEN_OUTPUT_DIR`, `LUMEN_DASHBOARD_PASSWORD`,
-   `LUMEN_REQUIRE_DASHBOARD_AUTH=1`, `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`, and
-   `MAX_UPLOAD_MB`.
+4. Set `LUMEN_DATABASE_URL`, `LUMEN_OUTPUT_DIR`, `LUMEN_AUTH_ENABLED=1`,
+   `LUMEN_AUTH_SECRET`, the one-time `LUMEN_BOOTSTRAP_ADMIN_USERNAME` and
+   `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` (or `_FILE`), `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`,
+   and `MAX_UPLOAD_MB`. Remove the bootstrap password after the first start.
 5. Generate a domain.
 
 Railway injects `PORT`; the entrypoint uses it.
 
 ## Local container test
 
-Docker Desktop is not required for the Python tests, but to test the image:
+Docker Desktop is not required for the Python tests, but to test the image
+locally with authenticated access, head-blur protection enabled, loopback-only
+port binding, and an isolated scratch volume (never the operational `lumen-data`
+volume):
 
 ```bash
 docker build -t lumen-dashboard .
-docker run --rm -p 8501:8501 \
-  -e LUMEN_REQUIRE_DASHBOARD_AUTH=0 \
-  -e LUMEN_ALLOW_HEAD_BLUR_DISABLE=1 \
-  -v lumen-data:/data \
+
+# First start against a fresh local scratch volume:
+# Generate a random signing secret and prompt once for an admin password.
+read -r -s -p 'Initial local admin password: ' LUMEN_BOOTSTRAP_ADMIN_PASSWORD
+printf '\n'
+export LUMEN_AUTH_SECRET="$(openssl rand -hex 32)"
+export LUMEN_BOOTSTRAP_ADMIN_PASSWORD
+
+docker run --rm -p 127.0.0.1:8501:8501 \
+  -e LUMEN_DEMO_MODE=normal \
+  -e LUMEN_DEPLOYMENT_PROFILE=container \
+  -e LUMEN_AUTH_ENABLED=1 \
+  -e LUMEN_AUTH_SECRET \
+  -e LUMEN_BOOTSTRAP_ADMIN_USERNAME=admin \
+  -e LUMEN_BOOTSTRAP_ADMIN_PASSWORD \
+  -v lumen-local-scratch:/data \
   lumen-dashboard
 ```
 
-For a local container with authentication enabled, set
-`LUMEN_DASHBOARD_PASSWORD` and leave `LUMEN_REQUIRE_DASHBOARD_AUTH=1`.
+Open `http://127.0.0.1:8501` and sign in with the `admin` account created above.
+The image enforces `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` so privacy head blur stays
+locked on, and the entrypoint unsets bootstrap variables before starting
+Streamlit. On subsequent runs against `lumen-local-scratch`, omit
+`LUMEN_BOOTSTRAP_ADMIN_USERNAME` and `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` and keep
+only `LUMEN_AUTH_SECRET` (or store it in a private env file outside git):
+
+```bash
+unset LUMEN_BOOTSTRAP_ADMIN_PASSWORD
+docker run --rm -p 127.0.0.1:8501:8501 \
+  -e LUMEN_DEMO_MODE=normal \
+  -e LUMEN_DEPLOYMENT_PROFILE=container \
+  -e LUMEN_AUTH_ENABLED=1 \
+  -e LUMEN_AUTH_SECRET \
+  -v lumen-local-scratch:/data \
+  lumen-dashboard
+```
+
+When finished testing locally, remove the scratch volume with
+`docker volume rm lumen-local-scratch`.
+
+### Local development vs network-accessible deployment
+
+- **Local development (loopback only):** Use `lumen dashboard --port 8501`
+  (with `LUMEN_DEMO_MODE=normal` for local writes) or the `docker run` example
+  above with `-p 127.0.0.1:8501:8501` and an isolated scratch volume such as
+  `lumen-local-scratch:/data`. The `local` profile (`LUMEN_DEPLOYMENT_PROFILE=local`)
+  is intended only for direct loopback development on your own workstation and
+  must never be bound to `0.0.0.0` or exposed to a LAN/Internet interface.
+- **Network-accessible deployment (LAN / hosted):** Never publish the standalone
+  Streamlit port directly to `0.0.0.0` (`-p 8501:8501`) or disable
+  authentication or head blur. Use TLS termination in front of the service (for
+  example, the [single-host Compose topology](DEPLOYMENT_COMPOSE.md) with Caddy,
+  or Render/Fly/Railway), keep `LUMEN_DEPLOYMENT_PROFILE=container` or
+  `production`, enforce `LUMEN_AUTH_ENABLED=1` with a strong `LUMEN_AUTH_SECRET`,
+  keep `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`, and use a dedicated persistent
+  operational volume (such as `lumen-data` in Compose).
 
 ## Authentication
 
-The built-in gate is a single shared password, not per-user identity. It
-prevents anonymous access to upload, review, and database-reset controls, but it
-does not provide individual accounts, session expiry, or audit attribution.
+Lumen distinguishes four contexts in `normal` mode (see [docs/AUTH.md](AUTH.md) for the full identity, RBAC, session, and audit architecture):
 
-The Streamlit Community Cloud public demo deliberately omits the password: it
-replays only synthetic data and disables every write route. Never put
-operational footage, labels, or a shared password into that public demo.
+1. **Per-user RBAC authentication (the production default):** Set `LUMEN_DEPLOYMENT_PROFILE=production` or `container`, `LUMEN_AUTH_ENABLED=1`, and a strong `LUMEN_AUTH_SECRET`. Provision the initial administrator via `lumen auth bootstrap-admin` or, on first container start, `LUMEN_BOOTSTRAP_ADMIN_USERNAME` plus `LUMEN_BOOTSTRAP_ADMIN_PASSWORD`/`_FILE`. Startup refuses to continue unless a usable administrator exists. This provides per-user accounts (`viewer`, `operator`, `engineer`, `admin`), scrypt password hashing, expiring/revocable server-side sessions, user-scoped API keys, and structured security audit logging.
+2. **Local development:** The `local` deployment profile permits loopback-only workflows. Unauthenticated API access still requires the explicit `LUMEN_ALLOW_INSECURE_LOCAL_API=1` opt-in.
+3. **Legacy shared dashboard password:** `LUMEN_DASHBOARD_PASSWORD` with `LUMEN_REQUIRE_DASHBOARD_AUTH=1` is local-profile compatibility only. It gates access with a single shared secret without per-user accounts or RBAC roles, and it is rejected in production/container profiles or alongside RBAC there.
+4. **Public synthetic demo:** `LUMEN_DEMO_MODE=public` is read-only and synthetic-only. Authentication is not required, administrator bootstrap is disabled, and every operational/API write path remains unavailable regardless of credentials.
 
-For a public full-dashboard deployment, put an identity-aware proxy in front of
-the service:
+The Streamlit Community Cloud public demo deliberately omits authentication: it replays only synthetic data and disables every write route. Never put operational footage, labels, or a shared password into that public demo.
+
+For a public full-dashboard deployment, terminate TLS in front of the service (and optionally layer an identity-aware proxy):
 
 - **Cloudflare Access** in front of the Render/Railway URL.
 - **Tailscale** or `fly proxy` for private access only.
 - **Streamlit OIDC** using `st.login()` and an identity provider.
-- A reverse proxy with strong basic auth and TLS.
+- A reverse proxy with strong TLS (set `LUMEN_TRUSTED_PROXY_HEADERS=true` only when behind a trusted proxy).
 
-TLS is provided by Render, Fly, and Railway. Do not expose the service over
-plain HTTP.
+TLS is provided by Render, Fly, and Railway. Do not expose the service over plain HTTP.
+
+### Authentication invariants
+
+The implemented authentication runtime preserves all of the following invariants:
+
+- **Public-mode isolation is orthogonal to authentication.** When
+  `LUMEN_DEMO_MODE=public` (or unset in Python), the instance remains
+  synthetic-only and read-only regardless of authentication state, user role, or
+  request credentials. Authenticated users (including administrators) cannot
+  bypass public-mode restrictions, access operational databases or output
+  directories, trigger pipeline/CLI writes, record review decisions, or dispatch
+  external notifications.
+- **API remains disabled in public mode.** `create_app()` and `lumen serve`
+  refuse to start when `is_public_demo` is true.
+- **Operational deployments fail closed by default.** Containerized and
+  production `normal` deployments require `LUMEN_AUTH_ENABLED=1` and a valid
+  `LUMEN_AUTH_SECRET`, and refuse to start when required auth configuration or
+  secrets are missing, blank, invalid, or placeholder values. There is no
+  implicit unauthenticated ADMIN fallback; the loopback-only local development
+  opt-in must be set explicitly.
+- **Startup requires a usable administrator.** Authentication-enabled startup
+  validates configuration, initializes the identity schema, bootstraps only
+  when explicitly configured, and verifies that an active, unlocked
+  administrator exists before the API or dashboard serves traffic.
+- **Shared event model stability.** Per-user authentication and audit
+  attribution (`actor`) do not alter the shared event schema contract.
 
 ## Seeding Demo Mode
 

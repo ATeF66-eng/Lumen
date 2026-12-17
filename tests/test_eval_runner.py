@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from lumen.config import get_settings
 from lumen.eval import EvalError, evaluate_run, render_report, write_report
 from lumen.schemas import DetectionRecord, EventType, ModelInfo, TimestampSource
 from tests.helpers import UTC_START, make_event, make_manifest
 
 MODEL = ModelInfo(name="fake-detector", version="1.0", backend="fake", device="cpu")
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def _detection(

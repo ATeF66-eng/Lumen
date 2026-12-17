@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import cv2
 import pytest
 import yaml
 
-from lumen.config import ConfigError, TrackStitchingConfig, load_config
+from lumen.config import ConfigError, TrackStitchingConfig, get_settings, load_config
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.perception.stitching import TrackStitcher
 from lumen.pipeline.run import run_ingestion
@@ -54,6 +55,16 @@ def read_features(path: Path) -> list[MovementFeatures]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line
     ]
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:

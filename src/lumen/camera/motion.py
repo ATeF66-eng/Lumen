@@ -205,25 +205,35 @@ def estimate_motion(
     current_small, current_scale = _analysis_gray(current, max_width)
     if previous_small.shape != current_small.shape or abs(scale - current_scale) > 1e-9:
         return None
-    if previous_small.shape[0] < 8 or previous_small.shape[1] < 8:
+    return _estimate_analysis_motion(previous_small, current_small, scale=scale, max_corners=max_corners)
+
+
+def _estimate_analysis_motion(
+    previous: np.ndarray,
+    current: np.ndarray,
+    *,
+    scale: float,
+    max_corners: int,
+) -> MotionEstimate | None:
+    if current.shape[0] < 8 or current.shape[1] < 8:
         return None
 
     estimate = _feature_motion(
-        previous_small,
-        current_small,
+        previous,
+        current,
         scale=scale,
         max_corners=max_corners,
     )
     if estimate is not None:
         return estimate
-    return _phase_motion(previous_small, current_small, scale=scale)
+    return _phase_motion(previous, current, scale=scale)
 
 
 class MotionMonitor:
     """Streaming motion monitor for one run or one clip.
 
     ``update`` compares each frame with the previous analyzed frame. The monitor keeps only
-    grayscale frames in memory.
+    the analysis-sized grayscale frame in memory.
     """
 
     def __init__(
@@ -245,6 +255,7 @@ class MotionMonitor:
         self._max_width = int(max_width)
         self._max_corners = int(max_corners)
         self._previous: np.ndarray | None = None
+        self._previous_size: tuple[int, int] | None = None
         self._magnitudes: list[float] = []
         self._frames_with_motion = 0
 
@@ -262,16 +273,18 @@ class MotionMonitor:
 
     def update(self, frame: np.ndarray) -> MotionEstimate | None:
         """Compare ``frame`` with the previous update and record its motion magnitude."""
-        gray = _to_gray(frame)
+        size = frame.shape[:2]
+        gray, scale = _analysis_gray(frame, self._max_width)
         estimate = None
-        if self._previous is not None:
-            estimate = estimate_motion(
+        if self._previous is not None and size == self._previous_size:
+            estimate = _estimate_analysis_motion(
                 self._previous,
                 gray,
-                max_width=self._max_width,
+                scale=scale,
                 max_corners=self._max_corners,
             )
         self._previous = gray
+        self._previous_size = size
         if estimate is None:
             return None
         self._magnitudes.append(estimate.magnitude_px)
@@ -302,5 +315,6 @@ class MotionMonitor:
     def reset(self) -> None:
         """Forget the previous frame and all statistics."""
         self._previous = None
+        self._previous_size = None
         self._magnitudes.clear()
         self._frames_with_motion = 0

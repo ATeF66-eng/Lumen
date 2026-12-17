@@ -113,6 +113,7 @@ def test_demo_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database_url = f"sqlite:///{(tmp_path / 'cli-demo.db').as_posix()}"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
     get_settings.cache_clear()
     output_dir = tmp_path / "demo"
@@ -145,8 +146,13 @@ def test_demo_command(
         repository.dispose()
 
 
-def test_export_schemas(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
+def test_export_schemas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["export-schemas", "--out", str(tmp_path / "schemas")])
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert len(list((tmp_path / "schemas").glob("*.json"))) == 16
 
@@ -167,26 +173,36 @@ def test_validate_invalid_config(tmp_path: Path, config_payload: dict[str, Any])
     assert result.exit_code == 1
 
 
-def test_run_ingestion_command(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:
+def test_run_ingestion_command(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
     output_dir = tmp_path / "cli-run"
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--start-time",
-            "2026-01-01T08:00:00Z",
-            "--output-dir",
-            str(output_dir),
-            "--max-frames",
-            "3",
-        ],
-    )
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--start-time",
+                "2026-01-01T08:00:00Z",
+                "--output-dir",
+                str(output_dir),
+                "--max-frames",
+                "3",
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert (output_dir / "manifest.json").exists()
     assert (output_dir / "frames.jsonl").exists()
@@ -207,30 +223,36 @@ def test_run_with_preset_writes_effective_config(
     synthetic_video: Path,
     config_path: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     preset: str,
     model: str,
     imgsz: str,
     target_fps: str,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
     output_dir = tmp_path / f"preset-run-{preset}"
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--preset",
-            preset,
-            "--output-dir",
-            str(output_dir),
-            "--max-frames",
-            "2",
-        ],
-    )
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--preset",
+                preset,
+                "--output-dir",
+                str(output_dir),
+                "--max-frames",
+                "2",
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     effective = (output_dir / "config.yaml").read_text(encoding="utf-8")
     assert f"model: {model}" in effective
@@ -244,23 +266,29 @@ def test_run_with_unknown_preset_fails(
     synthetic_video: Path,
     config_path: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--preset",
-            "missing",
-            "--output-dir",
-            str(tmp_path / "missing-preset"),
-        ],
-    )
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--preset",
+                "missing",
+                "--output-dir",
+                str(tmp_path / "missing-preset"),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 1
     assert "Preset 'missing' was not found" in plain(result.output)
 
@@ -275,23 +303,33 @@ def test_validate_config_with_preset(config_path: Path) -> None:
     assert "Config hash" in result.output
 
 
-def test_naive_start_time_fails(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--start-time",
-            "2026-01-01T08:00:00",
-            "--output-dir",
-            str(tmp_path / "bad-time"),
-        ],
-    )
+def test_naive_start_time_fails(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--start-time",
+                "2026-01-01T08:00:00",
+                "--output-dir",
+                str(tmp_path / "bad-time"),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 1
 
 
@@ -307,7 +345,12 @@ def test_serve_passes_settings_without_starting_a_server(
         captured.update(kwargs)
 
     monkeypatch.setattr(uvicorn, "run", fake_run)
-    result = runner.invoke(app, ["serve", "--host", "127.0.0.1", "--port", "8123"])
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["serve", "--host", "127.0.0.1", "--port", "8123"])
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert captured["app_path"] == "lumen.api.app:create_app"
     assert captured["factory"] is True
@@ -324,6 +367,7 @@ def test_serve_refuses_non_loopback_without_api_key(
         raise AssertionError("uvicorn.run must not be called without an API key")
 
     monkeypatch.setattr(uvicorn, "run", fail_run)
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.delenv("LUMEN_API_KEY", raising=False)
     get_settings.cache_clear()
     try:
@@ -347,6 +391,7 @@ def test_serve_allows_non_loopback_with_api_key(
         captured.update(kwargs)
 
     monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_API_KEY", "test-key")
     get_settings.cache_clear()
     try:
@@ -358,8 +403,9 @@ def test_serve_allows_non_loopback_with_api_key(
     assert captured["port"] == 8124
 
 
+@pytest.mark.parametrize(("mode", "script"), [("normal", "compose_app.py"), ("public", "app.py")])
 def test_dashboard_launches_streamlit_with_current_interpreter(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, mode: str, script: str,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -369,13 +415,18 @@ def test_dashboard_launches_streamlit_with_current_interpreter(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = runner.invoke(app, ["dashboard", "--port", "8600"])
+    monkeypatch.setenv("LUMEN_DEMO_MODE", mode)
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["dashboard", "--port", "8600"])
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     command = captured["command"]
     assert command[0] == sys.executable
     assert command[1:3] == ["-m", "streamlit"]
     assert command[3] == "run"
-    assert command[4].endswith("dashboard\\app.py") or command[4].endswith("dashboard/app.py")
+    assert Path(command[4]).name == script
     assert "--server.port" in command
     assert command[command.index("--server.port") + 1] == "8600"
     assert captured["check"] is False
@@ -385,6 +436,7 @@ def test_demo_default_config_works_from_another_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database_url = f"sqlite:///{(tmp_path / 'outside-demo.db').as_posix()}"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
     monkeypatch.chdir(tmp_path)
     get_settings.cache_clear()
@@ -400,9 +452,14 @@ def test_demo_default_config_works_from_another_directory(
 def test_demo_missing_default_config_has_a_clear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("lumen.cli._repo_root", lambda: None)
-    result = runner.invoke(app, ["demo", "--output-dir", str(tmp_path / "demo")])
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(app, ["demo", "--output-dir", str(tmp_path / "demo")])
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 1
     assert "configs/demo.yaml" in result.output
     assert "Run from the repository root or pass --config explicitly." in result.output
@@ -417,39 +474,47 @@ def test_eval_help_lists_subcommands() -> None:
 
 
 def test_eval_report_command(
-    synthetic_video: Path, config_path: Path, tmp_path: Path
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
     output_dir = tmp_path / "eval-run"
-    run_result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--output-dir",
-            str(output_dir),
-            "--max-frames",
-            "5",
-        ],
-    )
-    assert run_result.exit_code == 0, run_result.output
-
     report_path = tmp_path / "reports" / "eval_report.md"
-    result = runner.invoke(
-        app,
-        [
-            "eval",
-            "report",
-            "--run-dir",
-            str(output_dir),
-            "--out",
-            str(report_path),
-        ],
-    )
+    try:
+        run_result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--max-frames",
+                "5",
+            ],
+        )
+        assert run_result.exit_code == 0, run_result.output
+
+        result = runner.invoke(
+            app,
+            [
+                "eval",
+                "report",
+                "--run-dir",
+                str(output_dir),
+                "--out",
+                str(report_path),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert "Detection: not evaluated" in result.output
     assert "Tracking: not evaluated" in result.output
@@ -473,36 +538,41 @@ def test_eval_report_rejects_failed_run(
     def boom(self: object, record: object) -> None:
         raise RuntimeError("simulated writer failure")
 
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setattr("lumen.pipeline.run.JsonlWriter.write", boom)
-    run_result = runner.invoke(
-        app,
-        [
-            "run",
-            "--video",
-            str(synthetic_video),
-            "--camera-id",
-            "cam01",
-            "--config",
-            str(config_path),
-            "--output-dir",
-            str(output_dir),
-            "--max-frames",
-            "2",
-        ],
-    )
-    assert run_result.exit_code == 1
+    get_settings.cache_clear()
+    try:
+        run_result = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--max-frames",
+                "2",
+            ],
+        )
+        assert run_result.exit_code == 1
 
-    result = runner.invoke(
-        app,
-        [
-            "eval",
-            "report",
-            "--run-dir",
-            str(output_dir),
-            "--out",
-            str(tmp_path / "report.md"),
-        ],
-    )
+        result = runner.invoke(
+            app,
+            [
+                "eval",
+                "report",
+                "--run-dir",
+                str(output_dir),
+                "--out",
+                str(tmp_path / "report.md"),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
     assert result.exit_code == 1
     assert "only completed runs can be evaluated" in result.output
 
@@ -520,11 +590,12 @@ def test_eval_reviews_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
                 make_event(event_id="phone-1", event_type=EventType.POSSIBLE_PHONE_USE),
             ],
         )
-        repository.review_event("zone-1", ReviewStatus.CONFIRMED)
-        repository.review_event("phone-1", ReviewStatus.DISMISSED)
+        repository.review_event("zone-1", ReviewStatus.CONFIRMED, note="Checked the evidence.")
+        repository.review_event("phone-1", ReviewStatus.DISMISSED, note="Checked the evidence.")
     finally:
         repository.dispose()
 
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
     get_settings.cache_clear()
     out_path = tmp_path / "reviews.md"
@@ -558,6 +629,7 @@ def test_purge_cli_dry_run_then_delete(
     seed_run(repository, run_dir, [old_event])
     repository.dispose()
 
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
     get_settings.cache_clear()
     try:
@@ -615,6 +687,7 @@ def test_purge_run_artifacts_cli_previews_and_deletes_only_eligible_files(
         utime(frames, ns=(newer, newer))
         repository.review_event(event.event_id, ReviewStatus.CONFIRMED, note="Verified.")
 
+        monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
         monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
         get_settings.cache_clear()
         for args in ([], ["--dry-run"]):
@@ -671,3 +744,282 @@ def test_serve_refuses_public_demo_mode(
     assert result.exit_code == 1
     assert "disabled in public demonstration mode" in result.output
     assert "write endpoints" in result.output
+
+
+def test_serve_and_purge_refuse_missing_or_invalid_demo_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    def fail_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("uvicorn.run must not be called without explicit LUMEN_DEMO_MODE=normal")
+
+    monkeypatch.setattr(uvicorn, "run", fail_run)
+    monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        missing_serve = runner.invoke(app, ["serve", "--host", "127.0.0.1"])
+        assert missing_serve.exit_code == 1
+        assert "disabled in public demonstration mode" in missing_serve.output
+
+        missing_purge = runner.invoke(app, ["purge", "--dry-run"])
+        assert missing_purge.exit_code == 1
+        assert "disabled in public demonstration mode" in missing_purge.output
+
+        monkeypatch.setenv("LUMEN_DEMO_MODE", "bogus")
+        get_settings.cache_clear()
+        invalid_serve = runner.invoke(app, ["serve", "--host", "127.0.0.1"])
+        assert invalid_serve.exit_code == 1
+        assert "Invalid configuration" in invalid_serve.output
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("mode_value", ["public", None, "bogus", "pub lic", ""])
+def test_eval_reviews_rejects_database_url_bypass_and_writes_in_non_normal_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode_value: str | None,
+) -> None:
+    operational_db_path = tmp_path / "operational_eval.db"
+    operational_db_url = f"sqlite:///{operational_db_path.as_posix()}"
+    out_path = tmp_path / "reports" / "reviews.md"
+
+    def fail_from_url(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Repository.from_url must not be called")
+
+    monkeypatch.setattr("lumen.cli.Repository.from_url", fail_from_url)
+    if mode_value is None:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_DEMO_MODE", mode_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", operational_db_url)
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        result = runner.invoke(
+            app,
+            [
+                "eval",
+                "reviews",
+                "--database-url",
+                operational_db_url,
+                "--out",
+                str(out_path),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert result.exit_code == 1
+    assert not operational_db_path.exists()
+    assert not out_path.exists()
+    if mode_value in {"public", None}:
+        assert "disabled in public demonstration mode" in result.output
+    else:
+        assert "Invalid configuration" in result.output
+
+
+@pytest.mark.parametrize("mode_value", ["public", None, "bogus", "pub lic", ""])
+@pytest.mark.parametrize("include_reviews", [False, True])
+def test_eval_report_rejects_database_url_bypass_and_report_writes_in_non_normal_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode_value: str | None,
+    include_reviews: bool,
+) -> None:
+    run_dir = tmp_path / "run_dir"
+    run_dir.mkdir()
+    operational_db_path = tmp_path / "operational_report.db"
+    operational_db_url = f"sqlite:///{operational_db_path.as_posix()}"
+    out_path = tmp_path / "reports" / "eval_report.md"
+
+    def fail_from_url(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Repository.from_url must not be called")
+
+    def fail_eval_run(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("evaluate_run must not be called")
+
+    monkeypatch.setattr("lumen.cli.Repository.from_url", fail_from_url)
+    monkeypatch.setattr("lumen.cli.evaluate_run", fail_eval_run)
+    if mode_value is None:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_DEMO_MODE", mode_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", operational_db_url)
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    args = ["eval", "report", "--run-dir", str(run_dir), "--out", str(out_path)]
+    if include_reviews:
+        args.extend(["--include-reviews", "--database-url", operational_db_url])
+    try:
+        result = runner.invoke(app, args)
+    finally:
+        get_settings.cache_clear()
+
+    assert result.exit_code == 1
+    assert not operational_db_path.exists()
+    assert not out_path.exists()
+    if mode_value in {"public", None}:
+        assert "disabled in public demonstration mode" in result.output
+    else:
+        assert "Invalid configuration" in result.output
+
+
+@pytest.mark.parametrize("mode_value", ["public", None, "bogus", "pub lic", ""])
+def test_zones_draw_bench_and_export_schemas_refuse_non_normal_modes(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode_value: str | None,
+) -> None:
+    def fail_draw(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("draw_zones_interactive must not be called")
+
+    def fail_bench(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("run_bench must not be called")
+
+    def fail_export(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("export_schemas must not be called")
+
+    def fail_load_config(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("load_config must not be called before demo-mode check")
+
+    monkeypatch.setattr("lumen.cli.draw_zones_interactive", fail_draw)
+    monkeypatch.setattr("lumen.cli.run_bench", fail_bench)
+    monkeypatch.setattr("lumen.cli.export_schemas", fail_export)
+    monkeypatch.setattr("lumen.cli.load_config", fail_load_config)
+
+    if mode_value is None:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_DEMO_MODE", mode_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'op.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    zones_out = tmp_path / "zones.yaml"
+    bench_out = tmp_path / "bench.md"
+    schemas_out = tmp_path / "schemas"
+    try:
+        zones_res = runner.invoke(
+            app,
+            [
+                "zones",
+                "draw",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--out",
+                str(zones_out),
+            ],
+        )
+        bench_res = runner.invoke(
+            app,
+            [
+                "bench",
+                "--video",
+                str(synthetic_video),
+                "--config",
+                str(config_path),
+                "--presets",
+                "fast",
+                "--out",
+                str(bench_out),
+            ],
+        )
+        schemas_res = runner.invoke(app, ["export-schemas", "--out", str(schemas_out)])
+    finally:
+        get_settings.cache_clear()
+
+    for res in (zones_res, bench_res, schemas_res):
+        assert res.exit_code == 1
+        if mode_value in {"public", None}:
+            assert "disabled in public demonstration mode" in res.output
+        else:
+            assert "Invalid configuration" in res.output
+    assert not zones_out.exists()
+    assert not bench_out.exists()
+    assert not schemas_out.exists()
+
+
+@pytest.mark.parametrize("mode_value", ["public", None, "bogus", "pub lic", ""])
+def test_stream_run_and_demo_check_settings_before_loading_operational_configs(
+    synthetic_video: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode_value: str | None,
+) -> None:
+    missing_config = tmp_path / "does_not_exist.yaml"
+
+    def fail_load_config(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("load_config must not be called in non-normal modes")
+
+    def fail_load_preset(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("_load_preset_by_name must not be called in non-normal modes")
+
+    def fail_run_stream(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("run_stream must not be called in non-normal modes")
+
+    def fail_run_ingestion(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("run_ingestion must not be called in non-normal modes")
+
+    monkeypatch.setattr("lumen.cli.load_config", fail_load_config)
+    monkeypatch.setattr("lumen.cli._load_preset_by_name", fail_load_preset)
+    monkeypatch.setattr("lumen.cli.run_stream", fail_run_stream)
+    monkeypatch.setattr("lumen.cli.run_ingestion", fail_run_ingestion)
+
+    if mode_value is None:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_DEMO_MODE", mode_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'op.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        stream_res = runner.invoke(
+            app,
+            [
+                "stream",
+                "--source",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(missing_config),
+                "--preset",
+                "fast",
+            ],
+        )
+        run_res = runner.invoke(
+            app,
+            [
+                "run",
+                "--video",
+                str(synthetic_video),
+                "--camera-id",
+                "cam01",
+                "--config",
+                str(missing_config),
+            ],
+        )
+        demo_res = runner.invoke(app, ["demo", "--config", str(missing_config)])
+        seed_res = runner.invoke(app, ["demo", "seed", "--manifest", str(missing_config)])
+    finally:
+        get_settings.cache_clear()
+
+    for res in (stream_res, run_res, demo_res, seed_res):
+        assert res.exit_code == 1
+        if mode_value in {"public", None}:
+            assert "disabled in public demonstration mode" in res.output
+        else:
+            assert "Invalid configuration" in res.output
+        assert "Config file not found" not in res.output

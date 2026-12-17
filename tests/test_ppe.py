@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from lumen.config import (
     HeadBlurConfig,
     MissingPpeConfig,
     PpeConfig,
+    get_settings,
     load_config,
 )
 from lumen.context.zones import ZoneIndex
@@ -40,8 +42,19 @@ from lumen.schemas import (
 MODEL = ModelInfo(name="fake-ppe-detector", version="1.0", backend="fake", device="cpu")
 
 
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
+
+
 class _StubPpeDetector(PhoneDetector):
     model_info = MODEL
+    classes = ("helmet", "no_helmet", "vest", "no_vest")
 
     def __init__(self, responses: list[Detection]) -> None:
         self._responses = list(responses)

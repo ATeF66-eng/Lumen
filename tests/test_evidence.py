@@ -250,3 +250,18 @@ def test_overlapping_events_render_each_frame_once(tmp_path: Path) -> None:
     assert evidence["evt-2"].frame_count == 5
     assert len(render_calls) == 5
     assert sorted(render_calls) == [0, 2, 4, 6, 8]
+
+
+def test_completed_recorder_releases_images_and_can_be_drained(tmp_path):
+    manager = EvidenceManager(
+        output_dir=tmp_path, size=(320, 240), fps=5, pre_roll_s=0, post_roll_s=0,
+        keyframes=True, render=render,
+    )
+    manager.observe(
+        image(), frame_result(0.6), opened=(opened_event(),), active_event_ids=("evt-1",),
+    )
+    manager.mark_closed(make_event(end_video_time_s=0.6))
+    assert manager._recorders == {}
+    assert manager.take_ready()["evt-1"].frame_count == 1
+    assert manager.take_ready() == {}
+    assert manager.finalize() == {}

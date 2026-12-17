@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from lumen.ingestion.sampling import SamplingSchedule
+from lumen.schemas import CoverageTermination
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class FrameSample:
     original: np.ndarray
     scale_x: float
     scale_y: float
+    presentation_time_s: float | None = None
 
     @property
     def native_size(self) -> tuple[int, int]:
@@ -87,13 +89,26 @@ class VideoReader:
             raise VideoError(f"cannot open video: {self.path}")
         self._closed = False
         self._iterated = False
+        self._first_frame: np.ndarray | None = None
+        self.decoded_frames = 0
+        self.termination_reason: CoverageTermination = "unknown"
+        self._verified_times = 0
+        self._divergent_timing = False
+        self._last_presentation_time_s: float | None = None
+        self._has_nonzero_presentation_time = False
         self._metadata = self._read_metadata()
+        self._record_decoded()
 
     def _read_metadata(self) -> VideoMetadata:
-        width = int(self._capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(self._capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        # Container dimensions may differ from the decoded orientation or pixel layout.
+        ok, first_frame = self._capture.read()
+        if not ok or first_frame is None or first_frame.size == 0:
+            self._capture.release()
+            raise VideoError(f"could not decode the first frame: {self.path}")
+        height, width = first_frame.shape[:2]
         fps = float(self._capture.get(cv2.CAP_PROP_FPS))
-        frame_count = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        reported_count = self._capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        frame_count = int(reported_count) if np.isfinite(reported_count) else 0
         if width <= 0 or height <= 0:
             self._capture.release()
             raise VideoError(f"video has invalid dimensions: {self.path}")
@@ -102,6 +117,7 @@ class VideoReader:
             raise VideoError(f"video has no usable frame rate: {self.path}")
         frame_count = max(0, frame_count)
         duration_s = frame_count / fps if frame_count > 0 else 0.0
+        self._first_frame = first_frame
         return VideoMetadata(
             path=self.path,
             width=width,
@@ -115,6 +131,32 @@ class VideoReader:
     def metadata(self) -> VideoMetadata:
         """Source video metadata."""
         return self._metadata
+
+    def _record_decoded(self) -> None:
+        nominal = self.decoded_frames / self.metadata.fps
+        reported = self._capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        valid = bool(np.isfinite(reported) and (reported > 0 or (reported == 0 and nominal == 0)))
+        if valid:
+            self._verified_times += 1
+            if abs(reported - nominal) > 0.001 or (
+                self._last_presentation_time_s is not None
+                and reported <= self._last_presentation_time_s
+            ):
+                self._divergent_timing = True
+        elif self._has_nonzero_presentation_time:
+            self._divergent_timing = True
+        self._last_presentation_time_s = reported if valid else None
+        self._has_nonzero_presentation_time |= valid and reported > 0
+        self.decoded_frames += 1
+
+    @property
+    def coverage_timing(self) -> str:
+        """Check decoder presentation timing without changing the sampling clock."""
+        if self._divergent_timing:
+            return "divergent"
+        if self.decoded_frames > 1 and self._verified_times == self.decoded_frames:
+            return "verified_nominal"
+        return "nominal_only"
 
     def iter_sampled(
         self,
@@ -155,15 +197,29 @@ class VideoReader:
             )
 
         schedule = SamplingSchedule(self.metadata.fps, target_fps)
-        self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
         frame_index = 0
         emitted = 0
         while True:
-            ok, frame = self._capture.read()
-            if not ok:
-                if frame_index == 0:
-                    raise VideoError(f"could not decode the first frame: {self.path}")
-                break
+            if frame_index == 0:
+                frame = self._first_frame
+                self._first_frame = None
+                assert frame is not None
+            else:
+                try:
+                    ok, frame = self._capture.read()
+                except Exception:
+                    self.termination_reason = "decode_exception"
+                    raise
+                if not ok or frame is None or frame.size == 0:
+                    declared = self.metadata.frame_count
+                    if not declared or self.decoded_frames > declared:
+                        self.termination_reason = "unknown"
+                    elif self.decoded_frames < declared or ok:
+                        self.termination_reason = "premature_decode_failure"
+                    else:
+                        self.termination_reason = "end_of_input"
+                    break
+                self._record_decoded()
             video_time_s = frame_index / self.metadata.fps
             frame_index += 1
             if not schedule.accept(video_time_s):
@@ -176,15 +232,18 @@ class VideoReader:
                 original=frame,
                 scale_x=scale_x,
                 scale_y=scale_y,
+                presentation_time_s=self._last_presentation_time_s,
             )
             emitted += 1
             if max_frames is not None and emitted >= max_frames:
+                self.termination_reason = "processing_limit"
                 break
 
     def close(self) -> None:
         """Release the underlying capture. Safe to call more than once."""
         if not self._closed:
             self._capture.release()
+            self._first_frame = None
             self._closed = True
 
     def __enter__(self) -> VideoReader:

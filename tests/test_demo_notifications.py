@@ -46,66 +46,77 @@ def _sample_message(language: str = "en"):
     )
 
 
-def test_console_and_file_feed_backends_dispatch_and_persist(tmp_path: Path) -> None:
-    stream = io.StringIO()
-    feed_path = tmp_path / "notifications_feed.jsonl"
-    msg_en = _sample_message("en")
+def test_console_and_file_feed_backends_dispatch_and_persist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        stream = io.StringIO()
+        feed_path = tmp_path / "notifications_feed.jsonl"
+        msg_en = _sample_message("en")
 
-    dispatcher = NotificationDispatcher(
-        [
-            ConsoleNotificationBackend(enabled=True, stream=stream),
-            FileFeedNotificationBackend(feed_path, enabled=True),
-            TelegramNotificationBackend(),  # OFF by default
-        ]
-    )
-    results = dispatcher.dispatch(msg_en, simulated=True)
-    assert [res.backend for res in results] == ["console", "file_feed", "telegram"]
-    assert [res.status for res in results] == ["sent", "sent", "skipped"]
-    assert "OFF by default" in results[2].detail
+        dispatcher = NotificationDispatcher(
+            [
+                ConsoleNotificationBackend(enabled=True, stream=stream),
+                FileFeedNotificationBackend(feed_path, enabled=True),
+                TelegramNotificationBackend(),  # OFF by default
+            ]
+        )
+        results = dispatcher.dispatch(msg_en, simulated=True)
+        assert [res.backend for res in results] == ["console", "file_feed", "telegram"]
+        assert [res.status for res in results] == ["sent", "sent", "skipped"]
+        assert "OFF by default" in results[2].detail
 
-    console_out = stream.getvalue()
-    assert "SIMULATED / DEMO REPLAY" in console_out
-    assert "Candidate for review" in console_out
+        console_out = stream.getvalue()
+        assert "SIMULATED / DEMO REPLAY" in console_out
+        assert "Candidate for review" in console_out
 
-    feed_records = read_notification_feed(feed_path)
-    assert len(feed_records) == 1
-    assert feed_records[0].event_id == "ev-notify-1"
-    assert feed_records[0].simulated is True
+        feed_records = read_notification_feed(feed_path)
+        assert len(feed_records) == 1
+        assert feed_records[0].event_id == "ev-notify-1"
+        assert feed_records[0].simulated is True
+    finally:
+        get_settings.cache_clear()
 
 
 def test_telegram_backend_stays_off_by_default_and_uses_env_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     msg = _sample_message("en")
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.delenv("LUMEN_TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("LUMEN_TELEGRAM_CHAT_ID", raising=False)
+    get_settings.cache_clear()
+    try:
+        called: list[tuple[str, dict[str, Any]]] = []
 
-    called: list[tuple[str, dict[str, Any]]] = []
+        def fake_transport(url: str, payload: dict[str, Any]) -> tuple[int, str]:
+            called.append((url, payload))
+            return 200, '{"ok":true}'
 
-    def fake_transport(url: str, payload: dict[str, Any]) -> tuple[int, str]:
-        called.append((url, payload))
-        return 200, '{"ok":true}'
+        default_tg = TelegramNotificationBackend(transport=fake_transport)
+        assert default_tg.enabled is False
+        assert default_tg.send(msg).status == "skipped"
+        assert called == []
 
-    default_tg = TelegramNotificationBackend(transport=fake_transport)
-    assert default_tg.enabled is False
-    assert default_tg.send(msg).status == "skipped"
-    assert called == []
+        enabled_no_creds = TelegramNotificationBackend(enabled=True, transport=fake_transport)
+        assert enabled_no_creds.configured is False
+        assert enabled_no_creds.send(msg).status == "skipped"
+        assert called == []
 
-    enabled_no_creds = TelegramNotificationBackend(enabled=True, transport=fake_transport)
-    assert enabled_no_creds.configured is False
-    assert enabled_no_creds.send(msg).status == "skipped"
-    assert called == []
-
-    monkeypatch.setenv("LUMEN_TELEGRAM_BOT_TOKEN", "12345:secret-token")
-    monkeypatch.setenv("LUMEN_TELEGRAM_CHAT_ID", "-100999")
-    enabled_with_creds = TelegramNotificationBackend(enabled=True, transport=fake_transport)
-    assert enabled_with_creds.configured is True
-    res = enabled_with_creds.send(msg, simulated=True)
-    assert res.status == "sent"
-    assert len(called) == 1
-    assert called[0][0].startswith("https://api.telegram.org/bot12345:secret-token/sendMessage")
-    assert "[SIMULATED / DEMO REPLAY]" in called[0][1]["text"]
-    assert "Candidate for review" in called[0][1]["text"]
+        monkeypatch.setenv("LUMEN_TELEGRAM_BOT_TOKEN", "12345:secret-token")
+        monkeypatch.setenv("LUMEN_TELEGRAM_CHAT_ID", "-100999")
+        enabled_with_creds = TelegramNotificationBackend(enabled=True, transport=fake_transport)
+        assert enabled_with_creds.configured is True
+        res = enabled_with_creds.send(msg, simulated=True)
+        assert res.status == "sent"
+        assert len(called) == 1
+        assert called[0][0].startswith("https://api.telegram.org/bot12345:secret-token/sendMessage")
+        assert "[SIMULATED / DEMO REPLAY]" in called[0][1]["text"]
+        assert "Candidate for review" in called[0][1]["text"]
+    finally:
+        get_settings.cache_clear()
 
 
 def test_phone_preview_html_renders_en_and_ar_rtl() -> None:
@@ -144,6 +155,9 @@ def test_alert_center_dispatches_to_file_feed_in_apptest(
         ),
         encoding="utf-8",
     )
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
     seed_dir = tmp_path / "seed_notify"
     seed_demo_manifest(
         manifest_path=manifest_path,
@@ -152,7 +166,6 @@ def test_alert_center_dispatches_to_file_feed_in_apptest(
         repository=repository,
     )
     feed_file = tmp_path / "notifications_feed.jsonl"
-    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.setattr(
         "lumen.dashboard.demo_data.DEFAULT_DEMO_SESSION_PATH",
         seed_dir / "demo_session.json",
@@ -228,9 +241,25 @@ def test_public_mode_skips_console_file_feed_and_telegram_backends(
         monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
         get_settings.cache_clear()
 
-    # Normal mode preserves console dispatch behavior.
-    normal_stream = io.StringIO()
-    normal_console = ConsoleNotificationBackend(enabled=True, stream=normal_stream)
-    normal_res = normal_console.send(msg, simulated=True)
-    assert normal_res.status == "sent"
-    assert "SIMULATED / DEMO REPLAY" in normal_stream.getvalue()
+    # Missing LUMEN_DEMO_MODE also defaults safely to public mode and skips dispatch.
+    missing_stream = io.StringIO()
+    missing_console = ConsoleNotificationBackend(enabled=True, stream=missing_stream)
+    try:
+        missing_res = missing_console.send(msg, simulated=True)
+        assert missing_res.status == "skipped"
+        assert "public demonstration" in missing_res.detail.lower()
+        assert missing_stream.getvalue() == ""
+    finally:
+        get_settings.cache_clear()
+
+    # Explicit normal mode preserves console dispatch behavior.
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        normal_stream = io.StringIO()
+        normal_console = ConsoleNotificationBackend(enabled=True, stream=normal_stream)
+        normal_res = normal_console.send(msg, simulated=True)
+        assert normal_res.status == "sent"
+        assert "SIMULATED / DEMO REPLAY" in normal_stream.getvalue()
+    finally:
+        get_settings.cache_clear()

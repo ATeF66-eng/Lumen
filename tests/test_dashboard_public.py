@@ -129,6 +129,19 @@ def test_public_upload_page_is_explanatory_and_has_no_write_controls(
     assert PUBLIC_DEMO_LABEL in text
 
 
+def test_public_draw_zones_page_is_explanatory_and_has_no_write_controls(
+    public_demo: tuple[Settings, str, str],
+) -> None:
+    at = _open("app_pages/draw_zones.py")
+
+    assert not at.exception
+    assert len(at.file_uploader) == 0
+    assert [button.label for button in at.button] == []
+    text = _text(at)
+    assert "Zone drawing and YAML writes are disabled" in text
+    assert PUBLIC_DEMO_LABEL in text
+
+
 def test_public_events_review_is_view_only(
     public_demo: tuple[Settings, str, str],
 ) -> None:
@@ -138,8 +151,6 @@ def test_public_events_review_is_view_only(
     assert not [button for button in at.button if button.key.startswith("review_")]
     assert not [area for area in at.text_area if area.key.startswith("review_note_")]
     text = _text(at)
-    assert "Synthetic demo run · read-only" in text
-    assert "new review decisions cannot be recorded" in text
     assert "Review decisions are not accepted by this instance" in text
     assert PUBLIC_DEMO_LABEL in text
 
@@ -185,7 +196,7 @@ def test_public_alert_center_disables_review_and_dispatch(
     sev_box = next(s for s in at.selectbox if s.key == "demo_alert_severity_filter")
     at = sev_box.set_value("high").run(timeout=120)
     assert not at.exception
-    assert any("restricted_zone_entry" in el.value for el in at.subheader)
+    assert any("Restricted zone entry" in el.value for el in at.subheader)
     assert any("Candidate feed (1)" in el.value for el in at.subheader)
 
 
@@ -259,4 +270,60 @@ def test_public_dashboard_without_auto_seed_fails_safely(
     errors = " ".join(error.value for error in at.error)
     assert "Public demonstration data is unavailable" in errors
     assert "automatic demo seeding is disabled" in errors
+    assert not operational_db.exists()
+
+
+def test_dashboard_defaults_to_public_read_only_mode_when_demo_mode_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operational_db = tmp_path / "operational.db"
+    demo_dir = tmp_path / "demo_public"
+    monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    monkeypatch.setenv("LUMEN_DEMO_AUTO_SEED", "true")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(demo_dir))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{operational_db.as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=120)
+        assert not at.exception
+        assert PUBLIC_DEMO_LABEL in _text(at)
+        assert "Public synthetic demo" in " ".join(element.value for element in at.html)
+        assert "Local review" not in " ".join(element.value for element in at.html)
+
+        upload_at = at.switch_page("app_pages/upload_run.py").run(timeout=120)
+        assert not upload_at.exception
+        assert len(upload_at.file_uploader) == 0
+        assert [button.label for button in upload_at.button] == []
+        assert "disabled in the read-only public demonstration" in _text(upload_at)
+
+        zones_at = at.switch_page("app_pages/draw_zones.py").run(timeout=120)
+        assert not zones_at.exception
+        assert [button.label for button in zones_at.button] == []
+        assert "Zone drawing and YAML writes are disabled" in _text(zones_at)
+    finally:
+        get_settings.cache_clear()
+
+    assert not operational_db.exists()
+
+
+@pytest.mark.parametrize("invalid_mode", ["", "invalid", "local"])
+def test_dashboard_fails_closed_on_invalid_demo_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid_mode: str
+) -> None:
+    operational_db = tmp_path / "operational.db"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", invalid_mode)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{operational_db.as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+    finally:
+        get_settings.cache_clear()
+
+    assert not at.exception
+    errors = " ".join(error.value for error in at.error)
+    assert "configuration is invalid" in errors.lower()
+    assert "LUMEN_DEMO_MODE" in errors
     assert not operational_db.exists()

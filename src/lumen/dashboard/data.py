@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -25,8 +26,10 @@ from lumen.eval.runtime import RuntimeEvaluation, evaluate_runtime
 from lumen.schemas import (
     DetectionRecord,
     Event,
+    EventType,
     MovementFeatures,
     ReviewStatus,
+    RunStatus,
     TimestampSource,
     WorkstationProfile,
     ZonesFile,
@@ -46,6 +49,212 @@ REVIEW_STATUS_LABELS: dict[ReviewStatus, str] = {
     ReviewStatus.DISMISSED: "Dismissed",
     ReviewStatus.UNCERTAIN: "Uncertain",
 }
+
+OVERVIEW_REVIEW_TARGET_KEY = "overview_review_target"
+
+TIMESTAMP_SOURCE_LABELS = {
+    TimestampSource.CLI: "Provided recording time",
+    TimestampSource.CONTAINER_METADATA: "Video file metadata",
+    TimestampSource.VIDEO_RELATIVE: "Video-relative time",
+    TimestampSource.SYNTHETIC: "Illustrative timeline",
+}
+
+
+class RunSource(StrEnum):
+    RECORDED_ML = "Recorded ML analysis"
+    ILLUSTRATIVE = "Illustrative workflow scenario"
+    WORKFLOW_TEST = "Fake-backend workflow test"
+    LIVE = "Live session history"
+    UNKNOWN = "Unverified run source"
+
+
+def _uses_fake_perception(run: StoredRun) -> bool:
+    coverage = run.manifest.rule_coverage
+    provenance = coverage.provenance if coverage else None
+    return any((model.backend or "").lower() == "fake" for model in run.manifest.models) or (
+        provenance is not None and provenance.perception == "fake"
+    )
+
+
+def run_source(run: StoredRun) -> RunSource:
+    """Classify the persisted source and perception independently of camera naming."""
+    manifest = run.manifest
+    coverage = manifest.rule_coverage
+    provenance = coverage.provenance if coverage else None
+    if manifest.timestamp_source is TimestampSource.SYNTHETIC or (
+        provenance and provenance.input_kind == "synthetic"
+    ):
+        return RunSource.ILLUSTRATIVE
+    if _uses_fake_perception(run):
+        return RunSource.WORKFLOW_TEST
+    if manifest.video_path.startswith("live://"):
+        return RunSource.LIVE
+    if (provenance and provenance.perception == "real_model") or any(
+        model.backend == "ultralytics" and model.device for model in manifest.models
+    ):
+        return RunSource.RECORDED_ML
+    return RunSource.UNKNOWN
+
+
+def recorded_ml_runs(runs: Sequence[StoredRun]) -> list[StoredRun]:
+    """Return completed recordings with real perception, newest first."""
+    return sorted(
+        (
+            run for run in runs
+            if run_source(run) is RunSource.RECORDED_ML
+            and run.manifest.status is RunStatus.COMPLETED
+            and run.manifest.processed_frames > 0
+        ),
+        key=lambda run: run.manifest.started_at,
+        reverse=True,
+    )
+
+
+def run_source_notice(run: StoredRun) -> str:
+    source = run_source(run)
+    if source is RunSource.ILLUSTRATIVE:
+        if _uses_fake_perception(run):
+            return "Illustrative workflow scenario. Its observations come from a fake-backend demonstration."
+        return "Illustrative workflow scenario. Its observations are shown on a demonstration timeline."
+    if source is RunSource.WORKFLOW_TEST:
+        return "Fake-backend workflow test. Its timings measure test processing only."
+    if source is RunSource.LIVE:
+        return "Historical live session. These stored results provide no current connection status."
+    return "Model provenance could not be verified for this run."
+
+
+def scoped_events(
+    repository: Repository,
+    runs: Sequence[StoredRun],
+    *,
+    limit: int,
+    review_status: ReviewStatus | None = None,
+) -> tuple[list[Event], int]:
+    """Sample events from the supplied runs, prioritizing newer analyses."""
+    events: list[Event] = []
+    total = 0
+    for run in runs:
+        remaining = limit - len(events)
+        sample, count = repository.list_events(EventFilter(
+            run_id=run.manifest.run_id, limit=remaining, review_status=review_status,
+        ))
+        events.extend(sample)
+        total += count
+    return events, total
+
+# Keep the observation terminology aligned with the English demo alert titles.
+_OBSERVATION_TITLES = {
+    EventType.ZONE_ENTRY: "Zone entry observation",
+    EventType.RESTRICTED_ZONE_ENTRY: "Restricted zone entry",
+    EventType.POSSIBLE_PHONE_USE: "Possible phone use",
+    EventType.POSSIBLE_MISSING_PPE: "Possible missing PPE",
+    EventType.UNEXPECTED_ABSENCE: "Unexpected workstation absence",
+    EventType.INACTIVITY_CANDIDATE: "Stationary inactivity",
+}
+
+_OBSERVATION_SUMMARIES = {
+    EventType.ZONE_ENTRY: "The system detected a person entering a configured zone.",
+    EventType.RESTRICTED_ZONE_ENTRY: "The system detected a person entering a restricted zone.",
+    EventType.POSSIBLE_PHONE_USE: "The system detected an object near a person's hand that may be a phone.",
+    EventType.POSSIBLE_MISSING_PPE: "The system flagged possible missing protective equipment.",
+    EventType.UNEXPECTED_ABSENCE: "The workstation appeared unoccupied during a scheduled occupancy window.",
+    EventType.INACTIVITY_CANDIDATE: "The system detected low movement at a workstation during machine operation.",
+}
+
+
+def event_display_title(event_type: EventType) -> str:
+    """Return an operator-facing observation title."""
+    return _OBSERVATION_TITLES[event_type]
+
+
+def model_display_name(name: str) -> str:
+    """Describe checkpoint families and known trackers in operator-facing tables."""
+    stem = Path(name).stem.lower()
+    if stem.startswith(("yolo11", "yolov8")):
+        family = "YOLO11" if stem.startswith("yolo11") else "YOLOv8"
+        task = "pose model" if "pose" in stem else "detector"
+        return f"{family} {task}"
+    return {"bytetrack": "ByteTrack", "botsort": "BoT-SORT"}.get(stem, name)
+
+
+def event_observation_summary(event_type: EventType) -> str:
+    """Describe the automatic observation in plain language."""
+    return _OBSERVATION_SUMMARIES[event_type]
+
+
+@dataclass(frozen=True)
+class RunLocationNames:
+    """Configuration names recovered from one run's own artifacts."""
+
+    zones: Mapping[str, str]
+    workstations: Mapping[str, str]
+
+
+def event_location_label(event: Event, names: RunLocationNames | None = None) -> str:
+    """Prefer names recorded on the event, then use any historical run snapshot."""
+    zone_name = event.params.get("zone_name")
+    workstation_name = event.params.get("workstation_name")
+    candidates = (
+        zone_name,
+        workstation_name,
+        names.zones.get(event.zone_id or "") if names is not None else None,
+        names.workstations.get(event.workstation_id or "") if names is not None else None,
+    )
+    for name in candidates:
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    if event.params.get("scope") == "camera_wide":
+        return "Camera-wide"
+    return "Location not recorded"
+
+
+def run_location_names(run: StoredRun) -> RunLocationNames:
+    """Read only snapshot files under the run directory, never current site config."""
+    zones: dict[str, str] = {}
+    workstations: dict[str, str] = {}
+    config = load_run_config(run)
+    if config is None:
+        return RunLocationNames(zones, workstations)
+
+    zones_ref = config.context.zones_file
+    path = artifact_path(run, str(zones_ref)) if zones_ref is not None else None
+    if path is not None:
+        try:
+            snapshot = read_zones_file(path)
+        except (ZoneError, UnicodeError):
+            pass
+        else:
+            if snapshot.camera_id == run.manifest.camera_id:
+                zones.update((zone.id, zone.name) for zone in snapshot.zones)
+
+    for ref in config.context.workstation_files:
+        path = artifact_path(run, str(ref))
+        if path is None:
+            continue
+        try:
+            profile = WorkstationProfile.model_validate(yaml.safe_load(path.read_text()))
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if profile.camera_id == run.manifest.camera_id:
+            workstations[profile.id] = profile.name
+
+    return RunLocationNames(zones, workstations)
+
+
+def observation_row(event: Event, names: RunLocationNames | None = None) -> dict[str, str]:
+    """Build concise operational fields shared by the two review surfaces."""
+    time_label = (
+        event.start_timestamp.strftime("%H:%M:%S UTC")
+        if event.start_timestamp is not None
+        else f"Video {event.start_video_time_s:.1f} s"
+    )
+    return {
+        "Observation": event_display_title(event.event_type),
+        "Location": event_location_label(event, names),
+        "Camera": event.camera_id,
+        "Time": time_label,
+        "Status": REVIEW_STATUS_LABELS[event.review_status],
+    }
 
 
 @dataclass(frozen=True)
@@ -80,8 +289,8 @@ def event_label(event: Event) -> str:
     """Compact label for the event selector."""
     track = "no track" if event.track_id is None else f"track {event.track_id}"
     return (
-        f"{event.start_video_time_s:6.1f}s | {event.event_type.value} | "
-        f"{track} | {event.review_status.value}"
+        f"{event.start_video_time_s:.1f}s · {event_display_title(event.event_type)} · "
+        f"{track} · {REVIEW_STATUS_LABELS[event.review_status]}"
     )
 
 
@@ -89,8 +298,8 @@ def run_label(run: StoredRun) -> str:
     """Compact label for the run selector."""
     manifest = run.manifest
     return (
-        f"{format_wall_clock(manifest.started_at)} | {manifest.run_id} | "
-        f"{manifest.camera_id} | {manifest.status.value}"
+        f"{run_source(run)} · {manifest.camera_id} · {format_wall_clock(manifest.started_at)}"
+        + (f" · {manifest.status.value.title()}" if manifest.status is not RunStatus.COMPLETED else "")
     )
 
 
@@ -120,14 +329,6 @@ def run_processing_fps(run: StoredRun) -> float | None:
     if elapsed <= 0.0 or manifest.processed_frames <= 0:
         return None
     return manifest.processed_frames / elapsed
-
-
-def is_synthetic_run(run: StoredRun) -> bool:
-    """Return true when the run uses synthetic timestamps or fake backends."""
-    manifest = run.manifest
-    if manifest.timestamp_source is TimestampSource.SYNTHETIC:
-        return True
-    return any((model.backend or "").lower() == "fake" for model in manifest.models)
 
 
 def _percentile(values: list[float], fraction: float) -> float:
@@ -179,12 +380,10 @@ def review_counts(
     run_id: str | None = None,
 ) -> dict[ReviewStatus, int]:
     """Count events by review status, optionally for one run."""
-    counts: dict[ReviewStatus, int] = {}
-    for status in ReviewStatus:
-        _, total = repository.list_events(
-            EventFilter(run_id=run_id, review_status=status, limit=1)
-        )
-        counts[status] = total
+    counts = dict.fromkeys(ReviewStatus, 0)
+    for by_status in repository.review_counts_by_type(run_id=run_id).values():
+        for status, total in by_status.items():
+            counts[status] += total
     return counts
 
 
@@ -199,12 +398,12 @@ def candidate_event_rows(events: Sequence[Event]) -> list[dict[str, Any]]:
         {
             "Time": event_time_label(event),
             "Video time (s)": round(event.start_video_time_s, 1),
-            "Type": event.event_type.value,
+            "Type": event_display_title(event.event_type),
             "Camera": event.camera_id,
             "Track": "n/a" if event.track_id is None else str(event.track_id),
             "Zone": event.zone_id or "n/a",
             "Confidence": format_confidence(event.confidence),
-            "Review": event.review_status.value,
+            "Review": REVIEW_STATUS_LABELS[event.review_status],
             "Event id": event.event_id,
         }
         for event in events
@@ -213,25 +412,23 @@ def candidate_event_rows(events: Sequence[Event]) -> list[dict[str, Any]]:
 
 def run_overview_rows(
     runs: Sequence[StoredRun],
-    repository: Repository,
 ) -> list[dict[str, Any]]:
-    """Build display rows summarizing persisted runs."""
+    """Build run diagnostics from persisted manifests without querying per-run events."""
     rows: list[dict[str, Any]] = []
     for run in runs:
         manifest = run.manifest
         fps = run_processing_fps(run)
-        counts = review_counts(repository, run_id=manifest.run_id)
         rows.append(
             {
-                "Run id": manifest.run_id,
+                "Analysis": run_label(run),
                 "Camera": manifest.camera_id,
                 "Status": manifest.status.value,
                 "Started": format_wall_clock(manifest.started_at),
                 "Frames": manifest.processed_frames,
-                "Events": sum(counts.values()),
-                "Pending": counts[ReviewStatus.PENDING],
-                "Throughput": "n/a" if fps is None else f"{fps:.1f} fps",
-                "Source": "Synthetic demo" if is_synthetic_run(run) else manifest.timestamp_source.value,
+                "Events emitted": manifest.counts.get("events"),
+                "Throughput": "—" if fps is None or run_source(run) is not RunSource.RECORDED_ML
+                else f"{fps:.1f} fps",
+                "Time source": TIMESTAMP_SOURCE_LABELS[manifest.timestamp_source],
             }
         )
     return rows
@@ -378,7 +575,7 @@ def load_run_config(run: StoredRun) -> AppConfig | None:
         if not isinstance(payload, dict):
             return None
         return AppConfig.model_validate(payload)
-    except (OSError, yaml.YAMLError, ValidationError):
+    except (OSError, UnicodeError, yaml.YAMLError, ValidationError):
         return None
 
 

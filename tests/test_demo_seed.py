@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -24,6 +25,16 @@ from lumen.storage import EventFilter, Repository
 
 ROOT = Path(__file__).resolve().parents[1]
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def test_committed_demo_manifest_and_referenced_configs_are_valid() -> None:
@@ -264,6 +275,7 @@ def test_cli_demo_seed_runs_with_fallback_synthetic(
     manifest_path = _write_test_manifest(tmp_path)
     out_dir = tmp_path / "cli_seed"
     db_url = f"sqlite:///{(tmp_path / 'cli-seed.db').as_posix()}"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", db_url)
     get_settings.cache_clear()
     try:

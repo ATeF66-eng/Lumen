@@ -61,7 +61,7 @@ def test_event_filters_and_pagination(repository: Repository, tmp_path: Path) ->
         run_id="run-2",
         camera_id="cam02",
     )
-    repository.review_event("e1", ReviewStatus.CONFIRMED, actor="local")
+    repository.review_event("e1", ReviewStatus.CONFIRMED, note="Checked the evidence.", actor="local")
 
     by_date, total = repository.list_events(EventFilter(date=date(2026, 5, 1)))
     assert total == 2
@@ -138,11 +138,70 @@ def test_review_transitions_write_audit_history(repository: Repository, tmp_path
     assert history[0].created_at <= history[1].created_at
 
     with pytest.raises(InvalidReviewError):
-        repository.review_event("event-1", ReviewStatus.PENDING, actor="local")
+        repository.review_event("event-1", ReviewStatus.PENDING, note="Checked the evidence.", actor="local")
     with pytest.raises(EventNotFoundError):
-        repository.review_event("missing", ReviewStatus.CONFIRMED, actor="local")
+        repository.review_event("missing", ReviewStatus.CONFIRMED, note="Checked the evidence.", actor="local")
     with pytest.raises(EventNotFoundError):
         repository.list_audit("missing")
+
+
+@pytest.mark.parametrize(
+    "status", [ReviewStatus.CONFIRMED, ReviewStatus.DISMISSED, ReviewStatus.UNCERTAIN]
+)
+def test_review_rationale_is_required_for_every_repository_decision(
+    repository: Repository, tmp_path: Path, status: ReviewStatus
+) -> None:
+    original = make_event()
+    seed_run(repository, tmp_path / "run-1", [original])
+
+    with pytest.raises(InvalidReviewError, match="rationale"):
+        repository.review_event(original.event_id, status)
+    for note in (None, "", " \t\n ", " " + "x" * 2001 + " ", 123):
+        with pytest.raises(InvalidReviewError, match="rationale"):
+            repository.review_event(original.event_id, status, note=note)  # type: ignore[arg-type]
+    assert repository.get_event(original.event_id) == original
+    assert repository.list_audit(original.event_id) == []
+
+    rationale = "x" * 2000
+    reviewed, audit = repository.review_event(
+        original.event_id, status, note=f" \n{rationale}\t ", actor="user:operator"
+    )
+    assert reviewed.review_status is status
+    assert reviewed.review_note == rationale
+    assert audit.note == rationale
+    assert audit.action == "review"
+    assert audit.actor == "user:operator"
+    assert audit.new_value is not None
+    assert audit.new_value["review_status"] == status.value
+    assert audit.new_value["review_note"] == rationale
+    assert repository.get_event(original.event_id) == reviewed
+    assert repository.list_audit(original.event_id) == [audit]
+
+    with pytest.raises(InvalidReviewError, match="rationale"):
+        repository.review_event(original.event_id, ReviewStatus.DISMISSED, note=" ")
+    assert repository.get_event(original.event_id) == reviewed
+    assert repository.list_audit(original.event_id) == [audit]
+
+
+def test_review_rolls_back_event_and_audit_on_hook_failure(
+    repository: Repository, tmp_path: Path
+) -> None:
+    original = make_event()
+    seed_run(repository, tmp_path / "run-1", [original])
+
+    def fail_audit_hook(session) -> None:
+        session.flush()
+        raise RuntimeError("audit hook failed")
+
+    with pytest.raises(RuntimeError, match="audit hook failed"):
+        repository.review_event(
+            original.event_id,
+            ReviewStatus.CONFIRMED,
+            note="Evidence checked.",
+            session_hook=fail_audit_hook,
+        )
+    assert repository.get_event(original.event_id) == original
+    assert repository.list_audit(original.event_id) == []
 
 
 def test_clip_paths_are_confined_to_the_run_directory(

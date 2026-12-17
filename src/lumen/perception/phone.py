@@ -18,21 +18,24 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
 from lumen.config import DetectorConfig, PhoneDetectionConfig
-from lumen.perception.base import Detector, PerceptionError, PhoneDetector
+from lumen.perception.base import Detector, PerceptionError, PhoneDetector, inference_pass
 from lumen.perception.filters import PERSON_CLASS
 from lumen.perception.geometry import bbox_iou
 from lumen.schemas import Detection, Keypoint, Keypoints, PhoneConfirmation
+
+if TYPE_CHECKING:
+    from lumen.events.runtime_coverage import RuleEvidence
 
 ResolvedPhoneMode = Literal["full_frame", "tiled", "hand_roi", "person_upper"]
 Region = tuple[int, int, int, int]
 PhoneKey = tuple[int, str]
 
-_WRIST_SUFFIX = "wrist"
+WRIST_KEYPOINT_NAMES = ("left_wrist", "right_wrist")
 
 
 def resolve_phone_mode(
@@ -97,15 +100,15 @@ def visible_wrists(
         return []
     by_name = {point.name: point for point in keypoints.points}
     wrists: list[tuple[str, Keypoint]] = []
-    for side in ("left", "right"):
-        point = by_name.get(f"{side}_{_WRIST_SUFFIX}")
+    for name in WRIST_KEYPOINT_NAMES:
+        point = by_name.get(name)
         if (
             point is not None
             and point.x is not None
             and point.y is not None
             and point.visibility >= min_visibility
         ):
-            wrists.append((side, point))
+            wrists.append((name.removesuffix("_wrist"), point))
     return wrists
 
 
@@ -400,10 +403,13 @@ class PhoneDetectionStage:
         wrist_distance_person_heights: float,
         min_wrist_visibility: float,
         phone_detector: Detector | PhoneDetector | None = None,
+        coverage: RuleEvidence | None = None,
     ) -> None:
         """Build the stage once per run."""
         if not phone_classes:
             raise ValueError("phone_classes must be non-empty")
+        self._coverage = coverage
+        self._global_pass_usable: bool | None = None
         self._config = config
         self._mode = resolve_phone_mode(config.mode, pose_available=pose_available)
         self._phone_classes = tuple(phone_classes)
@@ -421,6 +427,7 @@ class PhoneDetectionStage:
         )
         self._has_dedicated_detector = phone_detector is not None
         backend_source = phone_detector if phone_detector is not None else detector
+        self._backend_source = backend_source
         self._phone_backend = getattr(backend_source, "detect_phones", None)
         if (self._mode != "full_frame" or self._has_dedicated_detector) and not callable(
             self._phone_backend
@@ -449,7 +456,14 @@ class PhoneDetectionStage:
         camera_id: str,
     ) -> tuple[list[Detection], float | None]:
         """Return detections with optional confirmation metadata and phone-pass milliseconds."""
+        if self._coverage is not None:
+            self._coverage.phone.clear()
+            self._global_pass_usable = None
         if self._mode == "full_frame" and not self._has_dedicated_detector:
+            if self._coverage is not None:
+                receipt = inference_pass(self._backend_source)
+                self._coverage.camera.count("phone_passes", int(receipt.executed))
+                self._global_pass_usable = receipt.usable and receipt.executed
             return self._process_full_frame(detections, keypoints), None
 
         self._processed_frames += 1
@@ -580,6 +594,7 @@ class PhoneDetectionStage:
                 frame,
                 region,
                 confidence=self._config.hand_roi_confidence,
+                coverage_track=person.track_id,
                 frame_index=frame_index,
                 camera_id=camera_id,
             ):
@@ -608,6 +623,7 @@ class PhoneDetectionStage:
                 continue
             pose = keypoints_by_track.get(person.track_id)
             wrist_regions: list[tuple[str, Keypoint, Region]] = []
+            unavailable_region = False
             for side, wrist in visible_wrists(
                 pose, min_visibility=self._wrist_visibility
             ):
@@ -620,6 +636,10 @@ class PhoneDetectionStage:
                 )
                 if region is not None:
                     wrist_regions.append((side, wrist, region))
+                else:
+                    unavailable_region = True
+            if unavailable_region and self._coverage is not None:
+                self._coverage.phone[person.track_id] = False
             if not wrist_regions:
                 continue
 
@@ -645,6 +665,7 @@ class PhoneDetectionStage:
                     frame,
                     region,
                     confidence=self._config.hand_roi_confidence,
+                    coverage_track=person.track_id,
                     frame_index=frame_index,
                     camera_id=camera_id,
                 ):
@@ -672,6 +693,7 @@ class PhoneDetectionStage:
         *,
         confidence: float,
         frame_index: int,
+        coverage_track: int | None = None,
         camera_id: str,
     ) -> list[Detection]:
         left, top, right, bottom = region
@@ -687,6 +709,8 @@ class PhoneDetectionStage:
             camera_id=camera_id,
         )
         detections: list[Detection] = []
+        receipt = inference_pass(self._backend_source) if self._coverage is not None else None
+        usable = receipt.usable and receipt.executed if receipt is not None else True
         for detection in raw:
             if detection.class_name not in self._phone_classes:
                 continue
@@ -695,6 +719,15 @@ class PhoneDetectionStage:
             translated = translate_detection(detection, region)
             if translated is not None:
                 detections.append(translated)
+            else:
+                usable = False
+        if self._coverage is not None and receipt is not None:
+            self._coverage.camera.count("phone_passes", int(receipt.executed))
+            if coverage_track is None:
+                self._global_pass_usable = self._global_pass_usable is not False and usable
+            else:
+                previous = self._coverage.phone.get(coverage_track, True)
+                self._coverage.phone[coverage_track] = previous and usable
         return detections
 
     def _confirm(
@@ -707,6 +740,14 @@ class PhoneDetectionStage:
             pose.track_id: pose for pose in keypoints if pose.track_id is not None
         }
         active_keys = self._active_keys(persons, keypoints)
+        if self._coverage is not None:
+            target = self._coverage.camera
+            target.count("usable_phone_detections", len(candidates))
+            if self._global_pass_usable is not None:
+                self._coverage.phone.update(
+                    (person.track_id, self._global_pass_usable)
+                    for person in persons if person.track_id is not None
+                )
         enriched: list[_PhoneCandidate] = []
         best_by_key: dict[PhoneKey, _PhoneCandidate] = {}
 
@@ -767,6 +808,11 @@ class PhoneDetectionStage:
         )
         presence = {key: key in best_by_key for key in tracker_active_keys}
         confirmed = self._tracker.update(presence)
+        if self._coverage is not None:
+            target = self._coverage.camera
+            target.count("associations", len(best_by_key))
+            target.count("confirmation_samples", len(presence))
+            target.count("confirmed_associations", len(confirmed))
 
         detections: list[Detection] = []
         for candidate in enriched:

@@ -43,13 +43,19 @@ jobs:
         run: pytest -q
 
       - name: Demo and evaluation smoke
+        env:
+          LUMEN_DEMO_MODE: normal
+          LUMEN_DEPLOYMENT_PROFILE: local
+          LUMEN_DATABASE_URL: sqlite:///${{ runner.temp }}/lumen-ci-smoke/lumen.db
+          LUMEN_OUTPUT_DIR: ${{ runner.temp }}/lumen-ci-smoke/outputs
         run: |
-          lumen demo --output-dir outputs/ci-demo --force
-          test -f outputs/ci-demo/manifest.json
-          test -f outputs/ci-demo/events.jsonl
+          mkdir -p "${{ runner.temp }}/lumen-ci-smoke/outputs" "${{ runner.temp }}/lumen-ci-smoke/reports"
+          lumen demo --output-dir "${{ runner.temp }}/lumen-ci-smoke/outputs/ci-demo" --force
+          test -f "${{ runner.temp }}/lumen-ci-smoke/outputs/ci-demo/manifest.json"
+          test -f "${{ runner.temp }}/lumen-ci-smoke/outputs/ci-demo/events.jsonl"
           lumen eval report \
-            --run-dir outputs/ci-demo \
+            --run-dir "${{ runner.temp }}/lumen-ci-smoke/outputs/ci-demo" \
             --events-gt data/annotations/demo_events.json \
-            --out reports/ci-eval.md
-          test -f reports/ci-eval.md
-          grep -q "zone_entry" reports/ci-eval.md
+            --out "${{ runner.temp }}/lumen-ci-smoke/reports/ci-eval.md"
+          test -f "${{ runner.temp }}/lumen-ci-smoke/reports/ci-eval.md"
+          grep -q "zone_entry" "${{ runner.temp }}/lumen-ci-smoke/reports/ci-eval.md"

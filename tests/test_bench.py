@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from typer.testing import CliRunner
 
 from lumen.cli import app
+from lumen.config import get_settings
 from lumen.eval.annotations import CocoBox, CocoGroundTruth
 from lumen.eval.bench import (
     _hardware_note,
@@ -22,6 +25,16 @@ from lumen.schemas import DetectionRecord, ModelInfo, TimestampSource
 runner = CliRunner()
 
 _FAKE_MODEL = ModelInfo(name="fake", backend="fake", device="cpu")
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def _record(

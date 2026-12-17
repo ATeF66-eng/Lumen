@@ -78,6 +78,20 @@ class FakeDetector:
         """Identity of the deterministic detector."""
         return self._model_info
 
+    @property
+    def classes(self) -> tuple[str, ...]:
+        """Class vocabulary of the default detector or supplied frame script."""
+        if self._script is None:
+            return ("person",)
+        return tuple(sorted({item.class_name for frame in self._script.values() for item in frame}))
+
+    @property
+    def crop_classes(self) -> tuple[str, ...]:
+        """Class vocabulary of the separately scripted crop pass."""
+        return tuple(sorted({
+            item.class_name for frame in (self._phone_targets or {}).values() for item in frame
+        }))
+
     def detect(
         self,
         frame: np.ndarray,
@@ -322,6 +336,21 @@ class FakePose:
     def model_info(self) -> ModelInfo:
         """Identity of the deterministic pose estimator."""
         return self._model_info
+
+    @property
+    def keypoint_visibilities(self) -> dict[str, float]:
+        """Maximum visibility the deterministic pose adapter can provide by keypoint."""
+        if self._script is None:
+            return dict.fromkeys(COCO_KEYPOINT_NAMES, self._visibility)
+        maxima: dict[str, float] = {}
+        for frame in self._script.values():
+            for pose in frame:
+                if pose.track_id is None:
+                    continue
+                for point in pose.points:
+                    if point.x is not None and point.y is not None:
+                        maxima[point.name] = max(maxima.get(point.name, 0.0), point.visibility)
+        return maxima
 
     def estimate(
         self,

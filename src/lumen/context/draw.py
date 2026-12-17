@@ -16,6 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from lumen.config import get_settings
 from lumen.context.zones import ZoneError, read_zones_file, write_zones_file, zone_polygon
 from lumen.ingestion.video import VideoReader
 from lumen.schemas import Zone, ZoneKind, ZonesFile
@@ -129,6 +130,11 @@ def draw_zones_interactive(
     Returns the saved :class:`ZonesFile`, or ``None`` when the user cancels. Raises
     :class:`ZoneError` when the video or OpenCV window cannot be used.
     """
+    if get_settings().is_public_demo:
+        raise ZoneError(
+            "Zone drawing is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local zone authoring."
+        )
     video_path = Path(video_path)
     out_path = Path(out_path)
     try:

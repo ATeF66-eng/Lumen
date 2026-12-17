@@ -9,6 +9,7 @@ from lumen.schemas import (
     Event,
     EventEvidence,
     EventType,
+    ModelInfo,
     ReviewStatus,
     RunManifest,
     RunStatus,
@@ -25,6 +26,7 @@ def make_manifest(
     camera_id: str = "cam01",
     started_at: datetime = UTC_START,
     status: RunStatus = RunStatus.COMPLETED,
+    recorded_ml: bool = False,
 ) -> RunManifest:
     """Build a complete manifest for persistence tests."""
     return RunManifest(
@@ -37,7 +39,7 @@ def make_manifest(
         video_path="data/raw/sample.mp4",
         camera_id=camera_id,
         timestamp_anchor=started_at,
-        timestamp_source=TimestampSource.SYNTHETIC,
+        timestamp_source=TimestampSource.CLI if recorded_ml else TimestampSource.SYNTHETIC,
         target_fps=5.0,
         source_fps=10.0,
         source_width=320,
@@ -47,7 +49,7 @@ def make_manifest(
         started_at=started_at,
         finished_at=started_at + timedelta(seconds=2),
         device="cpu",
-        models=[],
+        models=[ModelInfo(name="yolo11n.pt", backend="ultralytics", device="cpu")] if recorded_ml else [],
         outputs={},
         counts={"events": 0},
         status=status,
@@ -133,12 +135,13 @@ def seed_run(
     run_id: str = "run-1",
     camera_id: str = "cam01",
     status: RunStatus = RunStatus.COMPLETED,
+    recorded_ml: bool = False,
 ) -> None:
     """Persist a run, its events, and placeholder evidence files."""
     for event in events:
         write_evidence_files(run_dir, event)
     repository.save_run(
-        make_manifest(run_id=run_id, camera_id=camera_id, status=status),
+        make_manifest(run_id=run_id, camera_id=camera_id, status=status, recorded_ml=recorded_ml),
         run_dir,
         events=events,
     )

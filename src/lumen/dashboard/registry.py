@@ -13,13 +13,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from lumen.auth.rbac import Permission
+
 __all__ = [
     "DEFAULT_PAGE_SLUG",
     "DEMO_PAGES",
     "EXPECTED_PAGE_COUNT",
     "PAGES",
+    "PAGE_PERMISSIONS",
     "TOOL_PAGES",
     "PageDefinition",
+    "permission_for_page",
     "validate_demo_pages",
     "validate_pages",
 ]
@@ -52,7 +56,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="live_monitoring",
         title="Live Monitoring",
         icon=":material/live_tv:",
-        purpose="Recorded annotated run playback and live RTSP ingestion availability status.",
+        purpose="Live camera detection and recorded annotated playback.",
         group="Operations",
     ),
     PageDefinition(
@@ -60,7 +64,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="detection_tracking",
         title="Detection & Tracking",
         icon=":material/person_search:",
-        purpose="Persisted person/object detections, temporary per-run tracks, and movement feature windows.",
+        purpose="Inspect person and object detections, temporary tracks, and movement over time.",
         group="Operations",
     ),
     PageDefinition(
@@ -76,7 +80,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="zones_workstations",
         title="Zones & Workstations",
         icon=":material/layers:",
-        purpose="Configured static polygon zones and workstation task profiles loaded from YAML.",
+        purpose="Browse saved zones and workstation profiles for recorded analyses.",
         group="Configuration",
     ),
     PageDefinition(
@@ -92,7 +96,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="system_health",
         title="System Health",
         icon=":material/monitor_heart:",
-        purpose="Repository health, run runtime metrics, model provenance, and camera motion diagnostics.",
+        purpose="Inspect repository access, historical processing metrics, and camera stability.",
         group="Operations",
     ),
     PageDefinition(
@@ -132,7 +136,7 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="demo_camera_wall",
         title="Camera Wall",
         icon=":material/grid_view:",
-        purpose="Synchronized 2-6 tile demo replay wall driven by one shared synthetic timeline.",
+        purpose="Replay annotated videos side by side on a shared playback clock.",
         group="Demo Mode",
     ),
     PageDefinition(
@@ -140,7 +144,7 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="demo_alert_center",
         title="Alert Center",
         icon=":material/notifications_active:",
-        purpose="Clock-driven candidate alert popups, bilingual templates, and inline clip review.",
+        purpose="Replay candidate alerts, inspect evidence, and preview bilingual notifications.",
         group="Demo Mode",
     ),
     PageDefinition(
@@ -148,7 +152,7 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="demo_feature_map",
         title="Feature Map",
         icon=":material/checklist:",
-        purpose="Truthful capability matrix loaded from docs/features.yaml for operator/stakeholder review.",
+        purpose="See which analysis, review, and operating workflows Lumen supports.",
         group="Demo Mode",
     ),
 )
@@ -158,6 +162,28 @@ EXPECTED_PAGE_COUNT: Final[int] = 8
 
 #: Default entry route. Derived from the registry so the slug is never duplicated.
 DEFAULT_PAGE_SLUG: Final[str] = PAGES[0].slug
+
+#: Required RBAC permission per dashboard page slug.
+PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
+    "overview": Permission.RUNS_READ,
+    "live-monitoring": Permission.RUNS_READ,
+    "detection-tracking": Permission.RUNS_READ,
+    "events-review": Permission.EVENTS_READ,
+    "zones-workstations": Permission.ZONES_READ,
+    "analytics-reports": Permission.RUNS_READ,
+    "system-health": Permission.RUNS_READ,
+    "settings-access": Permission.SETTINGS_READ,
+    "upload-run": Permission.PIPELINE_RUN,
+    "draw-zones": Permission.ZONES_WRITE,
+    "demo-camera-wall": Permission.RUNS_READ,
+    "demo-alert-center": Permission.EVENTS_READ,
+    "demo-feature-map": Permission.RUNS_READ,
+}
+
+
+def permission_for_page(slug: str) -> Permission:
+    """Return the required RBAC permission for ``slug``, defaulting to ``RUNS_READ``."""
+    return PAGE_PERMISSIONS.get(slug, Permission.RUNS_READ)
 
 
 def _validate_page_entries(pages: Sequence[PageDefinition]) -> list[str]:

@@ -1,0 +1,272 @@
+"""Bounded capture timing, genuine event delivery contracts, and media authorization."""
+
+from __future__ import annotations
+
+import asyncio
+from argparse import ArgumentTypeError
+from base64 import b64encode
+from pathlib import Path
+from threading import Event as ThreadEvent
+from threading import Thread
+from time import monotonic
+from types import SimpleNamespace
+
+import cv2
+import httpx2 as httpx
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+
+from lumen.api import create_app
+from lumen.auth import AuthService, Role
+from lumen.auth.rbac import Permission
+from lumen.cli_auth import _cli_actor
+from lumen.config import Settings
+from lumen.dashboard import live_media
+from lumen.evidence.writer import AnnotationWriter
+from lumen.ingestion.live import CapturedFrame, LatestFrameBuffer, LiveReader
+from lumen.live_stream import CONTENT_TYPE, mjpeg_frames
+from lumen.live_worker import _configuration, _live_target_fps
+from lumen.schemas import ModelInfo, ReviewStatus, RunStatus, TimestampSource
+from tests.helpers import make_event, make_manifest
+
+
+@pytest.mark.parametrize("rate", ["0", "-1", "121", "nan", "inf", "invalid"])
+def test_live_target_fps_rejects_invalid_rates(rate):
+    with pytest.raises(ArgumentTypeError):
+        _live_target_fps(rate)
+
+
+@pytest.mark.parametrize("rate", ["6", "10", "12"])
+def test_live_target_fps_only_overrides_live_ingestion(rate, tmp_path):
+    for name in ("yolo11n.pt", "yolo11n-pose.pt"):
+        (tmp_path / name).touch()
+    path = Path("configs/default.yaml")
+    baseline = _configuration(path, tmp_path, "cuda:0")
+    trial = _configuration(path, tmp_path, "cuda:0", live_target_fps=_live_target_fps(rate))
+
+    assert baseline.config.ingestion.target_fps == 5
+    expected = baseline.config.model_dump()
+    expected["ingestion"]["target_fps"] = float(rate)
+    assert trial.config.model_dump() == expected
+    assert trial.config_hash != baseline.config_hash
+
+
+def test_latest_frame_overwrites_and_wakes_independent_readers():
+    buffer = LatestFrameBuffer[int]()
+    buffer.publish(1)
+    buffer.publish(2)
+    assert buffer.wait(0, 0) == (2, 2)
+    assert buffer.wait(1, 0) == (2, 2)
+
+    started = ThreadEvent()
+    result = []
+
+    def wait():
+        started.set()
+        result.append(buffer.wait(2, 5))
+
+    reader = Thread(target=wait)
+    reader.start()
+    assert started.wait(1)
+    buffer.close()
+    reader.join(1)
+    assert not reader.is_alive()
+    assert result == [None]
+    buffer.publish(3)
+    assert buffer.wait(0, 0) is None
+
+
+def test_live_timestamps_follow_capture_clock():
+    camera = SimpleNamespace(stop=ThreadEvent(), frames=LatestFrameBuffer())
+    image = np.zeros((24, 32, 3), np.uint8)
+    start = monotonic() - 0.5
+    frame = CapturedFrame(image, start, 30, 1)
+    camera.frames.publish(frame)
+    reader = LiveReader(camera, (1, frame), "live://camera/cam01")
+    samples = reader.iter_sampled(10, 16, 2)
+    first = next(samples)
+    camera.frames.publish(CapturedFrame(image, start + 0.19, 30, 1))
+    camera.frames.publish(CapturedFrame(image, start + 0.31, 30, 1))
+    last = next(samples)
+    assert first.video_time_s == 0
+    assert last.video_time_s == pytest.approx(0.31)
+    assert last.inference_size == (16, 12)
+    assert list(samples) == []
+    assert reader.termination_reason == "processing_limit"
+
+
+def test_live_api_requires_scoped_credential_and_persists_incrementally(repository, tmp_path):
+    settings = Settings(
+        demo_mode="normal", live_ingestion_enabled=True, auth_enabled=True,
+        auth_secret="test-signing-secret-with-enough-characters",
+        database_url=repository.database_url, output_dir=tmp_path / "media",
+    )
+    auth = AuthService(repository.database, settings)
+    auth.bootstrap_admin(username="admin", password="AdminPassword!123")
+    engineer = auth.create_user(username="engineer", password="EngineerPassword!123", role=Role.ENGINEER)
+    viewer = auth.create_user(username="viewer", password="ViewerPassword!123", role=Role.VIEWER)
+    _, write_key = auth.create_api_key(
+        user_id=engineer.user_id, name="camera", actor=_cli_actor(), scopes=[Permission.RUNS_WRITE],
+    )
+    _, read_key = auth.create_api_key(user_id=viewer.user_id, name="view", actor=_cli_actor())
+    app = create_app(settings=settings, repository=repository, auth_service=auth)
+    client = TestClient(app)
+    headers = {"X-API-Key": write_key}
+    run_id = "live_" + "1" * 32
+    event_id = f"evt_{run_id}_0001"
+    start = f"/live/runs/{run_id}/start"
+    events = f"/live/runs/{run_id}/events"
+    finish = f"/live/runs/{run_id}/finish"
+    model = ModelInfo(name="yolo11n.pt", backend="ultralytics", device="cuda:0", version="test")
+    manifest = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(update={
+        "video_path": "live://camera/cam01", "device": "cuda:0", "models": [model],
+        "processed_frames": 0, "timestamp_source": TimestampSource.CLI,
+    })
+    body = manifest.model_dump(mode="json")
+    assert client.put(start, json=body).status_code == 401
+    assert client.put(start, headers={"X-API-Key": read_key}, json=body).status_code == 403
+    off = create_app(settings=settings.model_copy(update={"live_ingestion_enabled": False}),
+                     repository=repository, auth_service=auth)
+    assert TestClient(off).put(start, headers=headers, json=body).status_code == 404
+    assert client.put(start, headers=headers, json=body).status_code == 204
+    assert client.put(start, headers=headers, json=body).status_code == 204
+    assert repository.get_run(run_id).manifest.status == RunStatus.RUNNING
+
+    clip = f"clips/{event_id}.mp4"
+    keyframe = f"keyframes/{event_id}_start.jpg"
+    image = np.zeros((32, 48, 3), np.uint8)
+    local_clip = tmp_path / "test.mp4"
+    with AnnotationWriter(local_clip, (48, 32), 5) as writer:
+        writer.write(image)
+    ok, jpeg = cv2.imencode(".jpg", image)
+    assert ok
+
+    event = make_event(
+        event_id=event_id, run_id=run_id, clip_path=clip, keyframe_paths=(keyframe,),
+    )
+    event = event.model_copy(update={
+        "model_info": [model], "timestamp_source": TimestampSource.CLI,
+        "evidence": event.evidence.model_copy(update={"frame_count": 1}),
+    })
+    payload = {
+        "event": event.model_dump(mode="json"),
+        "files": {clip: b64encode(local_clip.read_bytes()).decode(),
+                  keyframe: b64encode(jpeg.tobytes()).decode()},
+    }
+    broken = {**payload, "files": {**payload["files"], clip: "c29tZXRoaW5n"}}
+    assert client.put(events, headers=headers, json=broken).status_code == 422
+    broken["files"] = {**payload["files"], keyframe: "aW52YWxpZA=="}
+    assert client.put(events, headers=headers, json=broken).status_code == 422
+    broken["event"] = {**payload["event"], "evidence": {"clip_path": "../bad.mp4"}}
+    assert client.put(events, headers=headers, json=broken).status_code == 422
+    broken["event"] = {**payload["event"], "model_info": [model.model_copy(
+        update={"backend": "fake"},
+    ).model_dump(mode="json")]}
+    assert client.put(events, headers=headers, json=broken).status_code == 422
+    assert repository.get_event(event_id) is None
+
+    assert client.put(events, headers=headers, json=payload).status_code == 204
+    assert repository.get_event(event_id) == event
+    assert repository.resolve_clip_path(repository.get_clip(event_id)).is_file()
+    repository.review_event(event_id, review_status=ReviewStatus.CONFIRMED, note="Verified",
+                            actor="reviewer")
+    assert client.put(events, headers=headers, json=payload).status_code == 204
+    body.update(status="completed", processed_frames=25)
+    assert client.put(finish, headers=headers, json=body).status_code == 204
+    assert repository.get_run(run_id).manifest.status == RunStatus.COMPLETED
+    assert repository.get_event(event_id).review_status == ReviewStatus.CONFIRMED
+    assert len(repository.list_audit(event_id)) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_live_media_proof_default_off_reconnect_and_disconnect(monkeypatch, anyio_backend):
+    settings = Settings(demo_mode="normal")
+    monkeypatch.setattr(live_media, "get_settings", lambda: settings)
+    monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+    route = live_media.enable_live_media_route()
+    assert live_media.issue_live_media("session-token") is None
+    settings = settings.model_copy(update={
+        "dashboard_live_stream_enabled": True,
+        "live_stream_upstream_url": "http://worker/video",
+        "live_stream_upstream_token": Settings(
+            live_stream_upstream_token="test-token",
+        ).live_stream_upstream_token,
+    })
+    url, proof = live_media.issue_live_media("session-token")
+    app = Starlette(routes=[route])
+    real_client = httpx.AsyncClient
+    released = set()
+    connections = []
+
+    class Upstream(httpx.AsyncByteStream):
+        def __init__(self, data):
+            self.data = data
+
+        async def __aiter__(self):
+            yield self.data
+            if self.data == b"reconnected":
+                await asyncio.Future()
+
+        async def aclose(self):
+            released.add(self.data)
+
+    def respond(request):
+        assert request.headers["Authorization"] == "Bearer test-token"
+        data = b"reconnected" if connections else b"initial"
+        connections.append(data)
+        return httpx.Response(200, headers={"content-type": CONTENT_TYPE}, stream=Upstream(data))
+
+    monkeypatch.setattr(live_media.httpx, "AsyncClient", lambda **kw: real_client(
+        transport=httpx.MockTransport(respond), **kw,
+    ))
+    async with real_client(
+        transport=httpx.ASGITransport(app=app), base_url="https://dashboard.test",
+    ) as client:
+        assert (await client.get(url)).status_code == 401
+        monkeypatch.setattr(live_media, "media_session_status", lambda _: 403)
+        headers = {"Authorization": f"Bearer {proof}"}
+        assert (await client.post(url, headers=headers)).status_code == 403
+        monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+        exchange = await client.post(url, headers=headers)
+        assert exchange.status_code == 204
+        assert "HttpOnly" in exchange.headers["set-cookie"]
+
+    sent = asyncio.Event()
+
+    async def send(message):
+        if message.get("body") == b"reconnected":
+            sent.set()
+
+    async def receive():
+        await sent.wait()
+        return {"type": "http.disconnect"}
+
+    from starlette.types import Scope
+
+    scope: Scope = {
+        "type": "http", "method": "GET", "scheme": "https", "path": url,
+        "headers": [(b"cookie", f"lumen_live_stream={proof}".encode())],
+        "query_string": b"", "server": ("dashboard.test", 443),
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+    }
+    await asyncio.wait_for(app(scope, receive, send), 2)
+    assert connections == [b"initial", b"reconnected"]
+    assert released == set(connections)
+
+
+def test_origin_generator_skips_frames_when_client_lags():
+    async def consume():
+        frames = LatestFrameBuffer[bytes]()
+        generator = mjpeg_frames(frames)
+        frames.publish(b"first")
+        assert b"first" in await anext(generator)
+        frames.publish(b"obsolete")
+        frames.publish(b"newest")
+        assert b"newest" in await anext(generator)
+        frames.close()
+        assert [chunk async for chunk in generator] == []
+
+    asyncio.run(consume())

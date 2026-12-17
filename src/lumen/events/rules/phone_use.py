@@ -13,10 +13,11 @@ from collections.abc import Sequence
 from lumen.config import PhoneUseConfig
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
 from lumen.events.rules.base import debounce_frames_for_seconds
+from lumen.events.runtime_coverage import RuleEvidence
+from lumen.perception.phone import visible_wrists
 from lumen.schemas import Detection, EventType, FrameResult, Keypoint, Keypoints
 
 _DEFAULT_PHONE_CLASSES: tuple[str, ...] = ("cell phone",)
-_WRIST_NAMES = ("left_wrist", "right_wrist")
 _ELBOW_NAMES = ("left_elbow", "right_elbow")
 
 
@@ -63,7 +64,9 @@ class PhoneUseRule:
             debounce_gap_frames=config.debounce_gap_frames,
         )
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return one observation per tracked person with a nearby confirmed phone."""
         if not self._config.enabled:
             return []
@@ -74,9 +77,6 @@ class PhoneUseRule:
             if detection.class_name in self._phone_classes
             and detection.phone_confirmation is not None
         ]
-        if not phones:
-            return []
-
         keypoints_by_track = {
             keypoints.track_id: keypoints
             for keypoints in frame_result.keypoints
@@ -87,6 +87,21 @@ class PhoneUseRule:
             if person.class_name != "person" or person.track_id is None:
                 continue
             keypoints = keypoints_by_track.get(person.track_id)
+            if evidence is not None:
+                target = evidence.camera
+                target.count("subject_opportunities")
+                usable_pose = keypoints is not None and any(
+                    point.x is not None and point.y is not None for point in keypoints.points
+                )
+                wrists = visible_wrists(
+                    keypoints, min_visibility=self._config.min_wrist_visibility,
+                )
+                target.count("usable_poses", int(usable_pose))
+                target.count("eligible_wrists", len(wrists))
+                target.decision(
+                    evidence.pose_executed and bool(wrists)
+                    and evidence.phone.get(person.track_id, False)
+                )
             if keypoints is None:
                 continue
             person_phones = [
@@ -98,6 +113,10 @@ class PhoneUseRule:
             observation = self._observe_person(person, keypoints, person_phones)
             if observation is not None:
                 observations.append(observation)
+                if evidence is not None:
+                    evidence.camera.count("rule_matches")
+        if evidence is not None and evidence.pose_executed:
+            evidence.camera.count("pose_passes")
         return observations
 
     def _observe_person(
@@ -113,9 +132,9 @@ class PhoneUseRule:
             return None
         points = {point.name: point for point in keypoints.points}
         wrists = [
-            points[name]
-            for name in _WRIST_NAMES
-            if _visible(points.get(name), self._config.min_wrist_visibility)
+            point for _, point in visible_wrists(
+                keypoints, min_visibility=self._config.min_wrist_visibility,
+            )
         ]
         if not wrists:
             return None

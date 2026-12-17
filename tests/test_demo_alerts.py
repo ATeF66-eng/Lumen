@@ -64,65 +64,71 @@ def test_validate_demo_pages_includes_alert_center() -> None:
 
 
 def test_newly_triggered_and_clock_window_filtering(
-    tmp_path: Path, repository: Repository
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manifest_path = tmp_path / "demo.yaml"
-    manifest_path.write_text(
-        yaml.safe_dump(
-            {
-                "demo_id": "alert-clock",
-                "timeline_start": "2026-12-05T08:00:00Z",
-                "loop_duration_s": 25.0,
-                "cameras": [
-                    {
-                        "id": "cam_1",
-                        "display_name": "Bay 1",
-                        "area": "North Hall",
-                        "video_path": "missing_1.mp4",
-                        "config_path": str((ROOT / "configs" / "demo.yaml").resolve()),
-                        "loop_length_s": 24.0,
-                        "offset_s": 0.0,
-                    },
-                    {
-                        "id": "cam_2",
-                        "display_name": "Bay 2",
-                        "area": "South Hall",
-                        "video_path": "missing_2.mp4",
-                        "config_path": str((ROOT / "configs" / "demo.yaml").resolve()),
-                        "loop_length_s": 24.0,
-                        "offset_s": 5.0,
-                    },
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    seed_dir = tmp_path / "seed"
-    seed_demo_manifest(
-        manifest_path=manifest_path,
-        output_dir=seed_dir,
-        fallback_synthetic=True,
-        repository=repository,
-    )
-    _, tiles = load_demo_wall_tiles(repository, session_path=seed_dir / "demo_session.json")
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        manifest_path = tmp_path / "demo.yaml"
+        manifest_path.write_text(
+            yaml.safe_dump(
+                {
+                    "demo_id": "alert-clock",
+                    "timeline_start": "2026-12-05T08:00:00Z",
+                    "loop_duration_s": 25.0,
+                    "cameras": [
+                        {
+                            "id": "cam_1",
+                            "display_name": "Bay 1",
+                            "area": "North Hall",
+                            "video_path": "missing_1.mp4",
+                            "config_path": str((ROOT / "configs" / "demo.yaml").resolve()),
+                            "loop_length_s": 24.0,
+                            "offset_s": 0.0,
+                        },
+                        {
+                            "id": "cam_2",
+                            "display_name": "Bay 2",
+                            "area": "South Hall",
+                            "video_path": "missing_2.mp4",
+                            "config_path": str((ROOT / "configs" / "demo.yaml").resolve()),
+                            "loop_length_s": 24.0,
+                            "offset_s": 5.0,
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        seed_dir = tmp_path / "seed"
+        seed_demo_manifest(
+            manifest_path=manifest_path,
+            output_dir=seed_dir,
+            fallback_synthetic=True,
+            repository=repository,
+        )
+        _, tiles = load_demo_wall_tiles(repository, session_path=seed_dir / "demo_session.json")
 
-    early = events_up_to_clock(tiles, 5.0)
-    assert early
-    assert all(item.clock_start_s <= 5.0 for item in early)
+        early = events_up_to_clock(tiles, 5.0)
+        assert early
+        assert all(item.clock_start_s <= 5.0 for item in early)
 
-    seen: set[str] = set()
-    first_wave = newly_triggered_events(tiles, seen_event_ids=seen, clock_s=5.0)
-    assert len(first_wave) == len(early)
-    seen.update(item.event.event_id for item in first_wave)
+        seen: set[str] = set()
+        first_wave = newly_triggered_events(tiles, seen_event_ids=seen, clock_s=5.0)
+        assert len(first_wave) == len(early)
+        seen.update(item.event.event_id for item in first_wave)
 
-    second_wave = newly_triggered_events(tiles, seen_event_ids=seen, clock_s=24.0)
-    assert second_wave
-    assert all(item.clock_start_s > 5.0 for item in second_wave)
+        second_wave = newly_triggered_events(tiles, seen_event_ids=seen, clock_s=24.0)
+        assert second_wave
+        assert all(item.clock_start_s > 5.0 for item in second_wave)
+    finally:
+        get_settings.cache_clear()
 
 
 def test_alert_center_apptest_empty_and_human_review_flow(
     tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.setattr(
         "lumen.dashboard.app_pages.demo_alert_center.DEFAULT_DEMO_SESSION_PATH",
@@ -133,7 +139,7 @@ def test_alert_center_apptest_empty_and_human_review_flow(
         empty_at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         empty_at = empty_at.switch_page("app_pages/demo_alert_center.py").run(timeout=60)
         assert not empty_at.exception
-        assert "No Demo Mode runs seeded yet" in " ".join(el.value for el in empty_at.html)
+        assert "No replay scenarios available" in " ".join(el.value for el in empty_at.html)
 
         manifest_path = tmp_path / "demo.yaml"
         manifest_path.write_text(
@@ -243,6 +249,9 @@ def test_alert_center_clock_progression_dedup_and_filters_apptest(
         ),
         encoding="utf-8",
     )
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
     seed_dir = tmp_path / "seed_progress"
     seed_demo_manifest(
         manifest_path=manifest_path,
@@ -250,7 +259,6 @@ def test_alert_center_clock_progression_dedup_and_filters_apptest(
         force_synthetic=True,
         repository=repository,
     )
-    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.setattr(
         "lumen.dashboard.demo_data.DEFAULT_DEMO_SESSION_PATH",
         seed_dir / "demo_session.json",
@@ -280,7 +288,7 @@ def test_alert_center_clock_progression_dedup_and_filters_apptest(
         at = next(b for b in at.button if b.key == "demo_alert_step_btn").click().run(timeout=60)
         assert at.slider[0].value == pytest.approx(4.0)
         assert len(at.toast) == 1
-        assert "Assembly Bench 01: zone_entry" in at.toast[0].value
+        assert "Assembly Bench 01: Zone entry observation" in at.toast[0].value
 
         # Rerun via language filter change must not duplicate the toast
         lang_box = next(s for s in at.selectbox if s.key == "demo_alert_language")
@@ -301,14 +309,14 @@ def test_alert_center_clock_progression_dedup_and_filters_apptest(
         # End of loop triggers remaining events (including HIGH restricted_zone_entry)
         at = next(b for b in at.button if b.key == "demo_alert_end_btn").click().run(timeout=60)
         assert at.slider[0].value == pytest.approx(25.0)
-        assert any("[HIGH]" in t.value and "restricted_zone_entry" in t.value for t in at.toast)
+        assert any("[HIGH]" in t.value and "Restricted zone entry" in t.value for t in at.toast)
 
         # Severity filter isolates high-severity restricted_zone_entry
         sev_box = next(s for s in at.selectbox if s.key == "demo_alert_severity_filter")
         at = sev_box.set_value("high").run(timeout=60)
         assert not at.exception
         assert any("Candidate feed (1)" in el.value for el in at.subheader)
-        assert any("restricted_zone_entry" in el.value for el in at.subheader)
+        assert any("Restricted zone entry" in el.value for el in at.subheader)
 
         # Reset 0s clears clock and seen IDs for loop replay
         at = next(b for b in at.button if b.key == "demo_alert_reset_btn").click().run(timeout=60)

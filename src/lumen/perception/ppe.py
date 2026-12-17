@@ -10,14 +10,18 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from lumen.config import PpeConfig
-from lumen.perception.base import Detector, PhoneDetector
+from lumen.perception.base import Detector, PhoneDetector, PpeCropEvidence, inference_pass
 from lumen.perception.filters import PERSON_CLASS
 from lumen.perception.phone import Region, translate_detection
 from lumen.schemas import Detection
+
+if TYPE_CHECKING:
+    from lumen.events.runtime_coverage import RuleEvidence
 
 PPE_HEAD_CLASSES: frozenset[str] = frozenset({"helmet", "no_helmet"})
 PPE_TORSO_CLASSES: frozenset[str] = frozenset({"vest", "no_vest"})
@@ -84,11 +88,20 @@ class PpeDetectionStage:
         *,
         config: PpeConfig,
         ppe_detector: Detector | PhoneDetector,
+        coverage: RuleEvidence | None = None,
     ) -> None:
         self._config = config
         self._backend = ppe_detector
         self._classes = tuple(config.class_names)
         self._allowed = frozenset(self._classes)
+        self._coverage = coverage
+
+    def _record(
+        self, track_id: int, status: str, invalid: frozenset[str] = frozenset(),
+        selected: tuple[Detection, ...] = (),
+    ) -> None:
+        if self._coverage is not None:
+            self._coverage.ppe[track_id] = PpeCropEvidence(status, invalid, selected)
 
     def _invoke_backend(
         self,
@@ -109,7 +122,7 @@ class PpeDetectionStage:
                     camera_id=camera_id,
                 )
             )
-        return list(self._backend.detect(crop))
+        return list(self._backend.detect(crop, frame_index=frame_index, camera_id=camera_id))
 
     def process(
         self,
@@ -122,6 +135,8 @@ class PpeDetectionStage:
         """Run PPE inference on tracked persons when active on this frame."""
         started = perf_counter()
         base_detections = list(detections)
+        if self._coverage is not None:
+            self._coverage.ppe.clear()
         if not self._config.enabled or frame_index % self._config.every_n_frames != 0:
             return base_detections, 0.0
 
@@ -132,6 +147,7 @@ class PpeDetectionStage:
             if person.class_name != PERSON_CLASS or person.track_id is None:
                 continue
             if (person.bbox[3] - person.bbox[1]) < self._config.min_person_height_px:
+                self._record(person.track_id, "too_small")
                 continue
             region = person_ppe_region(
                 person.bbox,
@@ -141,11 +157,14 @@ class PpeDetectionStage:
                 frame_size=frame_size,
             )
             if region is None:
+                self._record(person.track_id, "crop_failed")
                 continue
             left, top, right, bottom = region
             crop = frame[top:bottom, left:right]
             if crop.size == 0:
+                self._record(person.track_id, "crop_failed")
                 continue
+            self._record(person.track_id, "inference_failed")
             raw = self._invoke_backend(
                 np.ascontiguousarray(crop),
                 region=region,
@@ -153,6 +172,7 @@ class PpeDetectionStage:
                 camera_id=camera_id,
             )
             translated: list[Detection] = []
+            invalid: set[str] = set()
             for detection in raw:
                 if detection.class_name not in self._allowed:
                     continue
@@ -161,7 +181,17 @@ class PpeDetectionStage:
                 mapped = translate_detection(detection, region)
                 if mapped is not None:
                     translated.append(mapped)
-            ppe_detections.extend(_select_best_per_group(translated, track_id=person.track_id))
+                else:
+                    invalid.add(detection.class_name)
+            selected = _select_best_per_group(translated, track_id=person.track_id)
+            if self._coverage is not None:
+                receipt = inference_pass(self._backend)
+                status = (
+                    "inference_skipped" if not receipt.executed
+                    else "inferred" if receipt.usable else "unusable_output"
+                )
+                self._record(person.track_id, status, frozenset(invalid), tuple(selected))
+            ppe_detections.extend(selected)
 
         elapsed_ms = (perf_counter() - started) * 1000.0
         return base_detections + ppe_detections, elapsed_ms

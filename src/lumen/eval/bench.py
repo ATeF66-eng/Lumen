@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
-from lumen.config import LoadedConfig, PresetConfig, apply_preset, with_config
+from lumen.config import LoadedConfig, PresetConfig, apply_preset, get_settings, with_config
 from lumen.eval.annotations import (
     load_coco_ground_truth,
     load_mot_ground_truth,
@@ -252,6 +252,11 @@ def run_bench(
     When ``devices`` is non-empty, every preset runs once per device so CPU and GPU throughput can
     be compared in one report; an empty tuple keeps each preset's configured device.
     """
+    if get_settings().is_public_demo:
+        raise EvalError(
+            "Benchmark runs are disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local benchmarks."
+        )
     if not presets:
         raise EvalError("at least one preset is required")
     if len(devices) != len(set(devices)):
@@ -813,6 +818,11 @@ def render_bench_report(result: BenchResult, out_path: Path | None = None) -> st
 
 def write_bench_report(result: BenchResult, out_path: Path) -> Path:
     """Render and write a Markdown benchmark report with UTF-8 and LF newlines."""
+    if get_settings().is_public_demo:
+        raise EvalError(
+            "Writing benchmark reports is disabled in public demonstration mode. "
+            "Set LUMEN_DEMO_MODE=normal for local benchmarks."
+        )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = render_bench_report(result, out_path)

@@ -12,6 +12,8 @@ from lumen.config import MissingPpeConfig
 from lumen.context.zones import ZoneIndex, foot_point
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
 from lumen.events.rules.base import debounce_frames_for_seconds
+from lumen.events.runtime_coverage import RuleEvidence
+from lumen.perception.base import PpeCropEvidence
 from lumen.schemas import Detection, EventType, FrameResult
 
 
@@ -52,7 +54,9 @@ class MissingPpeRule:
             debounce_gap_frames=config.debounce_gap_frames,
         )
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return one observation per tracked person missing any required PPE item."""
         if not self._config.enabled:
             return []
@@ -76,12 +80,9 @@ class MissingPpeRule:
         observations: list[Observation] = []
         for person in persons:
             assert person.track_id is not None
-            zone_ids: list[str] = []
-            if self._zones is not None:
-                fx, fy = foot_point(person.bbox)
-                zone_ids = [z.id for z in self._zones.containing(fx, fy)]
-                if self._config.zones_only and not zone_ids:
-                    continue
+            zone_ids = self._person_zones(person)
+            if self._config.zones_only and not zone_ids:
+                continue
 
             best = _best_by_class(ppe_by_track.get(person.track_id, []), self._config.min_confidence)
             missing_items: list[str] = []
@@ -93,6 +94,11 @@ class MissingPpeRule:
                     is_missing = neg is not None and (pos is None or neg.confidence >= pos.confidence)
                 else:
                     is_missing = pos is None or (neg is not None and neg.confidence > pos.confidence)
+                if evidence is not None:
+                    for zone_id in zone_ids if self._config.zones_only else [None]:
+                        self._record_item(
+                            evidence, person.track_id, item, zone_id, is_missing, pos, neg,
+                        )
                 if is_missing:
                     missing_items.append(item)
                     if neg is not None:
@@ -135,3 +141,53 @@ class MissingPpeRule:
                 )
             )
         return observations
+
+    def record_crop_failure(self, detections: list[Detection], evidence: RuleEvidence) -> None:
+        """Attribute the failed crop without running the rule or creating an observation."""
+        for person in detections:
+            if person.class_name != "person" or person.track_id is None:
+                continue
+            receipt = evidence.ppe.get(person.track_id)
+            if receipt is None or receipt.status != "inference_failed":
+                continue
+            zones = self._person_zones(person) if self._config.zones_only else [None]
+            for item in self._config.required_items:
+                for zone in zones:
+                    self._record_item(evidence, person.track_id, item, zone, False, None, None)
+
+    def _person_zones(self, person: Detection) -> list[str]:
+        if self._zones is None:
+            return []
+        return [zone.id for zone in self._zones.containing(*foot_point(person.bbox))]
+
+    def _record_item(
+        self, evidence: RuleEvidence, track_id: int, item: str, zone_id: str | None,
+        is_missing: bool, pos: Detection | None, neg: Detection | None,
+    ) -> None:
+        target = evidence.target(item, zone_id)
+        target.count("subject_opportunities")
+        receipt = evidence.ppe.get(track_id, PpeCropEvidence("skipped_frame"))
+        status = receipt.status
+        target.count(status)
+        extracted = status in {"inferred", "inference_failed", "inference_skipped", "unusable_output"}
+        if extracted or status == "crop_failed":
+            target.count("eligible_crops")
+        if extracted:
+            target.count("extracted_crops")
+        classes = evidence.ppe_classes or frozenset()
+        positive = item in classes
+        negative = f"no_{item}" in classes
+        usable = (
+            status == "inferred" and not receipt.invalid_classes.intersection({item, f"no_{item}"})
+            and all(
+                picked is None or any(picked is detection for detection in receipt.detections)
+                for picked in (pos, neg)
+            )
+        )
+        target.count("inference_attempts", int(status in {"inference_failed", "inferred", "unusable_output"}))
+        target.count("inference_passes", int(status in {"inferred", "unusable_output"}))
+        target.count("usable_outputs", int(usable))
+        evaluated = usable and positive and (negative or not self._config.require_explicit_negative)
+        target.decision(evaluated)
+        if evaluated:
+            target.count("missing_item_signals" if is_missing else "completed_negatives")

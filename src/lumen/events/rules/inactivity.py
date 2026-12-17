@@ -17,6 +17,7 @@ from lumen.config import InactivityConfig
 from lumen.context.telemetry import MachineStateIndex
 from lumen.context.zones import ZoneIndex
 from lumen.events.lifecycle import EventKey, LifecyclePolicy, Observation
+from lumen.events.runtime_coverage import RuleEvidence, TargetEvidence
 from lumen.schemas import (
     WAIT_MACHINE_STATES,
     Detection,
@@ -67,8 +68,11 @@ class InactivityRule:
         # estimate would otherwise be based on samples that do not cover the full elapsed time.
         self._max_gap_s = 1.5 / fps
         self._samples: dict[tuple[int, str], deque[_Sample]] = {}
+        self._coverage_pending: set[tuple[int, str]] = set()
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return inactivity observations for eligible stationary tracks in station zones."""
         if not self._config.enabled or not self._profiles:
             return []
@@ -81,6 +85,7 @@ class InactivityRule:
             if keypoints.track_id is not None
         }
         observations: list[Observation] = []
+        continuing: set[tuple[int, str]] = set()
         for person in frame_result.detections:
             if person.class_name != "person" or person.track_id is None:
                 continue
@@ -102,7 +107,7 @@ class InactivityRule:
             profiles = [
                 profile
                 for profile in self._profiles
-                if self._profile_eligible(profile)
+                if self.applies_to(profile)
                 and zone_ids.intersection(profile.zone_ids)
             ]
             if not profiles:
@@ -110,6 +115,8 @@ class InactivityRule:
                 continue
 
             for profile in profiles:
+                target = evidence.target(profile.id) if evidence is not None else None
+                key = (person.track_id, profile.id)
                 machine_record = (
                     self._machine_states.state_at(profile.id, frame_result.timestamp)
                     if self._machine_states is not None
@@ -117,17 +124,37 @@ class InactivityRule:
                 )
                 if machine_record is not None and machine_record.state in WAIT_MACHINE_STATES:
                     self._samples.pop((person.track_id, profile.id), None)
+                    if target is not None:
+                        target.count("wait_exclusions")
+                        self._coverage_pending.discard(key)
                     continue
+                if target is not None:
+                    continuing.add(key)
+                    target.count("subject_opportunities")
+                    target.count("movement_samples")
+                    target.count("pose_samples", int(sample.pose_visible))
+                    if key not in self._samples:
+                        self._coverage_pending.add(key)
                 observation = self._observe_profile(
                     person,
                     profile,
                     sample,
                     now_s,
                     machine_record=machine_record,
+                    coverage=target,
                 )
                 if observation is not None:
                     observations.append(observation)
+        if evidence is not None:
+            for key in self._coverage_pending - continuing:
+                evidence.target(key[1]).count("input_gaps")
+                self._coverage_pending.remove(key)
         return observations
+
+    def finish_coverage(self, evidence: RuleEvidence) -> None:
+        """Record windows still awaiting their first complete decision."""
+        for _, station_id in self._coverage_pending:
+            evidence.target(station_id).count("input_gaps")
 
     def _observe_profile(
         self,
@@ -137,6 +164,7 @@ class InactivityRule:
         now_s: float,
         *,
         machine_record: MachineStateRecord | None = None,
+        coverage: TargetEvidence | None = None,
     ) -> Observation | None:
         track_id = person.track_id
         if track_id is None:  # pragma: no cover - guarded by observe
@@ -144,6 +172,10 @@ class InactivityRule:
         samples = self._samples.setdefault((track_id, profile.id), deque())
         if samples and sample.video_time_s - samples[-1].video_time_s > self._max_gap_s:
             samples.clear()
+            if coverage is not None:
+                coverage.count("movement_gaps")
+                coverage.count("input_gaps")
+                self._coverage_pending.add((track_id, profile.id))
         samples.append(sample)
         self._prune(samples, now_s)
 
@@ -157,6 +189,8 @@ class InactivityRule:
             return None
         pose_visible_samples = sum(1 for item in window if item.pose_visible)
         if self._config.require_pose and pose_visible_samples * 2 < len(window):
+            if coverage is not None:
+                coverage.decision(False)
             return None
         heights = [item.height for item in window if item.height > 0.0]
         if not heights:
@@ -172,6 +206,10 @@ class InactivityRule:
             for previous, current in zip(window, window[1:], strict=False)
         )
         normalized_speed = path_length / person_height / duration
+        if coverage is not None:
+            coverage.count("decision_windows")
+            coverage.decision()
+            self._coverage_pending.discard((track_id, profile.id))
         if normalized_speed >= self._config.movement_threshold:
             return None
 
@@ -213,10 +251,12 @@ class InactivityRule:
             rule_version=self.rule_version,
         )
 
-    def _profile_eligible(self, profile: WorkstationProfile) -> bool:
+    @classmethod
+    def applies_to(cls, profile: WorkstationProfile) -> bool:
+        """Return whether the workstation permits inactivity observations."""
         if profile.stationary_task or profile.allowed_wait:
             return False
-        override = profile.rule_overrides.get(self.rule_id, {})
+        override = profile.rule_overrides.get(cls.rule_id, {})
         return override.get("enabled", True) is not False
 
     @staticmethod

@@ -77,6 +77,288 @@
       "title": "CameraMotionStats",
       "type": "object"
     },
+    "CoverageCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "rule_id": {
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "rule_version": {
+          "minLength": 1,
+          "title": "Rule Version",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/CoverageCandidateTarget"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "unattributed_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "unknown_rule_version",
+                "missing_stable_target"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unattributed Reason"
+        }
+      },
+      "required": [
+        "event_id",
+        "rule_id",
+        "rule_version",
+        "targets"
+      ],
+      "title": "CoverageCandidate",
+      "type": "object"
+    },
+    "CoverageCandidateTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "enum": [
+            "camera",
+            "zone",
+            "workstation",
+            "ppe_item"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        },
+        "zone_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Id"
+        }
+      },
+      "required": [
+        "scope",
+        "target_id"
+      ],
+      "title": "CoverageCandidateTarget",
+      "type": "object"
+    },
+    "CoverageInterval": {
+      "additionalProperties": false,
+      "description": "Processed interval in seconds relative to the start of the source video.",
+      "properties": {
+        "end_video_time_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Video Time S"
+        },
+        "start_video_time_s": {
+          "minimum": 0.0,
+          "title": "Start Video Time S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_video_time_s"
+      ],
+      "title": "CoverageInterval",
+      "type": "object"
+    },
+    "CoverageProvenance": {
+      "additionalProperties": false,
+      "properties": {
+        "input_kind": {
+          "enum": [
+            "synthetic",
+            "unverified"
+          ],
+          "title": "Input Kind",
+          "type": "string"
+        },
+        "perception": {
+          "enum": [
+            "real_model",
+            "fake",
+            "unverified"
+          ],
+          "title": "Perception",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input_kind",
+        "perception"
+      ],
+      "title": "CoverageProvenance",
+      "type": "object"
+    },
+    "CoverageVideoEvidence": {
+      "additionalProperties": false,
+      "description": "Observed source and sampling progress, using zero-based frame indices.",
+      "properties": {
+        "decoded_frames": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decoded Frames"
+        },
+        "evaluation_errors": {
+          "minimum": 0,
+          "title": "Evaluation Errors",
+          "type": "integer"
+        },
+        "expected_processed_frames": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Processed Frames"
+        },
+        "inference_frames": {
+          "minimum": 0,
+          "title": "Inference Frames",
+          "type": "integer"
+        },
+        "last_decoded_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Decoded Frame"
+        },
+        "last_processed_frame": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Processed Frame"
+        },
+        "processed_frames": {
+          "minimum": 0,
+          "title": "Processed Frames",
+          "type": "integer"
+        },
+        "reported_source_frame_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reported Source Frame Count"
+        },
+        "sampled_frames": {
+          "minimum": 0,
+          "title": "Sampled Frames",
+          "type": "integer"
+        },
+        "source_frame_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Frame Count"
+        },
+        "timing": {
+          "enum": [
+            "verified_nominal",
+            "nominal_only",
+            "divergent",
+            "unknown"
+          ],
+          "title": "Timing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sampled_frames",
+        "processed_frames",
+        "inference_frames",
+        "evaluation_errors",
+        "timing"
+      ],
+      "title": "CoverageVideoEvidence",
+      "type": "object"
+    },
+    "EventType": {
+      "description": "Candidate event names used in Phase 1.",
+      "enum": [
+        "zone_entry",
+        "restricted_zone_entry",
+        "possible_phone_use",
+        "unexpected_absence",
+        "inactivity_candidate",
+        "possible_missing_ppe"
+      ],
+      "title": "EventType",
+      "type": "string"
+    },
     "ModelInfo": {
       "additionalProperties": false,
       "description": "Model identity and runtime metadata. Unknown values are explicit nulls.",
@@ -127,6 +409,445 @@
         "name"
       ],
       "title": "ModelInfo",
+      "type": "object"
+    },
+    "RuleCoverage": {
+      "additionalProperties": false,
+      "description": "Coverage for one configured rule, with independent measurements for its targets.",
+      "properties": {
+        "applicable_opportunities": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Applicable Opportunities"
+        },
+        "candidate_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Count"
+        },
+        "evaluated_opportunities": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evaluated Opportunities"
+        },
+        "evaluation": {
+          "enum": [
+            "evaluated",
+            "partial",
+            "not_applicable",
+            "not_started"
+          ],
+          "title": "Evaluation",
+          "type": "string"
+        },
+        "intent": {
+          "enum": [
+            "required",
+            "optional",
+            "disabled"
+          ],
+          "title": "Intent",
+          "type": "string"
+        },
+        "readiness": {
+          "enum": [
+            "pending",
+            "ready",
+            "skipped",
+            "blocked"
+          ],
+          "title": "Readiness",
+          "type": "string"
+        },
+        "reason_codes": {
+          "items": {
+            "enum": [
+              "disabled_by_config",
+              "missing_context",
+              "missing_backend",
+              "untrusted_clock",
+              "unsupported_target",
+              "no_applicable_opportunities",
+              "insufficient_observations",
+              "processing_interrupted",
+              "evaluation_error",
+              "decode_failure",
+              "temporal_alignment_unverified",
+              "candidate_attribution_unavailable"
+            ],
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/EventType"
+        },
+        "rule_version": {
+          "minLength": 1,
+          "title": "Rule Version",
+          "type": "string"
+        },
+        "runtime_counts": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtime Counts"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/RuleTargetCoverage"
+          },
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "readiness",
+        "evaluation",
+        "rule_id",
+        "rule_version",
+        "intent"
+      ],
+      "title": "RuleCoverage",
+      "type": "object"
+    },
+    "RuleTargetCoverage": {
+      "additionalProperties": false,
+      "description": "Coverage for one camera, zone, workstation, or PPE item.",
+      "properties": {
+        "applicable_opportunities": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Applicable Opportunities"
+        },
+        "candidate_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Count"
+        },
+        "evaluated_opportunities": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evaluated Opportunities"
+        },
+        "evaluation": {
+          "enum": [
+            "evaluated",
+            "partial",
+            "not_applicable",
+            "not_started"
+          ],
+          "title": "Evaluation",
+          "type": "string"
+        },
+        "readiness": {
+          "enum": [
+            "pending",
+            "ready",
+            "skipped",
+            "blocked"
+          ],
+          "title": "Readiness",
+          "type": "string"
+        },
+        "reason_codes": {
+          "items": {
+            "enum": [
+              "disabled_by_config",
+              "missing_context",
+              "missing_backend",
+              "untrusted_clock",
+              "unsupported_target",
+              "no_applicable_opportunities",
+              "insufficient_observations",
+              "processing_interrupted",
+              "evaluation_error",
+              "decode_failure",
+              "temporal_alignment_unverified",
+              "candidate_attribution_unavailable"
+            ],
+            "type": "string"
+          },
+          "title": "Reason Codes",
+          "type": "array"
+        },
+        "runtime_counts": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runtime Counts"
+        },
+        "scope": {
+          "enum": [
+            "camera",
+            "zone",
+            "workstation",
+            "ppe_item"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        },
+        "zone_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Id"
+        }
+      },
+      "required": [
+        "readiness",
+        "evaluation",
+        "scope",
+        "target_id"
+      ],
+      "title": "RuleTargetCoverage",
+      "type": "object"
+    },
+    "RunRuleCoverage": {
+      "additionalProperties": false,
+      "description": "Versioned coverage report for the effective configuration of a run.",
+      "properties": {
+        "config_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Config Hash",
+          "type": "string"
+        },
+        "context_hash": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Hash"
+        },
+        "finalized_candidates": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CoverageCandidate"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finalized Candidates"
+        },
+        "outcome": {
+          "enum": [
+            "complete",
+            "complete_with_skips",
+            "blocked",
+            "incomplete",
+            "unknown"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "processing_interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoverageInterval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "profile_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Id"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoverageProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/RuleCoverage"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "termination_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "end_of_input",
+                "processing_limit",
+                "interval_limit",
+                "coverage_blocked",
+                "cancelled",
+                "processing_error",
+                "evaluation_error",
+                "premature_decode_failure",
+                "decode_exception",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Termination Reason"
+        },
+        "unattributed_candidate_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unattributed Candidate Count"
+        },
+        "video_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoverageVideoEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "schema_version",
+        "outcome",
+        "config_hash"
+      ],
+      "title": "RunRuleCoverage",
       "type": "object"
     },
     "RunStatus": {
@@ -278,6 +999,17 @@
       "minLength": 1,
       "title": "Python Version",
       "type": "string"
+    },
+    "rule_coverage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunRuleCoverage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "run_id": {
       "minLength": 1,

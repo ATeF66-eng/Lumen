@@ -6,6 +6,8 @@ import pandas as pd
 import streamlit as st
 
 import lumen.demo.features as demo_features
+from lumen.auth.rbac import Permission
+from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -38,16 +40,11 @@ _STATUS_LABELS: dict[FeatureStatus, str] = {
 
 def render() -> None:
     """Render the Feature Map page from ``docs/features.yaml``."""
+    require_dashboard_access(Permission.RUNS_READ)
     render_page_header(
         PAGE.title,
         PAGE.purpose,
         eyebrow=PAGE.group,
-        status_label="HONEST SCOPE INVENTORY",
-        status_tone="info",
-        notice=(
-            "Loaded directly from docs/features.yaml. Review each status explicitly: simulated "
-            "and planned items are not active production capabilities."
-        ),
         show_logo=True,
     )
 
@@ -56,8 +53,8 @@ def render() -> None:
     except ValueError as exc:
         render_standard_section(
             "Feature catalog unavailable",
-            "Could not parse docs/features.yaml.",
-            empty_title="Invalid or missing docs/features.yaml",
+            "Capability details could not be loaded.",
+            empty_title="Feature catalog unavailable",
             empty_message=str(exc),
             empty_tone="warning",
             eyebrow="Catalog",
@@ -138,7 +135,7 @@ def render() -> None:
     with panel(
         f"Capability matrix ({len(filtered)})",
         eyebrow=catalog.title,
-        description="Structured summary exported from docs/features.yaml.",
+        description="Availability and operating limits for each capability.",
         key="demo_feature_table_panel",
     ):
         rows = [
@@ -146,30 +143,28 @@ def render() -> None:
                 "Feature": item.name,
                 "Category": item.category,
                 "Status": _STATUS_LABELS[item.status],
-                "Phase": item.phase,
-                "Evidence paths": ", ".join(item.evidence_paths),
                 "Limitations": item.limitations,
             }
             for item in filtered
         ]
-        data_table(pd.DataFrame(rows), height=320)
+        data_table(pd.DataFrame(rows), height=320, wrap=True)
 
     with panel(
         "Detailed capability breakdown",
-        eyebrow="Evidence & honesty notes",
+        eyebrow="Implementation and limitations",
         description="Inspect exact implementation evidence and explicit limitations per item.",
         key="demo_feature_cards_panel",
     ):
         for item in filtered:
             status_indicator(
-                f"{_STATUS_LABELS[item.status]} · {item.name} ({item.category} · {item.phase})",
+                f"{_STATUS_LABELS[item.status]} · {item.name}",
                 tone=_STATUS_TONES[item.status],
             )
             st.write(item.summary)
-            st.caption(
-                f"Evidence: {', '.join(f'`{p}`' for p in item.evidence_paths)} · "
-                f"Limitation: {item.limitations}"
-            )
+            st.caption(item.limitations)
+            with st.expander("Technical references"):
+                st.write(", ".join(item.evidence_paths))
+                st.caption(item.phase)
             st.divider()
 
 

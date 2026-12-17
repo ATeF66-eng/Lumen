@@ -189,7 +189,14 @@ _BASE_STYLES: str = """
 
 /* ---------- Page header ---------- */
 .kai-page-header {
-  margin: 0 0 var(--kai-space-grid) 0;
+  padding: var(--kai-space-grid) var(--kai-space-container);
+  background: var(--lumen-blue-ink);
+  border-radius: var(--kai-radius-card);
+  border-inline-start: 3px solid var(--lumen-amber);
+}
+
+.kai-page-header .kai-brand-logo img {
+  filter: brightness(0) invert(1);
 }
 
 .kai-page-header__title-row {
@@ -206,7 +213,7 @@ _BASE_STYLES: str = """
 
 .kai-page-header__eyebrow {
   margin: 0;
-  color: var(--kai-color-text-muted);
+  color: var(--lumen-amber-soft);
   font-size: var(--kai-font-size-eyebrow);
   font-weight: var(--kai-font-weight-semibold);
   letter-spacing: var(--kai-letter-spacing-eyebrow);
@@ -215,7 +222,7 @@ _BASE_STYLES: str = """
 
 .kai-page-header__title {
   margin: var(--kai-space-tight) 0;
-  color: var(--kai-color-text);
+  color: var(--lumen-surface);
   font-size: var(--kai-font-size-subheading);
   font-weight: var(--kai-font-weight-extrabold);
   line-height: var(--kai-line-height-title);
@@ -224,7 +231,7 @@ _BASE_STYLES: str = """
 .kai-page-header__purpose {
   max-width: 88ch;
   margin: 0;
-  color: var(--kai-color-text-muted);
+  color: var(--lumen-sky);
   font-size: var(--kai-font-size-body);
   line-height: var(--kai-line-height-body);
 }
@@ -258,13 +265,13 @@ _BASE_STYLES: str = """
 .kai-empty {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--kai-space-tight);
   padding: var(--kai-space-card) var(--kai-space-grid);
-  border: 2px dashed var(--kai-color-accent-blue);
+  border: 1px solid var(--kai-color-border);
   border-radius: var(--kai-radius-color-box);
-  background: var(--kai-color-sky-soft);
-  text-align: center;
+  background: color-mix(in srgb, var(--lumen-surface) 96%, var(--lumen-ink));
+  text-align: start;
 }
 
 .kai-empty__marker {
@@ -385,6 +392,10 @@ _BASE_STYLES: str = """
 #: Streamlit chrome bridge rules kept out of ``build_stylesheet`` (which is
 #: limited to component-owned class selectors).
 _STREAMLIT_BRIDGE_STYLES: str = """
+[data-testid="stSidebar"] {
+  background: color-mix(in srgb, var(--lumen-surface) 94%, var(--lumen-ink));
+}
+
 /* Bordered Streamlit containers that hold a metric or a data table are cards:
    the Cloud page shows through around a white, rounded surface. */
 [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] [data-testid="stMetric"]),
@@ -434,6 +445,49 @@ span.stMarkdownBadge {
 
 [data-testid="stDataFrameResizable"] {
   overflow-x: auto;
+}
+
+/* Observation labels and status must stay readable beside an open sidebar. */
+:is(.st-key-overview_recent_events_table, .st-key-events_table) table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+:is(.st-key-overview_recent_events_table, .st-key-events_table) :is(th, td, p) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(.st-key-overview_recent_events_table, .st-key-events_table) th:first-child {
+  width: 27%;
+}
+
+.st-key-overview_recent_events_table th:nth-child(2),
+.st-key-events_table th:nth-child(3) {
+  width: 20%;
+}
+
+/* Fit the Overview preview beside the expanded sidebar at compact desktop widths. */
+@media (min-width: 901px) and (max-width: 1100px) {
+  .st-key-overview_recent_events_panel h3 {
+    padding-block: 0.375rem 0.25rem;
+  }
+
+  .st-key-overview_recent_events_panel .st-key-overview_recent_events_table table {
+    table-layout: auto;
+  }
+
+  .st-key-overview_recent_events_panel .st-key-overview_recent_events_table :is(th:first-child, th:nth-child(2)) {
+    width: auto;
+  }
+
+  .st-key-overview_recent_events_panel .st-key-overview_recent_events_table :is(th, td) {
+    padding-inline: 0.25rem;
+  }
+
+  .st-key-overview_recent_events_panel .st-key-overview_recent_events_table :is(th, td) p {
+    line-height: 1.45;
+  }
 }
 
 /* Sidebar nav links without aria-current are unselected; Streamlit sets
@@ -536,23 +590,44 @@ span.stMarkdownBadge {
   outline-offset: 2px;
 }
 
-/* Allow metric labels to wrap without ellipsis and stack metric columns below 900px. */
-[data-testid="stMetricLabel"],
-[data-testid="stMetricLabel"] [data-testid="stMarkdownContainer"],
-[data-testid="stMetricLabel"] p {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: unset;
+/* The marker immediately precedes Streamlit's wrapper for the KPI columns.
+   Contain only that wrapper so fullscreen panels keep their viewport geometry. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .lumen-kpi-row-marker) {
+  display: none;
+
+  & + [data-testid="stLayoutWrapper"]:has(> [data-testid="stHorizontalBlock"]) {
+    container-name: lumen-kpi-row;
+    container-type: inline-size;
+
+    & :is([data-testid="stMetricLabel"], [data-testid="stMetricValue"]),
+    & :is([data-testid="stMetricLabel"], [data-testid="stMetricValue"])
+      :is([data-testid="stMarkdownContainer"], p) {
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      overflow-wrap: anywhere;
+    }
+  }
 }
 
-@media (max-width: 900px) {
-  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {
-    flex-direction: column;
+/* Above 820px the native Streamlit columns retain their desktop sizing. */
+@container lumen-kpi-row (520px < width <= 820px) {
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]:nth-child(2)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  [data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+@container lumen-kpi-row (width <= 520px) {
+  [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container lumen-kpi-row (width <= 820px) {
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
     width: 100%;
-    flex: 1 1 100%;
     min-width: 0;
   }
 }
@@ -592,14 +667,12 @@ span.stMarkdownBadge {
 }
 
 /* ---------- Entrance and safety/monitoring animations ---------- */
-@keyframes kai-fade-up {
+@keyframes kai-fade-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -730,14 +803,14 @@ span.stMarkdownBadge {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* Keep Streamlit's fixed fullscreen frames anchored to the viewport. */
   [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
-    animation: kai-fade-up 400ms ease-out backwards;
+    animation: kai-fade-in 400ms ease-out backwards;
     box-shadow: 0 0 0 0 transparent;
-    transition: transform 200ms ease, box-shadow 200ms ease;
+    transition: box-shadow 200ms ease;
   }
 
   [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:hover {
-    transform: translateY(-2px);
     box-shadow: 0 14px 34px -10px color-mix(in srgb, var(--lumen-blue-dark) 32%, transparent);
   }
 

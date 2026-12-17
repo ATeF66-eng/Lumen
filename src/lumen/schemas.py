@@ -12,10 +12,18 @@ import math
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 SCHEMA_VERSION = "1.3"
 SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3"]
@@ -39,17 +47,6 @@ COCO_KEYPOINT_NAMES: tuple[str, ...] = (
     "right_knee",
     "left_ankle",
     "right_ankle",
-)
-
-RULE_IDS: frozenset[str] = frozenset(
-    {
-        "zone_entry",
-        "restricted_zone_entry",
-        "possible_phone_use",
-        "unexpected_absence",
-        "inactivity_candidate",
-        "possible_missing_ppe",
-    }
 )
 
 
@@ -130,6 +127,9 @@ class EventType(StrEnum):
     UNEXPECTED_ABSENCE = "unexpected_absence"
     INACTIVITY_CANDIDATE = "inactivity_candidate"
     POSSIBLE_MISSING_PPE = "possible_missing_ppe"
+
+
+RULE_IDS: frozenset[str] = frozenset(event_type.value for event_type in EventType)
 
 
 class Posture(StrEnum):
@@ -756,6 +756,236 @@ class CameraMotionStats(LumenModel):
         return self
 
 
+RuleCoverageCount = Annotated[int, Field(ge=0, strict=True)]
+CoverageHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+CoverageReason = Literal[
+    "disabled_by_config",
+    "missing_context",
+    "missing_backend",
+    "untrusted_clock",
+    "unsupported_target",
+    "no_applicable_opportunities",
+    "insufficient_observations",
+    "processing_interrupted",
+    "evaluation_error",
+    "decode_failure",
+    "temporal_alignment_unverified",
+    "candidate_attribution_unavailable",
+]
+
+CoverageTermination = Literal[
+    "end_of_input", "processing_limit", "interval_limit", "coverage_blocked", "cancelled",
+    "processing_error", "evaluation_error", "premature_decode_failure", "decode_exception",
+    "unknown",
+]
+
+
+class CoverageMeasurement(LumenModel):
+    """Readiness and explicit evaluation evidence for a rule or a target."""
+
+    readiness: Literal["pending", "ready", "skipped", "blocked"]
+    evaluation: Literal["evaluated", "partial", "not_applicable", "not_started"]
+    reason_codes: list[CoverageReason] = Field(default_factory=list)
+    candidate_count: RuleCoverageCount | None = None
+    applicable_opportunities: RuleCoverageCount | None = None
+    evaluated_opportunities: RuleCoverageCount | None = None
+    runtime_counts: dict[str, RuleCoverageCount | None] | None = None
+
+    @model_validator(mode="after")
+    def _measurement_consistency(self) -> CoverageMeasurement:
+        applicable, evaluated = self.applicable_opportunities, self.evaluated_opportunities
+        if applicable is not None and evaluated is not None and evaluated > applicable:
+            raise ValueError("evaluated_opportunities must not exceed applicable_opportunities")
+        if self.readiness != "ready" and self.evaluation != "not_started":
+            raise ValueError("evaluation requires ready readiness")
+        if (
+            self.readiness in {"skipped", "blocked"}
+            or self.evaluation in {"partial", "not_applicable"}
+        ) and not self.reason_codes:
+            raise ValueError("skipped, blocked, partial, or not_applicable requires a reason code")
+        if len(self.reason_codes) != len(set(self.reason_codes)):
+            raise ValueError("reason_codes must be unique")
+        if self.evaluation in {"not_started", "not_applicable"}:
+            if evaluated or self.candidate_count:
+                raise ValueError("evaluation state does not allow evaluated work or candidates")
+            if self.evaluation == "not_applicable" and applicable:
+                raise ValueError("not_applicable does not allow applicable opportunities")
+        if self.evaluation == "evaluated" and (
+            applicable == 0
+            or evaluated == 0
+            or (applicable is not None and evaluated is not None and evaluated != applicable)
+        ):
+            raise ValueError(
+                "evaluated requires full coverage of measured applicable opportunities"
+            )
+        return self
+
+
+class RuleTargetCoverage(CoverageMeasurement):
+    """Coverage for one camera, zone, workstation, or PPE item."""
+
+    scope: Literal["camera", "zone", "workstation", "ppe_item"]
+    target_id: str = Field(min_length=1)
+    zone_id: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _target_identity(self) -> RuleTargetCoverage:
+        if self.zone_id is not None and self.scope != "ppe_item":
+            raise ValueError("zone_id qualifies only a ppe_item target")
+        return self
+
+
+class RuleCoverage(CoverageMeasurement):
+    """Coverage for one configured rule, with independent measurements for its targets."""
+
+    rule_id: EventType
+    rule_version: str = Field(min_length=1)
+    intent: Literal["required", "optional", "disabled"]
+    targets: list[RuleTargetCoverage] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _rule_consistency(self) -> RuleCoverage:
+        if self.intent == "disabled":
+            if self.readiness != "skipped" or "disabled_by_config" not in self.reason_codes:
+                raise ValueError("disabled rules must be skipped with reason disabled_by_config")
+            if any(target.readiness != "skipped" for target in self.targets):
+                raise ValueError("disabled rules cannot have active targets")
+        elif "disabled_by_config" in self.reason_codes:
+            raise ValueError("disabled_by_config requires disabled rule intent")
+        if self.intent == "required" and self.readiness == "skipped":
+            raise ValueError("an unavailable required rule must be blocked, not skipped")
+        if self.intent == "optional" and self.readiness == "blocked":
+            raise ValueError("an unavailable optional rule must be skipped, not blocked")
+        identity = {(target.scope, target.target_id, target.zone_id) for target in self.targets}
+        if len(identity) != len(self.targets):
+            raise ValueError("rule targets must have unique identities")
+        states = {
+            target.evaluation for target in self.targets
+            if not (self.intent == "optional" and target.readiness == "skipped")
+        }
+        if (
+            self.evaluation == "evaluated"
+            and states
+            and ("evaluated" not in states or states - {"evaluated", "not_applicable"})
+        ):
+            raise ValueError("evaluated rule has targets without complete evaluation")
+        if self.evaluation in {"not_started", "not_applicable"} and states - {self.evaluation}:
+            raise ValueError("rule evaluation is inconsistent with target evaluation")
+        return self
+
+
+class CoverageInterval(LumenModel):
+    """Processed interval in seconds relative to the start of the source video."""
+
+    start_video_time_s: float = Field(ge=0.0, allow_inf_nan=False)
+    end_video_time_s: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _interval_order(self) -> CoverageInterval:
+        if self.end_video_time_s is not None and self.end_video_time_s < self.start_video_time_s:
+            raise ValueError("end_video_time_s must not precede start_video_time_s")
+        return self
+
+
+class CoverageVideoEvidence(LumenModel):
+    """Observed source and sampling progress, using zero-based frame indices."""
+
+    source_frame_count: RuleCoverageCount | None = None
+    reported_source_frame_count: RuleCoverageCount | None = None
+    decoded_frames: RuleCoverageCount | None = None
+    sampled_frames: RuleCoverageCount
+    processed_frames: RuleCoverageCount
+    inference_frames: RuleCoverageCount
+    evaluation_errors: RuleCoverageCount
+    expected_processed_frames: RuleCoverageCount | None = None
+    last_decoded_frame: RuleCoverageCount | None = None
+    last_processed_frame: RuleCoverageCount | None = None
+    timing: Literal["verified_nominal", "nominal_only", "divergent", "unknown"]
+
+    @model_validator(mode="after")
+    def _frame_progress(self) -> CoverageVideoEvidence:
+        if max(self.processed_frames, self.inference_frames) > self.sampled_frames:
+            raise ValueError("processed and inference frames must have been sampled")
+        if self.decoded_frames is not None and self.sampled_frames > self.decoded_frames:
+            raise ValueError("sampled frames must have been decoded")
+        return self
+
+
+class CoverageCandidateTarget(LumenModel):
+    scope: Literal["camera", "zone", "workstation", "ppe_item"]
+    target_id: str = Field(min_length=1)
+    zone_id: str | None = None
+
+
+class CoverageCandidate(LumenModel):
+    event_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    rule_version: str = Field(min_length=1)
+    targets: list[CoverageCandidateTarget]
+    unattributed_reason: Literal["unknown_rule_version", "missing_stable_target"] | None = None
+
+
+class CoverageProvenance(LumenModel):
+    input_kind: Literal["synthetic", "unverified"]
+    perception: Literal["real_model", "fake", "unverified"]
+
+
+class RunRuleCoverage(LumenModel):
+    """Versioned coverage report for the effective configuration of a run."""
+
+    schema_version: Literal["1.0"]
+    outcome: Literal["complete", "complete_with_skips", "blocked", "incomplete", "unknown"]
+    config_hash: CoverageHash
+    profile_id: str | None = Field(default=None, min_length=1)
+    context_hash: CoverageHash | None = None
+    processing_interval: CoverageInterval | None = None
+    termination_reason: CoverageTermination | None = None
+    rules: list[RuleCoverage] = Field(default_factory=list)
+    video_evidence: CoverageVideoEvidence | None = None
+    provenance: CoverageProvenance | None = None
+    finalized_candidates: list[CoverageCandidate] | None = None
+    unattributed_candidate_count: RuleCoverageCount | None = None
+
+    @model_validator(mode="after")
+    def _outcome_consistency(self) -> RunRuleCoverage:
+        if len({rule.rule_id for rule in self.rules}) != len(self.rules):
+            raise ValueError("coverage rules must have unique rule IDs")
+        if self.outcome != "unknown" and not self.rules:
+            raise ValueError("a known coverage outcome requires rule records")
+        blocked = any(rule.readiness == "blocked" for rule in self.rules)
+        if blocked != (self.outcome == "blocked"):
+            raise ValueError("a blocked rule requires a blocked outcome and vice versa")
+        if self.termination_reason == "coverage_blocked" and not blocked:
+            raise ValueError("coverage_blocked termination requires a blocked rule")
+        if self.video_evidence is not None and self.termination_reason is None:
+            raise ValueError("runtime video evidence requires a termination reason")
+        if self.outcome in {"blocked", "unknown"}:
+            return self
+        interrupted = self.termination_reason in {
+            "cancelled", "processing_error", "evaluation_error", "premature_decode_failure",
+            "decode_exception", "unknown",
+        }
+        applicable_rules = [rule for rule in self.rules if rule.intent != "disabled"]
+        skips = any(
+            rule.readiness == "skipped"
+            or any(target.readiness == "skipped" for target in rule.targets)
+            for rule in applicable_rules
+        )
+        unfinished = any(
+            rule.readiness != "skipped" and rule.evaluation in {"not_started", "partial"}
+            for rule in applicable_rules
+        )
+        if interrupted or unfinished or self.unattributed_candidate_count or (
+            self.video_evidence is not None and not self.video_evidence.processed_frames
+        ):
+            expected = "incomplete"
+        else:
+            expected = "complete_with_skips" if skips else "complete"
+        if self.outcome != expected:
+            raise ValueError(f"coverage outcome must be {expected} for the supplied evidence")
+        return self
+
+
 class RunManifest(LumenModel):
     """Traceability record written next to every run's outputs."""
 
@@ -784,11 +1014,19 @@ class RunManifest(LumenModel):
     outputs: dict[str, str] = Field(default_factory=dict)
     counts: dict[str, int] = Field(default_factory=dict)
     camera_motion: CameraMotionStats | None = None
+    rule_coverage: RunRuleCoverage | None = None
     status: RunStatus = RunStatus.RUNNING
     error: str | None = None
     python_version: str = Field(min_length=1)
     platform: str = Field(min_length=1)
     seed: int
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_coverage(self, handler: SerializerFunctionWrapHandler):
+        payload = handler(self)
+        if payload.get("rule_coverage") is None:
+            payload.pop("rule_coverage", None)
+        return payload
 
     @field_validator("timestamp_anchor", "started_at", "finished_at")
     @classmethod
@@ -804,6 +1042,8 @@ class RunManifest(LumenModel):
 
     @model_validator(mode="after")
     def _manifest_consistency(self) -> RunManifest:
+        if self.rule_coverage is not None and self.rule_coverage.config_hash != self.config_hash:
+            raise ValueError("rule_coverage.config_hash must match the manifest config_hash")
         if self.finished_at < self.started_at:
             raise ValueError("finished_at must be greater than or equal to started_at")
         if self.timestamp_source is TimestampSource.VIDEO_RELATIVE:

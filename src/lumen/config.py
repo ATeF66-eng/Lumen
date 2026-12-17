@@ -8,11 +8,15 @@ included in a deterministic configuration hash used by run manifests.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -38,6 +42,7 @@ from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.schemas import (
     SCHEMA_VERSION,
     CameraMetadata,
+    EventType,
     MachineTelemetryFile,
     SchemaVersion,
     WorkstationProfile,
@@ -78,6 +83,25 @@ def _normalize_half(value: Any) -> Any:
         if normalized == "false":
             return False
     raise ValueError("half must be auto, true, or false")
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Return true only for ``localhost`` or an IP literal in a loopback range.
+
+    This is a *configuration / request-peer* check, never proof that an ASGI
+    server actually bound to a loopback interface.
+    """
+    if host is None:
+        return False
+    normalized = str(host).strip().lower()
+    if not normalized:
+        return False
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 class _ConfigModel(BaseModel):
@@ -467,6 +491,7 @@ class MissingPpeConfig(_ConfigModel):
 class EventsConfig(_ConfigModel):
     """All rule parameters."""
 
+    required_rules: list[EventType] = Field(default_factory=list)
     zone_entry: ZoneEntryConfig = Field(default_factory=ZoneEntryConfig)
     restricted_zone_entry: RestrictedZoneEntryConfig = Field(
         default_factory=RestrictedZoneEntryConfig
@@ -475,6 +500,22 @@ class EventsConfig(_ConfigModel):
     unexpected_absence: AbsenceConfig = Field(default_factory=AbsenceConfig)
     inactivity_candidate: InactivityConfig = Field(default_factory=InactivityConfig)
     possible_missing_ppe: MissingPpeConfig = Field(default_factory=MissingPpeConfig)
+
+    @field_validator("required_rules")
+    @classmethod
+    def _unique_required_rules(cls, value: list[EventType]) -> list[EventType]:
+        if len(value) != len(set(value)):
+            raise ValueError("required_rules must contain unique rule identifiers")
+        return value
+
+    @model_validator(mode="after")
+    def _required_rules_are_enabled(self) -> EventsConfig:
+        disabled = [
+            rule.value for rule in self.required_rules if not getattr(self, rule.value).enabled
+        ]
+        if disabled:
+            raise ValueError(f"required_rules includes disabled rules: {', '.join(disabled)}")
+        return self
 
 
 class HeadBlurConfig(_ConfigModel):
@@ -749,11 +790,25 @@ class PublicDemoPaths:
     session_path: Path
 
 
-def _lexically_absolute(value: Path) -> Path:
-    """Return an absolute normalized path without resolving symlinks."""
+def _unnormalized_absolute(value: Path) -> Path:
+    """Return an absolute path preserving ``..`` and symlink components."""
+    raw_str = str(value)
+    if "\x00" in raw_str:
+        raise ConfigError("path must not contain null bytes")
     path = Path(value).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
+    return path
+
+
+def _has_parent_traversal(value: Path) -> bool:
+    """Return true if the unnormalized path contains any ``..`` component."""
+    return ".." in Path(value).expanduser().parts
+
+
+def _lexically_absolute(value: Path) -> Path:
+    """Return an absolute normalized path without resolving symlinks."""
+    path = _unnormalized_absolute(value)
     return Path(os.path.abspath(path))
 
 
@@ -770,52 +825,75 @@ def _detect_workspace_root() -> Path | None:
     return None
 
 
-def unsafe_demo_output_reason(value: Path) -> str | None:
-    """Return a rejection reason if ``value`` is a shared, system, or symlinked path."""
-    raw_abs = _lexically_absolute(value)
-    if raw_abs.is_symlink():
-        return "demo output directory must not be a symlink"
-    resolved = raw_abs.resolve()
-    if resolved.is_symlink():
-        return "demo output directory must not be a symlink"
-    if resolved == Path(resolved.anchor) or resolved.parent == resolved:
-        return "demo output directory must not be a filesystem root"
+_SYSTEM_SYMLINK_STOP_PARENTS: frozenset[Path] = frozenset(
+    {
+        Path("/"),
+        Path("/tmp"),
+        Path("/var"),
+        Path("/var/tmp"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/private/var"),
+        Path("/private/var/tmp"),
+    }
+)
 
-    home = Path.home().resolve()
-    cwd = Path.cwd().resolve()
-    workspace_root = _detect_workspace_root()
+_FORBIDDEN_SYSTEM_SUBTREES: tuple[str, ...] = (
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/sbin",
+    "/sys",
+    "/usr",
+)
 
-    if home.is_relative_to(resolved):
-        return "demo output must be a dedicated leaf directory, not home or its parent"
-    if cwd.is_relative_to(resolved):
-        return "demo output must be a dedicated leaf directory, not the working directory"
-    if workspace_root is not None and workspace_root.is_relative_to(resolved):
-        return "demo output must be a dedicated leaf directory, not the repository workspace"
+_PROTECTED_REPO_DIRS: tuple[str, ...] = (
+    ".git",
+    ".github",
+    ".streamlit",
+    ".venv",
+    "configs",
+    "data",
+    "demo",
+    "deploy",
+    "docs",
+    "landing",
+    "models",
+    "reports",
+    "schemas",
+    "src",
+    "tests",
+)
 
-    forbidden_subtrees = (
-        "/bin",
-        "/boot",
-        "/dev",
-        "/etc",
-        "/lib",
-        "/lib64",
-        "/proc",
-        "/sbin",
-        "/sys",
-        "/usr",
-    )
-    for prefix in forbidden_subtrees:
-        prefix_path = Path(prefix)
-        for candidate_prefix in (prefix_path, prefix_path.resolve()):
-            if resolved == candidate_prefix or resolved.is_relative_to(candidate_prefix):
-                return f"demo output directory must not be inside system path {prefix}"
 
-    shared_exact: set[Path] = {
-        home,
-        cwd,
+def _has_user_symlink_component(raw_abs: Path) -> bool:
+    """Return true if ``raw_abs`` or any user-controlled ancestor is a symlink."""
+    stop_dirs = {
+        *_SYSTEM_SYMLINK_STOP_PARENTS,
         Path(tempfile.gettempdir()),
         Path(tempfile.gettempdir()).resolve(),
     }
+    for ancestor in (raw_abs, *raw_abs.parents):
+        if ancestor in stop_dirs:
+            break
+        if ancestor.is_symlink():
+            return True
+    return False
+
+
+def _shared_system_exact_dirs(*, include_cwd: bool = True) -> set[Path]:
+    home = Path.home().resolve()
+    shared_exact: set[Path] = {
+        home,
+        Path(tempfile.gettempdir()),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    if include_cwd:
+        shared_exact.add(Path.cwd().resolve())
     if home.parent != home:
         shared_exact.add(home.parent)
     for env_var in ("TMPDIR", "TEMP", "TMP"):
@@ -847,26 +925,57 @@ def unsafe_demo_output_reason(value: Path) -> str | None:
         shared_path = Path(shared)
         shared_exact.add(shared_path)
         shared_exact.add(shared_path.resolve())
+    return shared_exact
 
+
+def _in_forbidden_system_subtree(resolved: Path) -> str | None:
+    for prefix in _FORBIDDEN_SYSTEM_SUBTREES:
+        prefix_path = Path(prefix)
+        for candidate_prefix in (prefix_path, prefix_path.resolve()):
+            if resolved == candidate_prefix or resolved.is_relative_to(candidate_prefix):
+                return prefix
+    return None
+
+
+def unsafe_demo_output_reason(value: Path) -> str | None:
+    """Return a rejection reason if ``value`` is a shared, system, or symlinked path."""
+    if "\x00" in str(value):
+        return "demo output directory must not contain null bytes"
+    unnormalized = _unnormalized_absolute(value)
+    if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
+        return "demo output directory must not be a symlink"
+    if _has_parent_traversal(value):
+        return "demo output directory must not contain '..' path traversal"
+    raw_abs = _lexically_absolute(value)
+    if raw_abs.is_symlink() or _has_user_symlink_component(raw_abs):
+        return "demo output directory must not be a symlink"
+    resolved = raw_abs.resolve()
+    if resolved.is_symlink():
+        return "demo output directory must not be a symlink"
+    if resolved == Path(resolved.anchor) or resolved.parent == resolved:
+        return "demo output directory must not be a filesystem root"
+
+    home = Path.home().resolve()
+    cwd = Path.cwd().resolve()
+    workspace_root = _detect_workspace_root()
+
+    if home.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not home or its parent"
+    if cwd.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not the working directory"
+    if workspace_root is not None and workspace_root.is_relative_to(resolved):
+        return "demo output must be a dedicated leaf directory, not the repository workspace"
+
+    forbidden_prefix = _in_forbidden_system_subtree(resolved)
+    if forbidden_prefix is not None:
+        return f"demo output directory must not be inside system path {forbidden_prefix}"
+
+    shared_exact = _shared_system_exact_dirs()
     if resolved in shared_exact or raw_abs in shared_exact:
         return "demo output must be a dedicated leaf directory, not a shared system directory"
 
     if workspace_root is not None:
-        protected_repo_dirs = (
-            ".git",
-            ".venv",
-            "configs",
-            "data",
-            "demo",
-            "docs",
-            "landing",
-            "models",
-            "reports",
-            "schemas",
-            "src",
-            "tests",
-        )
-        for name in protected_repo_dirs:
+        for name in _PROTECTED_REPO_DIRS:
             repo_subdir = (workspace_root / name).resolve()
             if _paths_overlap(resolved, repo_subdir):
                 return f"demo output directory must not overlap repository directory {name!r}"
@@ -880,6 +989,8 @@ def _sqlite_database_path(
     database_url: str,
     *,
     reject_symlink: bool = False,
+    resolve_file_uri: bool = False,
+    reject_query: bool = False,
 ) -> Path | None:
     """Return a SQLite file path, or ``None`` for non-SQLite/memory URLs."""
     try:
@@ -888,13 +999,99 @@ def _sqlite_database_path(
         raise ConfigError(f"invalid public demo database URL: {exc}") from exc
     if url.get_backend_name() != "sqlite":
         return None
+    if reject_query and url.query:
+        raise ConfigError("public demo database URL must not contain query parameters")
     database = url.database or ""
-    if database in {"", ":memory:"} or database.startswith("file:"):
+    if database in {"", ":memory:"}:
         return None
-    raw_db = _lexically_absolute(Path(database))
-    if reject_symlink and raw_db.is_symlink():
+    if database.startswith("file:"):
+        if not resolve_file_uri:
+            return None
+        from urllib.parse import urlsplit
+
+        uri_path = urlsplit(database).path
+        if not uri_path or uri_path == ":memory:":
+            return None
+        database = uri_path
+    raw_path = Path(database)
+    unnormalized = _unnormalized_absolute(raw_path)
+    if reject_symlink:
+        if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
+            raise ConfigError("public demo database path must not be a symlink")
+        if _has_parent_traversal(raw_path):
+            raise ConfigError("public demo database path must not contain '..' path traversal")
+    raw_db = _lexically_absolute(raw_path)
+    if reject_symlink and (raw_db.is_symlink() or _has_user_symlink_component(raw_db)):
         raise ConfigError("public demo database path must not be a symlink")
     return raw_db.resolve()
+
+
+def validate_demo_database_url(database_url: str) -> Path:
+    """Validate a custom or derived public-demo SQLite URL against protected locations."""
+    configured = database_url.strip()
+    if not configured:
+        raise ConfigError("LUMEN_DEMO_DATABASE_URL must be a non-empty SQLite URL")
+    database_path = _sqlite_database_path(
+        configured,
+        reject_symlink=True,
+        reject_query=True,
+    )
+    if database_path is None:
+        raise ConfigError(
+            "public demo mode requires a file-backed SQLite LUMEN_DEMO_DATABASE_URL"
+        )
+    db_parent = database_path.parent
+    if db_parent == Path(database_path.anchor) or db_parent == database_path:
+        raise ConfigError("public demo database must not live in the filesystem root")
+    forbidden_prefix = _in_forbidden_system_subtree(db_parent)
+    if forbidden_prefix is not None:
+        raise ConfigError(
+            f"public demo database must not live inside system path {forbidden_prefix}"
+        )
+    shared_db_parents = _shared_system_exact_dirs(include_cwd=False)
+    if db_parent in shared_db_parents:
+        raise ConfigError(
+            "public demo database must not live directly in a shared system directory"
+        )
+    home = Path.home().resolve()
+    if home.is_relative_to(db_parent):
+        raise ConfigError(
+            "public demo database must not live in home or its parent"
+        )
+    workspace_root = _detect_workspace_root()
+    if workspace_root is not None:
+        if workspace_root.is_relative_to(db_parent) and db_parent != workspace_root:
+            raise ConfigError(
+                "public demo database must not live in a parent of the repository workspace"
+            )
+        if (
+            _db_paths_collide(database_path, (workspace_root / "lumen.db").resolve())
+            or database_path.is_relative_to((workspace_root / "outputs").resolve())
+        ):
+            raise ConfigError(
+                "public demo database must not reuse repository operational storage"
+            )
+        for name in _PROTECTED_REPO_DIRS:
+            repo_subdir = (workspace_root / name).resolve()
+            if database_path.is_relative_to(repo_subdir):
+                raise ConfigError(
+                    f"public demo database must not live inside repository directory {name!r}"
+                )
+    if database_path.exists() and database_path.is_dir():
+        raise ConfigError("public demo database path is a directory, not a file")
+    return database_path
+
+
+def _db_paths_collide(demo_db: Path, operational_db: Path) -> bool:
+    if demo_db == operational_db:
+        return True
+    if demo_db.parent == operational_db.parent:
+        sidecar_suffixes = ("-wal", "-shm", "-journal")
+        operational_sidecars = {f"{operational_db.name}{suffix}" for suffix in sidecar_suffixes}
+        demo_sidecars = {f"{demo_db.name}{suffix}" for suffix in sidecar_suffixes}
+        if demo_db.name in operational_sidecars or operational_db.name in demo_sidecars:
+            return True
+    return False
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
@@ -927,7 +1124,10 @@ def public_demo_paths(settings: Settings) -> PublicDemoPaths:
             "public demo output directory must not overlap LUMEN_OUTPUT_DIR"
         )
 
-    operational_database = _sqlite_database_path(settings.database_url)
+    operational_database = _sqlite_database_path(
+        settings.database_url,
+        resolve_file_uri=True,
+    )
     workspace_root = _detect_workspace_root()
     if workspace_root is not None and _paths_overlap(
         output_dir, (workspace_root / "outputs").resolve()
@@ -945,16 +1145,8 @@ def public_demo_paths(settings: Settings) -> PublicDemoPaths:
         if settings.demo_database_url is not None
         else f"sqlite:///{(output_dir / 'lumen_demo.db').as_posix()}"
     )
-    if not configured_database_url:
-        raise ConfigError("LUMEN_DEMO_DATABASE_URL must be a non-empty SQLite URL")
-    database_path = _sqlite_database_path(configured_database_url, reject_symlink=True)
-    if database_path is None:
-        raise ConfigError(
-            "public demo mode requires a file-backed SQLite LUMEN_DEMO_DATABASE_URL"
-        )
-    if database_path.parent == Path(database_path.anchor):
-        raise ConfigError("public demo database must not live in the filesystem root")
-    if database_path == operational_database:
+    database_path = validate_demo_database_url(configured_database_url)
+    if operational_database is not None and _db_paths_collide(database_path, operational_database):
         raise ConfigError(
             "public demo database must not reuse the operational database"
         )
@@ -962,15 +1154,6 @@ def public_demo_paths(settings: Settings) -> PublicDemoPaths:
         raise ConfigError(
             "public demo database must not live under LUMEN_OUTPUT_DIR"
         )
-    if workspace_root is not None and (
-        database_path == (workspace_root / "lumen.db").resolve()
-        or database_path.is_relative_to((workspace_root / "outputs").resolve())
-    ):
-        raise ConfigError(
-            "public demo database must not reuse repository operational storage"
-        )
-    if database_path.exists() and database_path.is_dir():
-        raise ConfigError("public demo database path is a directory, not a file")
 
     # Normalize relative SQLite URLs so validation, bootstrap, and read-only
     # dashboard connections all resolve the exact same isolated file.
@@ -983,6 +1166,80 @@ def public_demo_paths(settings: Settings) -> PublicDemoPaths:
     )
 
 
+def validate_public_demo_paths_against_active_settings(paths: PublicDemoPaths) -> None:
+    """Reject custom Settings scopes that collide with active environment storage."""
+    active = get_settings()
+    active_output = _resolved_path(active.output_dir)
+    if _paths_overlap(paths.output_dir, active_output):
+        raise ConfigError(
+            "public demo output directory must not overlap active LUMEN_OUTPUT_DIR"
+        )
+    if paths.database_path.is_relative_to(active_output):
+        raise ConfigError(
+            "public demo database must not live under active LUMEN_OUTPUT_DIR"
+        )
+    active_database = _sqlite_database_path(active.database_url, resolve_file_uri=True)
+    if active_database is not None:
+        if active_database.is_relative_to(paths.output_dir):
+            raise ConfigError(
+                "public demo output directory must not contain the active operational database"
+            )
+        if _db_paths_collide(paths.database_path, active_database):
+            raise ConfigError(
+                "public demo database must not reuse the active operational database"
+            )
+    if active.auth_database_url is not None and active.auth_database_url.strip():
+        active_auth_db = _sqlite_database_path(
+            active.auth_database_url.strip(), resolve_file_uri=True
+        )
+        if active_auth_db is not None:
+            if active_auth_db.is_relative_to(paths.output_dir):
+                raise ConfigError(
+                    "public demo output directory must not contain the active auth database"
+                )
+            if _db_paths_collide(paths.database_path, active_auth_db):
+                raise ConfigError(
+                    "public demo database must not reuse the active auth database"
+                )
+
+
+_UNSAFE_AUTH_SECRET_MARKERS: tuple[str, ...] = (
+    "changeme",
+    "change-me",
+    "change_me",
+    "replace-with",
+    "replace_me",
+    "replace-me",
+    "your-secret",
+    "your_secret",
+    "example-secret",
+    "example_secret",
+    "placeholder",
+    "not-a-secret",
+    "not_a_secret",
+    "default-secret",
+    "default_secret",
+    "insecure-secret",
+    "insecure_secret",
+)
+_UNSAFE_AUTH_SECRET_VALUES: frozenset[str] = frozenset(
+    {
+        "password",
+        "secret",
+        "secrets",
+        "test",
+        "testing",
+        "development",
+        "dev",
+        "lumen",
+        "admin",
+        "auth",
+        "changeme",
+        "example",
+    }
+)
+
+
 class Settings(BaseSettings):
     """Environment-driven settings. No secret is ever written to the repository."""
 
@@ -992,6 +1249,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         populate_by_name=True,
+        hide_input_in_errors=True,
     )
 
     database_url: str = Field(
@@ -1006,25 +1264,214 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     dashboard_port: int = 8501
+    dashboard_camera_preview_enabled: bool = False
+    dashboard_live_stream_enabled: bool = False
+    live_ingestion_enabled: bool = False
+    live_stream_upstream_url: str = ""
+    live_stream_upstream_token: SecretStr | None = None
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"
 
-    demo_mode: Literal["normal", "public"] = "normal"
+    demo_mode: Literal["normal", "public"] = "public"
     demo_auto_seed: bool = True
     demo_output_dir: Path = Path("demo_public")
     demo_database_url: str | None = None
+    require_dashboard_auth: bool | None = None
+    # Legacy/local shared-password gate. Never a production RBAC substitute.
+    dashboard_password: SecretStr | None = None
+
+    deployment_profile: Literal["local", "production", "container"] = "local"
+    auth_enabled: bool | None = None
+    require_api_auth: bool | None = None
+    auth_secret: SecretStr | None = None
+    allow_insecure_local_api: bool = False
+    auth_database_url: str | None = None
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=2592000)
+    session_idle_timeout_seconds: int = Field(default=3600, ge=30, le=86400)
+    max_concurrent_sessions: int = Field(default=5, ge=0, le=100)
+    max_failed_login_attempts: int = Field(default=5, ge=1, le=50)
+    login_lockout_seconds: int = Field(default=300, ge=0, le=86400)
+    api_key_max_ttl_days: int = Field(default=365, ge=1, le=3650)
+    scrypt_n: int = Field(default=16384, ge=16384, le=1048576)
+    scrypt_r: int = Field(default=8, ge=8, le=64)
+    scrypt_p: int = Field(default=1, ge=1, le=16)
+    trusted_proxy_headers: bool = False
+
+    @field_validator(
+        "api_key",
+        "viewer_api_key",
+        "reviewer_api_key",
+        "admin_api_key",
+        "dashboard_password",
+        "live_stream_upstream_token",
+        mode="before",
+    )
+    @classmethod
+    def _blank_secret_as_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, SecretStr):
+            return value if value.get_secret_value().strip() else None
+        if isinstance(value, str):
+            return value if value.strip() else None
+        return value
+
+    @field_validator("demo_mode", mode="before")
+    @classmethod
+    def _validate_demo_mode(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("LUMEN_DEMO_MODE must be 'normal' or 'public'")
+        normalized = value.strip().lower()
+        if normalized not in {"normal", "public"}:
+            raise ValueError("LUMEN_DEMO_MODE must be 'normal' or 'public'")
+        return normalized
+
+    @field_validator("deployment_profile", mode="before")
+    @classmethod
+    def _validate_deployment_profile(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("LUMEN_DEPLOYMENT_PROFILE must be local, production, or container")
+        normalized = value.strip().lower()
+        if normalized not in {"local", "production", "container"}:
+            raise ValueError("LUMEN_DEPLOYMENT_PROFILE must be local, production, or container")
+        return normalized
+
+    @field_validator(
+        "require_dashboard_auth",
+        "auth_enabled",
+        "require_api_auth",
+        "allow_insecure_local_api",
+        mode="before",
+    )
+    @classmethod
+    def _validate_bool_flag(cls, value: Any, info: Any) -> bool | None:
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"1", "true", "yes", "on"} and info.field_name != "require_dashboard_auth":
+                return True
+            if normalized in {"0", "false", "no", "off"} and info.field_name != "require_dashboard_auth":
+                return False
+            if normalized == "1":
+                return True
+            if normalized == "0":
+                return False
+        if info.field_name == "require_dashboard_auth":
+            raise ValueError("LUMEN_REQUIRE_DASHBOARD_AUTH must be '0' or '1'")
+        raise ValueError(f"LUMEN_{info.field_name.upper()} must be a boolean ('0'/'1' or 'true'/'false')")
+
+    @field_validator("auth_secret", mode="before")
+    @classmethod
+    def _validate_auth_secret(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else str(value)
+        stripped = raw.strip()
+        if not stripped:
+            raise ValueError("LUMEN_AUTH_SECRET must not be blank")
+        if len(stripped) < 32:
+            raise ValueError("LUMEN_AUTH_SECRET must be at least 32 characters")
+        normalized = stripped.lower()
+        if normalized in _UNSAFE_AUTH_SECRET_VALUES or any(
+            marker in normalized for marker in _UNSAFE_AUTH_SECRET_MARKERS
+        ):
+            raise ValueError(
+                "LUMEN_AUTH_SECRET looks like a placeholder or unsafe default; "
+                "generate a unique random secret"
+            )
+        if len(set(normalized)) < 8:
+            raise ValueError(
+                "LUMEN_AUTH_SECRET looks like a repeated or low-diversity placeholder; "
+                "generate a unique random secret"
+            )
+        return value
+
+    @field_validator("scrypt_n")
+    @classmethod
+    def _validate_scrypt_n(cls, value: int) -> int:
+        if value & (value - 1) != 0:
+            raise ValueError("LUMEN_SCRYPT_N must be a power of 2")
+        return value
 
     @model_validator(mode="after")
     def _validate_public_demo_storage(self) -> Settings:
         if self.demo_mode == "public":
-            public_demo_paths(self)
+            demo_paths = public_demo_paths(self)
+            if self.auth_database_url is not None and self.auth_database_url.strip():
+                auth_url_stripped = self.auth_database_url.strip()
+                if auth_url_stripped == self.database_url.strip():
+                    raise ConfigError(
+                        "LUMEN_AUTH_DATABASE_URL must not reuse the operational database in public mode"
+                    )
+                auth_db_path = _sqlite_database_path(
+                    auth_url_stripped,
+                    reject_symlink=True,
+                    resolve_file_uri=True,
+                )
+                op_db_path = _sqlite_database_path(self.database_url, resolve_file_uri=True)
+                op_output_path = _resolved_path(self.output_dir)
+                if auth_db_path is not None:
+                    if _db_paths_collide(auth_db_path, demo_paths.database_path):
+                        raise ConfigError(
+                            "LUMEN_AUTH_DATABASE_URL must not reuse the read-only public demo database"
+                        )
+                    if op_db_path is not None and _db_paths_collide(auth_db_path, op_db_path):
+                        raise ConfigError(
+                            "LUMEN_AUTH_DATABASE_URL must not reuse the operational database in public mode"
+                        )
+                    if auth_db_path.is_relative_to(op_output_path) or auth_db_path.is_relative_to(
+                        demo_paths.output_dir
+                    ):
+                        raise ConfigError(
+                            "LUMEN_AUTH_DATABASE_URL must not live under LUMEN_OUTPUT_DIR or demo output"
+                        )
+        if self.session_idle_timeout_seconds > self.session_ttl_seconds:
+            raise ValueError(
+                "LUMEN_SESSION_IDLE_TIMEOUT_SECONDS must not exceed LUMEN_SESSION_TTL_SECONDS"
+            )
+        if self.auth_enabled is False and (
+            self.require_api_auth is True
+            or (self.demo_mode == "normal" and self.require_dashboard_auth is True)
+        ):
+            raise ValueError(
+                "LUMEN_AUTH_ENABLED=0 conflicts with required authentication settings"
+            )
+        if self.demo_mode == "normal":
+            if self.auth_enabled is True and self.auth_secret is None:
+                raise ValueError(
+                    "LUMEN_AUTH_SECRET must be set (at least 32 characters) when LUMEN_AUTH_ENABLED=1"
+                )
+            if self.require_api_auth is True and self.auth_secret is None and not self.has_static_api_keys:
+                raise ValueError(
+                    "LUMEN_AUTH_SECRET or an API key must be set when LUMEN_REQUIRE_API_AUTH=1"
+                )
+        if self.deployment_profile != "local":
+            profile = self.deployment_profile
+            if self.allow_insecure_local_api:
+                raise ValueError(
+                    "LUMEN_ALLOW_INSECURE_LOCAL_API is only valid with "
+                    "LUMEN_DEPLOYMENT_PROFILE=local; production and container profiles must "
+                    "always require authentication"
+                )
+            if self.demo_mode == "normal":
+                if self.auth_enabled is not True:
+                    raise ValueError(
+                        f"LUMEN_AUTH_ENABLED=1 is required when LUMEN_DEPLOYMENT_PROFILE={profile} "
+                        "in normal mode; per-user RBAC is the production authentication default"
+                    )
+                if self.dashboard_password is not None:
+                    raise ValueError(
+                        "LUMEN_DASHBOARD_PASSWORD is a legacy shared-password setting and must not "
+                        f"be combined with per-user RBAC in the {profile} profile"
+                    )
         return self
 
     @property
-    def has_auth_configured(self) -> bool:
-        """Return true when at least one API key (single or role-scoped) is set."""
+    def has_static_api_keys(self) -> bool:
+        """Return true when at least one non-blank static API key is set."""
         return any(
-            key is not None
+            key is not None and bool(key.get_secret_value().strip())
             for key in (
                 self.api_key,
                 self.viewer_api_key,
@@ -1032,6 +1479,49 @@ class Settings(BaseSettings):
                 self.admin_api_key,
             )
         )
+
+    @property
+    def has_auth_configured(self) -> bool:
+        """Return true when static API keys, token secret, or explicit auth enforcement is set."""
+        return (
+            self.has_static_api_keys
+            or self.auth_secret is not None
+            or self.auth_enabled is True
+            or self.require_api_auth is True
+        )
+
+    @property
+    def auth_startup_required(self) -> bool:
+        """Return true when startup must verify (and may bootstrap) an active administrator.
+
+        Public demonstration mode never provisions identities. Otherwise per-user
+        authentication is active when explicitly enabled, when a signing secret is
+        configured, or when a production/container profile is in normal mode.
+        """
+        if self.is_public_demo:
+            return False
+        if self.auth_enabled is True or self.auth_secret is not None:
+            return True
+        return self.deployment_profile in {"production", "container"}
+
+    @property
+    def local_unauthenticated_api_allowed(self) -> bool:
+        """Return true when the explicit local-only API opt-in is safely scoped."""
+        return (
+            self.allow_insecure_local_api
+            and not self.is_public_demo
+            and self.deployment_profile == "local"
+            and not self.has_auth_configured
+            and not self.trusted_proxy_headers
+            and is_loopback_host(self.host)
+        )
+
+    @property
+    def effective_auth_database_url(self) -> str:
+        """Database URL used for identity, sessions, API keys, and security audit."""
+        if self.auth_database_url is not None and self.auth_database_url.strip():
+            return self.auth_database_url.strip()
+        return self.effective_database_url
 
     @property
     def is_public_demo(self) -> bool:
@@ -1074,6 +1564,66 @@ def get_settings() -> Settings:
 
 
 @dataclass(frozen=True)
+class PublicDemoSeedScope:
+    """Narrowly scoped internal context authorizing isolated public-demo seeding."""
+
+    output_dir: Path
+    database_url: str
+    sqlite_creator: Callable[[], object] | None = None
+
+
+_PUBLIC_DEMO_SEED_SCOPE: ContextVar[PublicDemoSeedScope | None] = ContextVar(
+    "lumen_public_demo_seed_scope",
+    default=None,
+)
+
+
+def current_public_demo_seed_scope() -> PublicDemoSeedScope | None:
+    """Return the active isolated public-demo seed scope, or ``None``."""
+    return _PUBLIC_DEMO_SEED_SCOPE.get()
+
+
+@contextmanager
+def public_demo_seed_scope(
+    settings: Settings,
+    *,
+    sqlite_creator: Callable[[], object] | None = None,
+) -> Iterator[PublicDemoSeedScope]:
+    """Authorize isolated synthetic seeding exclusively for validated public-demo paths."""
+    paths = settings.public_demo_paths
+    validate_public_demo_paths_against_active_settings(paths)
+    scope = PublicDemoSeedScope(
+        output_dir=paths.output_dir,
+        database_url=paths.database_url,
+        sqlite_creator=sqlite_creator,
+    )
+    token = _PUBLIC_DEMO_SEED_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _PUBLIC_DEMO_SEED_SCOPE.reset(token)
+
+
+@dataclass(frozen=True)
+class DeclaredRuleScope:
+    """Immutable profile intent captured before a caller replaces run context."""
+
+    camera_id: str
+    events_json: str
+    zones_json: str | None
+    workstations_json: tuple[str, ...]
+
+    @classmethod
+    def from_config(cls, loaded: LoadedConfig) -> DeclaredRuleScope:
+        return cls(
+            camera_id=loaded.config.camera.id,
+            events_json=loaded.config.events.model_dump_json(),
+            zones_json=loaded.zones.model_dump_json() if loaded.zones else None,
+            workstations_json=tuple(profile.model_dump_json() for profile in loaded.workstations),
+        )
+
+
+@dataclass(frozen=True)
 class LoadedConfig:
     """Validated configuration plus resolved context files and a content hash."""
 
@@ -1087,6 +1637,8 @@ class LoadedConfig:
     config_text: str | None = None
     machine_telemetry: MachineTelemetryFile | None = None
     machine_telemetry_path: Path | None = None
+    declared_rule_scope: DeclaredRuleScope | None = None
+    autofit_excluded_zones_json: str | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -1177,10 +1729,18 @@ def apply_preset(config: AppConfig, preset: PresetConfig) -> AppConfig:
         raise ConfigError(f"preset produced an invalid configuration:\n{exc}") from exc
 
 
+def _config_payload(config: AppConfig) -> dict[str, Any]:
+    payload = config.model_dump(mode="json")
+    # Preserve existing config hashes and YAML snapshots when coverage is not configured.
+    if not payload["events"]["required_rules"]:
+        del payload["events"]["required_rules"]
+    return payload
+
+
 def render_config_text(config: AppConfig, *, comment: str | None = None) -> str:
     """Serialize a validated configuration as deterministic YAML for run provenance."""
     text = yaml.safe_dump(
-        config.model_dump(mode="json"),
+        _config_payload(config),
         sort_keys=False,
         allow_unicode=True,
         default_flow_style=False,
@@ -1209,6 +1769,13 @@ def with_config(
     manifest hash aligned with the context actually used for the run. Omitted arguments keep
     the values from ``loaded``.
     """
+    # A caller can supply an EventsConfig built with model_copy(), which bypasses validation.
+    try:
+        events = EventsConfig.model_validate(config.events.model_dump(warnings=False))
+    except ValidationError as exc:
+        raise ConfigError(f"invalid events configuration override:\n{exc}") from exc
+    config = config.model_copy(update={"events": events})
+
     resolved_zones = loaded.zones if zones is _CONTEXT_UNSET else cast(ZonesFile | None, zones)
     resolved_zones_path = (
         loaded.zones_path if zones_path is _CONTEXT_UNSET else cast(Path | None, zones_path)
@@ -1223,6 +1790,14 @@ def with_config(
         if workstation_paths is _CONTEXT_UNSET
         else cast(tuple[Path, ...], workstation_paths)
     )
+    declared_scope = loaded.declared_rule_scope
+    if declared_scope is None and (
+        config.camera.id != loaded.config.camera.id
+        or events != loaded.config.events
+        or resolved_zones != loaded.zones
+        or resolved_workstations != loaded.workstations
+    ):
+        declared_scope = DeclaredRuleScope.from_config(loaded)
     return LoadedConfig(
         config=config,
         path=loaded.path,
@@ -1239,6 +1814,8 @@ def with_config(
         config_text=render_config_text(config, comment=comment),
         machine_telemetry=loaded.machine_telemetry,
         machine_telemetry_path=loaded.machine_telemetry_path,
+        declared_rule_scope=declared_scope,
+        autofit_excluded_zones_json=loaded.autofit_excluded_zones_json,
     )
 
 
@@ -1249,7 +1826,7 @@ def _config_hash(
     machine_telemetry: MachineTelemetryFile | None = None,
 ) -> str:
     payload: dict[str, Any] = {
-        "config": config.model_dump(mode="json"),
+        "config": _config_payload(config),
         "zones": zones.model_dump(mode="json") if zones is not None else None,
         "workstations": [profile.model_dump(mode="json") for profile in workstations],
     }

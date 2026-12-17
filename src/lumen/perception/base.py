@@ -8,6 +8,7 @@ tracking and storage. A tracker only assigns temporary per-camera track ids.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -17,6 +18,27 @@ from lumen.schemas import Detection, Keypoints, ModelInfo
 
 class PerceptionError(RuntimeError):
     """Raised when a perception backend cannot be configured or run."""
+
+
+@dataclass(frozen=True)
+class InferencePass:
+    """Evidence from a backend that can distinguish empty results from unavailable output."""
+
+    executed: bool
+    usable: bool
+
+
+@dataclass(frozen=True)
+class PpeCropEvidence:
+    status: str
+    invalid_classes: frozenset[str] = frozenset()
+    detections: tuple[Detection, ...] = ()
+
+
+def inference_pass(backend: object) -> InferencePass:
+    """Read backend evidence or use the adapter contract for a successful list return."""
+    result = getattr(backend, "last_inference_pass", None)
+    return result if isinstance(result, InferencePass) else InferencePass(True, True)
 
 
 @runtime_checkable

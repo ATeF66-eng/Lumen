@@ -45,7 +45,6 @@ class _Recorder:
     clip_rel_path: str
     writer: AnnotationWriter
     active: bool = True
-    finalized: bool = False
     post_roll_until_s: float | None = None
     first_frame_index: int | None = None
     last_frame_index: int | None = None
@@ -102,6 +101,11 @@ class EvidenceManager:
         """Evidence produced so far, keyed by event id."""
         return dict(self._evidence)
 
+    def take_ready(self) -> dict[str, EventEvidence]:
+        """Transfer completed evidence to an incremental consumer."""
+        ready, self._evidence = self._evidence, {}
+        return ready
+
     def observe(
         self,
         image: np.ndarray,
@@ -121,7 +125,7 @@ class EvidenceManager:
             self._start_recorder(event)
 
         for event_id, recorder in list(self._recorders.items()):
-            if recorder.finalized or event_id in opened_ids:
+            if event_id in opened_ids:
                 continue
             if recorder.active:
                 self._write_entry(recorder, entry, active=event_id in active_ids)
@@ -140,8 +144,6 @@ class EvidenceManager:
                 extra={"context": {"event_id": event.event_id}},
             )
             return
-        if recorder.finalized:
-            return
         recorder.active = False
         recorder.post_roll_until_s = event.end_video_time_s + self._post_roll_s
         if (
@@ -153,15 +155,13 @@ class EvidenceManager:
     def finalize(self) -> dict[str, EventEvidence]:
         """Finalize every remaining clip, including events still open at end of video."""
         for recorder in list(self._recorders.values()):
-            if not recorder.finalized:
-                self._finalize_recorder(recorder)
+            self._finalize_recorder(recorder)
         return dict(self._evidence)
 
     def close(self) -> None:
         """Close any open encoders. Safe to call after :meth:`finalize`."""
         for recorder in list(self._recorders.values()):
-            if not recorder.finalized:
-                self._finalize_recorder(recorder)
+            self._finalize_recorder(recorder)
 
     def _start_recorder(self, event: OpenedEvent) -> None:
         clip_rel = Path("clips") / f"{event.event_id}.mp4"
@@ -224,8 +224,7 @@ class EvidenceManager:
         recorder.end_keyframe = (frame_result.video_time_s, rendered)
 
     def _finalize_recorder(self, recorder: _Recorder) -> None:
-        if recorder.finalized:
-            return
+        self._recorders.pop(recorder.event_id)
         recorder.writer.close()
         keyframe_paths = self._write_keyframes(recorder)
         notes = []
@@ -251,7 +250,6 @@ class EvidenceManager:
             bbox=recorder.bbox,
             notes=notes,
         )
-        recorder.finalized = True
 
     def _write_keyframes(self, recorder: _Recorder) -> list[str]:
         if not self._keyframes:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.rbac import Permission
 from lumen.config import get_settings
+from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -17,13 +19,16 @@ from lumen.dashboard.components import (
     status_row,
 )
 from lumen.dashboard.data import (
+    RunSource,
     format_wall_clock,
+    model_display_name,
+    recorded_ml_runs,
     redact_database_url,
-    review_counts,
+    run_source,
+    run_source_notice,
 )
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import (
-    active_run,
     get_run_runtime,
     load_repository,
     render_run_selector,
@@ -35,12 +40,11 @@ PAGE = next(page for page in PAGES if page.slug == "system-health")
 
 def render() -> None:
     """Render the System Health page."""
+    require_dashboard_access(Permission.RUNS_READ)
     repository = load_repository()
     settings = get_settings()
     public_demo = settings.is_public_demo
     runs = repository.list_runs(limit=200)
-    counts = review_counts(repository)
-    audit_entries = repository.list_recent_audit(limit=500)
 
     render_page_header(
         PAGE.title,
@@ -49,18 +53,17 @@ def render() -> None:
         status_label=(
             "Read-only public demo · synthetic diagnostics"
             if public_demo
-            else "Repository healthy · live camera telemetry unavailable"
+            else "Repository accessible"
         ),
         status_tone="warning" if public_demo else "info",
         notice=(
             (
-                f"{PUBLIC_DEMO_LABEL}. Database locations, filesystem paths, and credentials "
-                "are hidden. This is not an industrial pilot."
+                f"{PUBLIC_DEMO_LABEL}. Diagnostics describe the synthetic replay environment."
             )
             if public_demo
             else (
-                "Database and completed-run runtime diagnostics are measured directly. "
-                "Live camera heartbeats and streaming service endpoints are unavailable in Phase 1."
+                "Database and completed-run diagnostics are measured here. "
+                "Live Monitoring shows the state of the configured video feed."
             )
         ),
         show_logo=True,
@@ -71,16 +74,20 @@ def render() -> None:
     status_row(
         (
             ("Database: ok", "success"),
-            (f"Runs: {len(runs)}", "info"),
-            (f"Events: {sum(counts.values())}", "info"),
-            ("Live ingestion service: not connected", "warning"),
+            (f"Recorded ML runs: {len(recorded_ml_runs(runs))}", "info"),
+            (
+                "Live event ingestion: configured"
+                if settings.live_ingestion_enabled and not public_demo
+                else "Live event ingestion: disabled",
+                "neutral",
+            ),
         )
     )
 
     with panel(
         "Repository & service connectivity",
         eyebrow="Storage & API",
-        description="Direct repository connection status (D-007) and local runtime configuration.",
+        description="Repository access and monitoring coverage.",
         key="system_health_db_panel",
     ):
         status_indicator(
@@ -89,47 +96,36 @@ def render() -> None:
             detail=(
                 "Connected to the isolated read-only synthetic demo repository."
                 if public_demo
-                else f"Connected to {redact_database_url(settings.database_url)}"
+                else "The dashboard successfully read the run catalog."
             ),
         )
-        st.caption(
-            f"Persisted runs: {len(runs)} · Events: {sum(counts.values())} · "
-            f"Recent audit rows loaded: {len(audit_entries)}"
-        )
+        st.caption("Live-camera availability is shown in Live Monitoring when frames arrive.")
+        if not public_demo:
+            with st.expander("Technical details"):
+                st.text(f"Repository: {redact_database_url(settings.database_url)}")
+                st.caption(f"Recent run records loaded: {len(runs)}")
         empty_state(
-            "API intentionally disabled" if public_demo else "Live backend service health endpoint not polled",
+            "API intentionally disabled" if public_demo else "API health unmonitored here",
             (
                 "The Lumen API refuses to start in public demonstration mode so write "
                 "endpoints cannot be exposed."
                 if public_demo
                 else (
-                    "The dashboard reads the shared repository directly rather than polling a remote "
-                    "API service. Start `lumen serve` separately when API access is required."
+                    "This page has no API availability check."
                 )
             ),
             tone="info",
         )
 
-    if not runs:
-        with panel(
-            "Run runtime & camera motion",
-            eyebrow="Run diagnostics",
-            description="Throughput, latency, memory, and camera stability from stored runs.",
-            key="system_health_no_runs",
-        ):
-            empty_state(
-                "No runs available for runtime diagnostics",
-                "Run `lumen demo` or `lumen run` to record runtime throughput, stage latencies, "
-                "memory RSS, and static-camera motion metrics.",
-                tone="info",
-            )
+    selected_run = render_run_selector(
+        runs, key="system_health_run_selector", label="Historical analysis",
+    )
+    if selected_run is None:
+        st.info("Select a stored analysis to view its processing diagnostics.")
     else:
-        selected_run = render_run_selector(
-            runs,
-            key="system_health_run_selector",
-            label="Inspect run health",
-        ) or active_run(runs)
-        assert selected_run is not None
+        if run_source(selected_run) is not RunSource.RECORDED_ML:
+            st.warning(run_source_notice(selected_run))
+            st.caption("The figures below describe this run only, including any test processing.")
         manifest = selected_run.manifest
         runtime = get_run_runtime(selected_run)
 
@@ -157,7 +153,7 @@ def render() -> None:
                         else f"{runtime.frame_latency.p50_ms:.2f} ms"
                     ),
                     context=f"{runtime.frame_latency.count} frame samples",
-                    unavailable_reason="No `processing_ms` samples in frames.jsonl.",
+                    unavailable_reason="No frame timing samples were recorded.",
                 ),
                 KpiCard(
                     "Frame latency p95",
@@ -167,15 +163,15 @@ def render() -> None:
                         else f"{runtime.frame_latency.p95_ms:.2f} ms"
                     ),
                     context=f"Device: {manifest.device}",
-                    unavailable_reason="No `processing_ms` samples in frames.jsonl.",
+                    unavailable_reason="No frame timing samples were recorded.",
                 ),
                 KpiCard(
-                    "Peak process RSS",
+                    "Peak process memory",
                     value=(
                         None if runtime.peak_rss_mb is None else f"{runtime.peak_rss_mb:.1f} MB"
                     ),
                     context=f"Status: {manifest.status.value}",
-                    unavailable_reason="RSS was not reported for this run.",
+                    unavailable_reason="Process memory was not reported for this run.",
                 ),
             ),
             key_prefix="system_health_kpi",
@@ -185,12 +181,12 @@ def render() -> None:
         with models_col, panel(
             "Models used in run",
             eyebrow="Model provenance",
-            description="Explicit model name, version, backend, and device recorded in manifest.json.",
+            description="Model name, version, backend, and processing device.",
             key="system_health_models_panel",
         ):
             model_rows = [
                 {
-                    "Name": model.name,
+                    "Name": model_display_name(model.name),
                     "Version": model.version or "n/a",
                     "Backend": model.backend or "n/a",
                     "Device": model.device or "n/a",
@@ -208,12 +204,12 @@ def render() -> None:
         with stages_col, panel(
             "Per-stage perception latency",
             eyebrow="Stage breakdown",
-            description="Detector, tracker, pose, and auxiliary stage latencies from frames.jsonl.",
+            description="Time spent in the detection, tracking, and pose stages.",
             key="system_health_stages_panel",
         ):
             stage_rows = [
                 {
-                    "Stage": stage,
+                    "Stage": stage.replace("_", " ").title(),
                     "Samples": stats.count,
                     "p50 (ms)": "n/a" if stats.p50_ms is None else f"{stats.p50_ms:.2f}",
                     "p95 (ms)": "n/a" if stats.p95_ms is None else f"{stats.p95_ms:.2f}",
@@ -224,7 +220,7 @@ def render() -> None:
                 pd.DataFrame(stage_rows) if stage_rows else None,
                 key="system_health_stages_table",
                 empty_title="No stage timings recorded",
-                empty_description="Per-stage timings were not present in `frames.jsonl`.",
+                empty_description="This run did not record stage timings.",
                 alt="Per-stage perception latency breakdown",
             )
 
@@ -238,7 +234,7 @@ def render() -> None:
             if motion is None:
                 empty_state(
                     "No camera motion metrics",
-                    "This run manifest does not include `camera_motion` statistics.",
+                    "This run did not record camera stability measurements.",
                     tone="info",
                 )
             else:
@@ -285,15 +281,16 @@ def render() -> None:
                     alt="Camera motion summary for the selected run",
                 )
 
+    inventory_runs = runs if public_demo else recorded_ml_runs(runs)
     with panel(
-        "Camera inventory & live connection state",
+        "Recorded source inventory",
         eyebrow="Cameras",
-        description="Cameras observed in stored runs alongside live telemetry availability.",
+        description="Camera metadata from the latest stored run for each camera.",
         key="system_health_cameras_panel",
     ):
         camera_rows = []
         seen_cameras: set[str] = set()
-        for run in runs:
+        for run in inventory_runs:
             cam_id = run.manifest.camera_id
             if cam_id in seen_cameras:
                 continue
@@ -301,24 +298,22 @@ def render() -> None:
             camera_rows.append(
                 {
                     "Camera id": cam_id,
-                    "Latest run": run.manifest.run_id,
                     "Latest run at": format_wall_clock(run.manifest.started_at),
                     "Resolution": f"{run.manifest.source_width}x{run.manifest.source_height}",
                     "Source FPS": round(run.manifest.source_fps, 1),
-                    "Live connection": "Unavailable (offline Phase 1)",
                 }
             )
         data_table(
             pd.DataFrame(camera_rows) if camera_rows else None,
             key="system_health_cameras_table",
-            empty_title="No cameras observed in runs",
-            empty_description="Run `lumen demo` or `lumen run` to register run camera metadata.",
+            empty_title="No recorded source metadata available",
+            empty_description="Source details appear after a recording is processed.",
             alt="Cameras observed across stored runs",
         )
         empty_state(
             "Live camera connection telemetry unavailable",
-            "Live RTSP heartbeats, stream uptime, and reconnection telemetry require a live "
-            "camera ingestion service not present in Phase 1.",
+            "Worker and camera reachability are unmonitored here. "
+            "Live Monitoring shows stream delivery independently of live event ingestion.",
             tone="warning",
         )
 

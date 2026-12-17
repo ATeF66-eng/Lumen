@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from lumen.config import ConfigError, load_config
+from lumen.config import ConfigError, get_settings, load_config
 from lumen.demo.synthetic import (
     DEMO_START_TIME,
     build_detection_script,
@@ -40,6 +40,11 @@ def run_demo(
     repository: Repository | None = None,
 ) -> DemoResult:
     """Generate the synthetic video and run the pipeline with fake perception backends."""
+    if get_settings().is_public_demo:
+        raise DemoError(
+            "Local demo runs write to operational storage and are disabled in public "
+            "demonstration mode. Set LUMEN_DEMO_MODE=normal for local runs."
+        )
     config_path = Path(config_path).resolve()
     output_dir = Path(output_dir).resolve()
     if output_dir == Path(output_dir.anchor) or output_dir.parent == output_dir:
@@ -70,6 +75,7 @@ def run_demo(
         output_dir=output_dir,
         run_id="demo",
         probe_container=False,
+        synthetic_input=True,
         detector=FakeDetector(build_detection_script()),
         tracker=FakeTracker(),
         repository=repository,

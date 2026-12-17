@@ -1,9 +1,15 @@
-"""Live Monitoring page — recorded annotated playback and live RTSP status."""
+"""Live camera detection and recorded annotated playback."""
 
 from __future__ import annotations
 
+from html import escape
+from pathlib import Path
+
 import streamlit as st
 
+from lumen.auth.rbac import Permission
+from lumen.config import get_settings
+from lumen.dashboard.auth import current_dashboard_session_token, require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     empty_state,
@@ -13,85 +19,147 @@ from lumen.dashboard.components import (
     render_standard_section,
 )
 from lumen.dashboard.data import (
+    TIMESTAMP_SOURCE_LABELS,
+    RunSource,
     artifact_path,
     format_wall_clock,
-    is_synthetic_run,
     load_run_config,
+    recorded_ml_runs,
+    run_source,
+    run_source_notice,
 )
+from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.live_media import issue_live_media
 from lumen.dashboard.registry import PAGES
-from lumen.dashboard.runtime import active_run, load_repository, render_run_selector
+from lumen.dashboard.runtime import load_repository, render_run_selector
 
 PAGE = next(page for page in PAGES if page.slug == "live-monitoring")
 
 
+_LIVE_PLAYER = Path(__file__).resolve().parents[1] / "assets" / "live-camera.js"
+
+
+def render_live_feed(grant: tuple[str, str] | None) -> None:
+    """Render a compact status until the browser decodes frames from its one stream."""
+    if grant is None:
+        st.info("Live feed unavailable", icon=":material/videocam_off:")
+        return
+    path, proof = map(escape, grant)
+    script = _LIVE_PLAYER.read_text(encoding="utf-8")
+    st.html(
+        f'<div id="lumen-live-camera" data-path="{path}" data-proof="{proof}">'
+        '<p role="status">Checking live feed…</p>'
+        '<canvas hidden aria-label="Live camera with Lumen detections" role="img" '
+        'style="width:100%;max-height:600px;object-fit:contain;border-radius:12px"></canvas>'
+        f"</div><script>{script}</script>",
+        unsafe_allow_javascript=True,
+    )
+
+
 def render() -> None:
     """Render the Live Monitoring page."""
+    context = require_dashboard_access(Permission.RUNS_READ)
     repository = load_repository()
-    runs = repository.list_runs(limit=200)
+    runs = [
+        run for run in repository.list_runs(limit=200)
+        if not run.manifest.video_path.startswith("live://")
+    ]
+    settings = get_settings()
+    token = current_dashboard_session_token() if context.is_authenticated else None
+    grant = issue_live_media(token) if token is not None else None
 
     render_page_header(
         PAGE.title,
-        PAGE.purpose,
+        "View live camera frames when available and replay annotated video analyses.",
         eyebrow=PAGE.group,
-        status_label="Live RTSP unavailable — recorded run playback only",
-        status_tone="warning",
-        notice=(
-            "Lumen Phase 1 processes recorded video runs rather than live RTSP streams. "
-            "Live camera feeds and real-time overlays are explicitly marked unavailable."
-        ),
         show_logo=True,
     )
-
-    render_standard_section(
-        "Live camera stream",
-        "Real-time camera ingestion feed with live operator controls.",
-        empty_title="Live RTSP ingestion not connected",
-        empty_message=(
-            "No live camera ingestion service is connected in Phase 1. Recorded videos are "
-            "processed offline via `lumen run` or `lumen demo`; no placeholder stream is simulated."
-        ),
-        empty_tone="warning",
-        eyebrow="Live ingestion",
-        key="live_monitoring_stream_unavailable",
-    )
+    render_live_feed(grant)
+    if (
+        grant is None
+        and settings.dashboard_camera_preview_enabled
+        and not settings.is_public_demo
+        and st.checkbox("Open local camera preview", help="Visual feed only, without AI overlays.")
+    ):
+        st.html(
+            '<img id="lumen-local-preview" hidden alt="Local camera preview" '
+            'style="width:100%;max-height:440px;object-fit:contain">'
+            '<p id="lumen-preview-status" role="status">Checking local preview…</p>'
+            '<script>(() => {'
+            'const image = document.getElementById("lumen-local-preview");'
+            'if (image.src) return;'
+            'const status = document.getElementById("lumen-preview-status");'
+            'image.onload = () => {image.hidden = false; status.hidden = true;};'
+            'image.onerror = () => {image.hidden = true;'
+            'status.textContent = "Local camera preview unavailable";};'
+            'image.src = "/camera/video";'
+            '})();</script>',
+            unsafe_allow_javascript=True,
+        )
+    if recorded_ml_runs(runs):
+        st.caption("Recorded analysis available")
 
     if not runs:
         render_standard_section(
-            "Recorded run playback",
-            "Annotated video generated by a completed pipeline run.",
-            empty_title="No recorded runs available",
-            empty_message=(
-                "Run `lumen demo` or `lumen run` to produce an annotated playback video "
-                "with default head blur and zone/track overlays."
-            ),
+            "Recorded playback",
+            "Annotated recordings from completed analyses.",
+            empty_title="No recorded analyses available",
+            empty_message="Annotated playback appears after a recording is processed.",
             empty_tone="info",
-            eyebrow="Recorded media",
+            eyebrow="Recorded video",
             key="live_monitoring_no_runs",
         )
         return
-
     selected_run = render_run_selector(
-        runs,
-        key="live_monitoring_run_selector",
-        label="Recorded run for playback",
-    ) or active_run(runs)
-    assert selected_run is not None
+        runs, key="live_monitoring_run_selector", label="Recording to replay",
+    )
+    if selected_run is None:
+        st.info("Select a recording to inspect its annotated playback.")
+        return
 
     manifest = selected_run.manifest
     app_cfg = load_run_config(selected_run)
     annotated_path = artifact_path(selected_run, manifest.outputs.get("annotated_video"))
-    head_blur_enabled = app_cfg.evidence.head_blur.enabled if app_cfg is not None else None
+    blur = app_cfg.evidence.head_blur if app_cfg is not None else None
+    head_blur_enabled = blur.enabled and blur.apply_to_annotated_video if blur is not None else None
+
+    with panel(
+        "Recorded annotated run video",
+        eyebrow="Offline playback",
+        description=(
+            "Pre-rendered annotated video from the selected run. Track IDs shown in overlays "
+            "are temporary and per-run; they are never person identities."
+        ),
+        key="live_monitoring_playback_panel",
+    ):
+        if run_source(selected_run) is not RunSource.RECORDED_ML:
+            st.warning(run_source_notice(selected_run))
+        if annotated_path is not None:
+            render_evidence_media(
+                annotated_path,
+                alt=f"Annotated recorded video for run {manifest.run_id} on camera {manifest.camera_id}",
+                permission=Permission.RUNS_READ,
+            )
+            blur_label = "Unknown" if head_blur_enabled is None else (
+                "Enabled" if head_blur_enabled else "Disabled"
+            )
+            st.caption(
+                f"Privacy head blur · {blur_label}  |  "
+                f"Time source · {TIMESTAMP_SOURCE_LABELS[manifest.timestamp_source]}"
+            )
+        else:
+            empty_state(
+                "No annotated video artifact",
+                "Annotated playback is unavailable for this analysis.",
+                tone="warning",
+            )
 
     kpi_row(
         (
             KpiCard(
-                "Camera",
+                "Recorded source",
                 value=manifest.camera_id,
-                context=(
-                    app_cfg.camera.name
-                    if app_cfg is not None
-                    else "Static camera metadata unavailable in run directory."
-                ),
+                context=run_source(selected_run).value,
             ),
             KpiCard(
                 "Resolution & FPS",
@@ -116,49 +184,12 @@ def render() -> None:
                     if head_blur_enabled
                     else ("Blur off" if head_blur_enabled is False else None)
                 ),
-                unavailable_reason="Run config.yaml not present beside this run.",
+                unavailable_reason="Privacy settings were not recorded for this analysis.",
             ),
         ),
         key_prefix="live_monitoring_kpi",
     )
 
-    with panel(
-        "Recorded annotated run video",
-        eyebrow="Offline playback",
-        description=(
-            "Pre-rendered annotated video from the selected run. Track IDs shown in overlays "
-            "are temporary and per-run; they are never person identities."
-        ),
-        key="live_monitoring_playback_panel",
-    ):
-        if is_synthetic_run(selected_run):
-            st.caption("Source: Synthetic demo run (fake perception backends).")
-        if annotated_path is not None:
-            st.video(
-                str(annotated_path),
-                alt=f"Annotated recorded video for run {manifest.run_id} on camera {manifest.camera_id}",
-            )
-            st.caption(
-                f"Artifact: {annotated_path.name} · Timestamp source: {manifest.timestamp_source.value}"
-            )
-        else:
-            empty_state(
-                "No annotated video artifact",
-                "This run did not emit `annotated.mp4` or the file is no longer present under the run output directory.",
-                tone="warning",
-            )
-
-    render_standard_section(
-        "Real-time detection overlay stream",
-        "Low-latency live overlay stream synchronized to an active RTSP feed.",
-        empty_title="Live overlay stream unavailable",
-        empty_message=(
-            "Real-time frame streaming is not implemented in Phase 1. Inspect persisted per-frame "
-            "detections and temporary track windows in Detection & Tracking."
-        ),
-        eyebrow="Live overlays",
-        key="live_monitoring_overlay_unavailable",
-    )
 
 
 if __name__ == "__main__":

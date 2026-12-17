@@ -25,12 +25,12 @@ def _seed_reviews(repository: Repository, run_dir: Path) -> None:
         make_event(event_id="inactivity-1", event_type=EventType.INACTIVITY_CANDIDATE),
     ]
     seed_run(repository, run_dir, events)
-    repository.review_event("zone-1", ReviewStatus.CONFIRMED)
-    repository.review_event("zone-2", ReviewStatus.CONFIRMED)
-    repository.review_event("zone-3", ReviewStatus.DISMISSED)
-    repository.review_event("zone-4", ReviewStatus.UNCERTAIN)
-    repository.review_event("phone-1", ReviewStatus.CONFIRMED)
-    repository.review_event("phone-2", ReviewStatus.DISMISSED)
+    repository.review_event("zone-1", ReviewStatus.CONFIRMED, note="Checked the evidence.")
+    repository.review_event("zone-2", ReviewStatus.CONFIRMED, note="Checked the evidence.")
+    repository.review_event("zone-3", ReviewStatus.DISMISSED, note="Checked the evidence.")
+    repository.review_event("zone-4", ReviewStatus.UNCERTAIN, note="Checked the evidence.")
+    repository.review_event("phone-1", ReviewStatus.CONFIRMED, note="Checked the evidence.")
+    repository.review_event("phone-2", ReviewStatus.DISMISSED, note="Checked the evidence.")
 
 
 def test_review_precision_uses_confirmed_and_dismissed(

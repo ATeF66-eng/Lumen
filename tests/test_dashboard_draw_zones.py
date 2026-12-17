@@ -99,6 +99,7 @@ def test_draw_zones_apptest_mounts_canvas_and_saves_yaml(
     repository: Repository,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     get_settings.cache_clear()
 

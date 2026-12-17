@@ -5,10 +5,12 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.rbac import Permission
+from lumen.config import get_settings
+from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
-    empty_state,
     kpi_row,
     panel,
     render_page_header,
@@ -16,9 +18,11 @@ from lumen.dashboard.components import (
 from lumen.dashboard.data import (
     discover_workstation_configs,
     discover_zone_configs,
+    recorded_ml_runs,
 )
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.dashboard.zone_editor import render_zone_geometry_rgb
 from lumen.schemas import OccupancyWindow
 
 PAGE = next(page for page in PAGES if page.slug == "zones-workstations")
@@ -34,11 +38,22 @@ def _format_occupancy(windows: list[OccupancyWindow]) -> str:
     return "; ".join(parts)
 
 
+def _configuration_source(source: str, kind: str) -> str:
+    if source == f"configs/{kind}/example_cam01.yaml":
+        return "Sample configuration"
+    if source == f"configs/{kind}/demo.yaml":
+        return "Illustrative scenario"
+    return "Camera configuration"
+
+
 def render() -> None:
     """Render the Zones & Workstations page from validated YAML configs."""
+    access = require_dashboard_access(Permission.ZONES_READ)
+    public_demo = get_settings().is_public_demo
     repository = load_repository()
     runs = repository.list_runs(limit=50)
 
+    runs = runs if public_demo else recorded_ml_runs(runs)
     zone_configs, zone_errors = discover_zone_configs(runs)
     workstation_configs, ws_errors = discover_workstation_configs(runs)
 
@@ -57,17 +72,17 @@ def render() -> None:
         PAGE.purpose,
         eyebrow=PAGE.group,
         status_label=(
-            "Validated YAML configs loaded (read-only)"
+            "Configuration library"
             if has_configs
             else "No zone or workstation configs found"
         ),
         status_tone="success" if has_configs else "warning",
-        notice=(
-            "Zone polygons and workstation profiles are read-only here. Use `lumen zones draw` "
-            "and YAML configuration files under `configs/` to author or update geometry."
-        ),
+        notice="Browse camera geometry and workstation profiles. Sample files illustrate configuration.",
         show_logo=True,
     )
+
+    if not public_demo and access.can(Permission.ZONES_WRITE):
+        st.page_link("app_pages/draw_zones.py", label="Open Draw Zones", icon=":material/draw:")
 
     kpi_row(
         (
@@ -77,7 +92,7 @@ def render() -> None:
                 context="Validated YAML zone documents.",
             ),
             KpiCard(
-                "Configured zones",
+                "Zone definitions",
                 value=total_zones,
                 context=f"{enabled_zones} enabled · {total_zones - enabled_zones} disabled",
             ),
@@ -87,7 +102,7 @@ def render() -> None:
                 context="Validated task-context profiles.",
             ),
             KpiCard(
-                "Cameras configured",
+                "Referenced source IDs",
                 value=len(cameras) if cameras else None,
                 context=", ".join(cameras) if cameras else None,
                 unavailable_reason="No cameras referenced by zone or workstation YAML files.",
@@ -96,13 +111,15 @@ def render() -> None:
         key_prefix="zones_ws_kpi",
     )
 
-    for error in (*zone_errors, *ws_errors):
-        st.warning(f"Skipped invalid configuration file: {error}", icon=":material/warning:")
+    if zone_errors or ws_errors:
+        with st.expander("Configuration validation details"):
+            for error in (*zone_errors, *ws_errors):
+                st.text(error)
 
     with panel(
         "Zone profiles",
         eyebrow="Polygon geometry",
-        description="Static native-pixel polygons checked against person bounding-box foot points.",
+        description="Areas defined on the video frame for location-based observations.",
         key="zones_panel",
     ):
         zone_rows = [
@@ -115,8 +132,7 @@ def render() -> None:
                 "Vertices": len(zone.polygon),
                 "Emit entry": "yes" if zone.emit_entry else "no",
                 "Enabled": "yes" if zone.enabled else "no",
-                "Source": source,
-                "Notes": zone.notes or "",
+                "Source": _configuration_source(source, "zones"),
             }
             for source, zfile in zone_configs
             for zone in zfile.zones
@@ -126,12 +142,26 @@ def render() -> None:
             key="zones_table",
             empty_title="No zone profiles configured",
             empty_description=(
-                "Create a zone YAML file with `lumen zones draw --video <path> --camera-id <id>` "
-                "or place validated files in `configs/zones/`."
+                "Use Draw Zones to define areas on a recording."
             ),
             alt="Configured polygon zones",
         )
         if zone_configs:
+            with st.expander("Preview zone geometry"):
+                options = range(len(zone_configs))
+                index = st.selectbox(
+                    "Zone configuration", options,
+                    format_func=lambda index: (
+                        f"{zone_configs[index][1].camera_id} · "
+                        f"{_configuration_source(zone_configs[index][0], 'zones')}"
+                    ),
+                )
+                source, geometry = zone_configs[index]
+                st.image(
+                    render_zone_geometry_rgb(geometry),
+                    caption=f"{geometry.camera_id} · {_configuration_source(source, 'zones')}",
+                    width=600,
+                )
             with st.expander("Zone polygon coordinates", expanded=False):
                 st.json(
                     {
@@ -164,8 +194,7 @@ def render() -> None:
                 "Stationary task": "yes" if profile.stationary_task else "no",
                 "Allowed wait": "yes" if profile.allowed_wait else "no",
                 "Rule overrides": len(profile.rule_overrides),
-                "Source": source,
-                "Notes": profile.notes or "",
+                "Source": _configuration_source(source, "workstations"),
             }
             for source, profile in workstation_configs
         ]
@@ -174,24 +203,11 @@ def render() -> None:
             key="workstations_table",
             empty_title="No workstation profiles configured",
             empty_description=(
-                "Add validated workstation YAML profiles under `configs/workstations/` and "
-                "reference them via `context.workstation_files` in your run config."
+                "Workstation occupancy and task context appear here when a profile is available."
             ),
             alt="Configured workstation profiles",
         )
 
-    with panel(
-        "Interactive zone editor",
-        eyebrow="Authoring",
-        description="Polygon drawing and configuration editing inside the browser.",
-        key="zones_editor_unavailable",
-    ):
-        empty_state(
-            "Browser zone editing unavailable",
-            "Dashboard configuration views are read-only. Use `lumen zones draw` to draw "
-            "polygons on the first video frame and `lumen validate-config` to verify YAML files.",
-            tone="info",
-        )
 
 
 if __name__ == "__main__":

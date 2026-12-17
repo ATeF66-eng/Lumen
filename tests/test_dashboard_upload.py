@@ -110,36 +110,44 @@ def test_head_blur_toggle_can_be_locked_for_hosted_deployments(
 
 
 def test_execute_uploaded_run_persists_and_clear_all_resets_db(
-    synthetic_video: Path, repository: Repository, tmp_path: Path
+    synthetic_video: Path,
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    meta = probe_uploaded_video(synthetic_video)
-    assert (meta.width, meta.height) == (320, 240)
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        meta = probe_uploaded_video(synthetic_video)
+        assert (meta.width, meta.height) == (320, 240)
 
-    loaded, _ = prepare_uploaded_config(
-        ROOT / "configs" / "demo.yaml",
-        camera_id="up_cam",
-        zones_choice="__none__",
-        video_resolution=(meta.width, meta.height),
-        use_fake_backend=True,
-        repo_root=ROOT,
-    )
-    result = execute_uploaded_run(
-        video_path=synthetic_video,
-        loaded_config=loaded,
-        repository=repository,
-        max_frames=10,
-        output_dir=tmp_path / "up_run",
-        use_fake_backend=True,
-        detector=FakeDetector(build_detection_script()),
-    )
-    assert result.processed_frames == 10
-    assert (tmp_path / "up_run" / "annotated.mp4").is_file()
-    assert len(repository.list_runs()) == 1
+        loaded, _ = prepare_uploaded_config(
+            ROOT / "configs" / "demo.yaml",
+            camera_id="up_cam",
+            zones_choice="__none__",
+            video_resolution=(meta.width, meta.height),
+            use_fake_backend=True,
+            repo_root=ROOT,
+        )
+        result = execute_uploaded_run(
+            video_path=synthetic_video,
+            loaded_config=loaded,
+            repository=repository,
+            max_frames=10,
+            output_dir=tmp_path / "up_run",
+            use_fake_backend=True,
+            detector=FakeDetector(build_detection_script()),
+        )
+        assert result.processed_frames == 10
+        assert (tmp_path / "up_run" / "annotated.mp4").is_file()
+        assert len(repository.list_runs()) == 1
 
-    deleted = repository.clear_all()
-    assert deleted == 1
-    assert repository.list_runs() == []
-    assert repository.list_events()[1] == 0
+        deleted = repository.clear_all()
+        assert deleted == 1
+        assert repository.list_runs() == []
+        assert repository.list_events()[1] == 0
+    finally:
+        get_settings.cache_clear()
 
 
 def test_upload_run_apptest_renders_and_clears_database(
@@ -148,6 +156,7 @@ def test_upload_run_apptest_renders_and_clears_database(
     seed_run(repository, tmp_path / "seed-1", [make_event()])
     assert len(repository.list_runs()) == 1
 
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.delenv("LUMEN_DASHBOARD_PASSWORD", raising=False)
     monkeypatch.setattr(

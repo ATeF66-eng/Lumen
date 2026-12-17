@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 import lumen.dashboard.demo_data as demo_data
+from lumen.auth.audit import add_security_audit_in_session
+from lumen.auth.rbac import Permission
 from lumen.config import ConfigError, get_settings
 from lumen.context.zones import ZoneError
+from lumen.dashboard.auth import (
+    current_auth_context,
+    get_dashboard_auth_service,
+    require_backend_permission,
+    require_dashboard_access,
+)
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -23,15 +30,21 @@ from lumen.dashboard.components import (
 from lumen.dashboard.data import (
     REVIEW_STATUS_LABELS,
     REVIEW_STATUS_TONES,
+    TIMESTAMP_SOURCE_LABELS,
+    RunSource,
     artifact_path,
     candidate_event_rows,
     event_label,
     event_time_label,
     format_confidence,
+    run_source,
+    run_source_notice,
 )
+from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.registry import TOOL_PAGES
-from lumen.dashboard.runtime import ACTIVE_RUN_KEY, load_repository
+from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.upload_runner import (
+    commit_validated_upload,
     default_uploads_dir,
     discover_presets,
     discover_run_configs,
@@ -39,47 +52,45 @@ from lumen.dashboard.upload_runner import (
     execute_uploaded_run,
     find_repo_root,
     head_blur_toggle_allowed,
+    persist_uploaded_file,
     prepare_uploaded_config,
     probe_uploaded_video,
-    sanitize_upload_filename,
+    upload_content_signature,
 )
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
+from lumen.events.coverage import RuleCoverageBlocked
 from lumen.ingestion.video import VideoError
 from lumen.perception.base import PerceptionError
 from lumen.schemas import ReviewStatus, RunManifest
-from lumen.storage import EventFilter, Repository, StoredRun
+from lumen.storage import EventFilter, Repository, StorageError, StoredRun
 
 PAGE = next(page for page in TOOL_PAGES if page.slug == "upload-run")
 
 _UPLOAD_SIG_KEY = "upload_run_file_sig"
 _UPLOAD_PATH_KEY = "upload_run_saved_path"
+_UPLOAD_ID_KEY = "upload_run_upload_id"
 _LAST_RUN_ID_KEY = "upload_run_last_run_id"
+_BLOCKED_MESSAGE_KEY = "upload_run_blocked_message"
 _FLASH_KEY = "upload_run_flash"
-
-
-def _persist_uploaded_bytes(name: str, data: bytes, uploads_dir: Path) -> Path:
-    uploads_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = sanitize_upload_filename(name)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    target = (uploads_dir / f"{stamp}_{safe_name}").resolve()
-    target.write_bytes(data)
-    return target
 
 
 def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
     manifest: RunManifest = stored_run.manifest
     events, event_total = repository.list_events(EventFilter(run_id=manifest.run_id, limit=200))
     elapsed_s = (manifest.finished_at - manifest.started_at).total_seconds()
+    source = run_source(stored_run)
 
     with panel(
-        f"Latest Run Results · {manifest.run_id}",
-        eyebrow="Completed pipeline output",
+        "Latest run results",
+        eyebrow=source.value,
         description=(
             f"Camera {manifest.camera_id} · {manifest.processed_frames} processed frames · "
             f"device {manifest.device}. Track IDs are temporary and per-run."
         ),
         key="upload_run_results_panel",
     ):
+        if source is not RunSource.RECORDED_ML:
+            st.warning(run_source_notice(stored_run))
         kpi_row(
             (
                 KpiCard(
@@ -96,14 +107,14 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                         else f"Showing the first {len(events)} of {event_total}."
                     ),
                     tone="warning" if event_total else "success",
-                    tone_label="Needs review" if event_total else "No alerts",
+                    tone_label="Candidates available" if event_total else "No candidates",
                 ),
                 KpiCard(
-                    "Processing time",
+                    "Test processing time" if source is RunSource.WORKFLOW_TEST else "Processing time",
                     value=f"{elapsed_s:.1f}s",
                     context=(
                         f"Clip duration {manifest.duration_s:.1f}s · "
-                        f"{manifest.timestamp_source.value}"
+                        f"{TIMESTAMP_SOURCE_LABELS[manifest.timestamp_source]}"
                     ),
                 ),
                 KpiCard(
@@ -120,8 +131,11 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
         annotated_path = artifact_path(stored_run, manifest.outputs.get("annotated_video"))
         if annotated_path is not None:
             st.markdown("**Annotated video**")
-            st.video(str(annotated_path), alt=f"Annotated video for {manifest.run_id}")
-            st.caption(f"Saved at `{annotated_path}`")
+            render_evidence_media(
+                annotated_path,
+                alt=f"Annotated video for {manifest.run_id}",
+                permission=Permission.RUNS_READ,
+            )
         else:
             empty_state(
                 "Annotated video unavailable",
@@ -157,8 +171,7 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
             if clip_path is None:
                 clip_path = artifact_path(stored_run, ev.evidence.clip_path)
             if clip_path is not None:
-                st.video(str(clip_path), alt=f"Evidence clip for {ev.event_id}")
-                st.caption(f"Clip: {clip_path.name}")
+                render_evidence_media(clip_path, alt=f"Evidence clip for {ev.event_id}")
             else:
                 empty_state(
                     "No clip attached",
@@ -174,7 +187,8 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                 if kfs:
                     kf_cols = st.columns(min(3, len(kfs)))
                     for idx, kf in enumerate(kfs):
-                        kf_cols[idx % len(kf_cols)].image(str(kf), caption=kf.name)
+                        with kf_cols[idx % len(kf_cols)]:
+                            render_evidence_media(kf, alt=f"Keyframe for {ev.event_id}")
 
         with review_col:
             status_indicator(
@@ -186,36 +200,57 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                 f"Confidence: {format_confidence(ev.confidence)}"
             )
             st.write(ev.explanation)
-            note = st.text_area(
-                "Review rationale (required)",
-                key=f"upload_review_note_{ev.event_id}_{ev.review_status.value}",
-                placeholder="Write a brief reason for Confirm, Dismiss, or Uncertain.",
-            )
-            b_cols = st.columns(3)
-            for col, label, status_target, btn_key in (
-                (b_cols[0], "Confirm", ReviewStatus.CONFIRMED, "upload_btn_confirm"),
-                (b_cols[1], "Dismiss", ReviewStatus.DISMISSED, "upload_btn_dismiss"),
-                (b_cols[2], "Uncertain", ReviewStatus.UNCERTAIN, "upload_btn_uncertain"),
-            ):
-                with col:
-                    if st.button(label, key=btn_key, width="stretch"):
-                        if not note.strip():
-                            st.error("Enter a brief rationale before submitting.")
-                            continue
-                        repository.review_event(
-                            ev.event_id,
-                            status_target,
-                            note=note.strip(),
-                            actor="local",
-                        )
-                        st.session_state[_FLASH_KEY] = (
-                            f"Event {ev.event_id} marked {status_target.value}."
-                        )
-                        st.rerun()
+            auth_ctx = current_auth_context() or require_dashboard_access(Permission.PIPELINE_RUN)
+            if not auth_ctx.can(Permission.EVENTS_REVIEW):
+                st.info(
+                    f"Event review requires Operator, Engineer, or Admin (role: `{auth_ctx.role.value}`).",
+                    icon=":material/lock:",
+                )
+            else:
+                note = st.text_area(
+                    "Review rationale (required)",
+                    key=f"upload_review_note_{ev.event_id}_{ev.review_status.value}",
+                    placeholder="Write a brief reason for Confirm, Dismiss, or Uncertain.",
+                )
+                b_cols = st.columns(3)
+                for col, label, status_target, btn_key in (
+                    (b_cols[0], "Confirm", ReviewStatus.CONFIRMED, "upload_btn_confirm"),
+                    (b_cols[1], "Dismiss", ReviewStatus.DISMISSED, "upload_btn_dismiss"),
+                    (b_cols[2], "Uncertain", ReviewStatus.UNCERTAIN, "upload_btn_uncertain"),
+                ):
+                    with col:
+                        if st.button(label, key=btn_key, width="stretch"):
+                            if not note.strip():
+                                st.error("Enter a brief rationale before submitting.")
+                                continue
+                            require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
+                            repository.review_event(
+                                ev.event_id,
+                                status_target,
+                                note=note.strip(),
+                                actor=auth_ctx.actor_label,
+                            )
+                            if auth_ctx.is_authenticated:
+                                auth_service = get_dashboard_auth_service()
+                                if auth_service is not None and not auth_service.read_only:
+                                    auth_service.record_audit_event(
+                                        actor=auth_ctx,
+                                        action="event.reviewed",
+                                        outcome="success",
+                                        target_type="event",
+                                        target_id=ev.event_id,
+                                        metadata={"review_status": status_target.value},
+                                        fail_closed=False,
+                                    )
+                            st.session_state[_FLASH_KEY] = (
+                                f"Event {ev.event_id} marked {status_target.value}."
+                            )
+                            st.rerun()
 
 
 def render() -> None:
     """Render the interactive upload page, or a read-only public-demo explanation."""
+    auth_ctx = require_dashboard_access(Permission.PIPELINE_RUN, allow_public_demo=True)
     if get_settings().is_public_demo:
         render_page_header(
             PAGE.title,
@@ -273,24 +308,29 @@ def render() -> None:
         video_path: Path | None = None
         video_meta = None
         if uploaded is not None:
-            sig = f"{uploaded.name}:{uploaded.size}"
-            saved_raw = st.session_state.get(_UPLOAD_PATH_KEY)
-            if st.session_state.get(_UPLOAD_SIG_KEY) != sig or not (
-                isinstance(saved_raw, str) and Path(saved_raw).is_file()
-            ):
-                saved = _persist_uploaded_bytes(
-                    uploaded.name,
-                    uploaded.getvalue(),
-                    default_uploads_dir(),
-                )
-                st.session_state[_UPLOAD_SIG_KEY] = sig
-                st.session_state[_UPLOAD_PATH_KEY] = str(saved)
-            video_path = Path(st.session_state[_UPLOAD_PATH_KEY])
+            payload = uploaded.getvalue()
+            sig = upload_content_signature(
+                uploaded.name,
+                payload,
+                file_id=getattr(uploaded, "file_id", None),
+            )
             try:
-                video_meta = probe_uploaded_video(video_path)
-            except VideoError as exc:
+                video_path, video_meta = commit_validated_upload(
+                    st.session_state,
+                    name=uploaded.name,
+                    data=payload,
+                    sig=sig,
+                    uploads_dir=default_uploads_dir(),
+                    sig_key=_UPLOAD_SIG_KEY,
+                    path_key=_UPLOAD_PATH_KEY,
+                    id_key=_UPLOAD_ID_KEY,
+                    persist_fn=persist_uploaded_file,
+                    validator=probe_uploaded_video,
+                )
+            except (VideoError, ValueError, OSError) as exc:
                 st.error(f"Could not decode uploaded video: {exc}")
                 video_path = None
+                video_meta = None
             else:
                 kpi_row(
                     (
@@ -406,7 +446,8 @@ def render() -> None:
             )
         with opt_cols[2]:
             use_fake = st.checkbox(
-                "Fast synthetic/fake backend (no GPU/weights)",
+                "Use fake backends for workflow testing",
+                help="Runs the workflow with test outputs in place of model inference.",
                 value=False,
                 key="upload_use_fake",
             )
@@ -419,6 +460,9 @@ def render() -> None:
             key="upload_run_submit_btn",
             width="stretch",
         ):
+            require_backend_permission(auth_ctx, Permission.PIPELINE_RUN)
+            st.session_state.pop(_LAST_RUN_ID_KEY, None)
+            st.session_state.pop(_BLOCKED_MESSAGE_KEY, None)
             assert video_path is not None
             assert video_meta is not None
             try:
@@ -444,47 +488,107 @@ def render() -> None:
                         max_frames=int(max_frames_val) if max_frames_val > 0 else None,
                         use_fake_backend=use_fake,
                     )
-            except (ConfigError, ZoneError, VideoError, PerceptionError, ValueError, OSError) as exc:
+            except RuleCoverageBlocked as exc:
+                st.session_state[_LAST_RUN_ID_KEY] = exc.run_id
+                st.session_state[_BLOCKED_MESSAGE_KEY] = str(exc)
+            except (ConfigError, ZoneError, VideoError, PerceptionError, StorageError, ValueError, OSError) as exc:
                 st.error(f"Pipeline run failed: {exc}")
             else:
-                st.session_state[ACTIVE_RUN_KEY] = result.run_id
+                if auth_ctx.is_authenticated:
+                    auth_service = get_dashboard_auth_service()
+                    if auth_service is not None and not auth_service.read_only:
+                        auth_service.record_audit_event(
+                            actor=auth_ctx,
+                            action="pipeline.run_completed",
+                            outcome="success",
+                            target_type="run",
+                            target_id=result.run_id,
+                            metadata={
+                                "camera_id": loaded_cfg.config.camera.id,
+                                "processed_frames": result.processed_frames,
+                            },
+                            fail_closed=False,
+                        )
                 st.session_state[_LAST_RUN_ID_KEY] = result.run_id
                 st.session_state[_FLASH_KEY] = (
-                    f"Completed run {result.run_id}: {result.processed_frames} frames, "
+                    f"Analysis completed with {result.processed_frames} processed frames and "
                     f"{result.event_count} candidate event(s)."
                 )
                 st.rerun()
 
-    target_run_id = st.session_state.get(_LAST_RUN_ID_KEY) or st.session_state.get(ACTIVE_RUN_KEY)
-    if isinstance(target_run_id, str):
+    target_run_id = st.session_state.get(_LAST_RUN_ID_KEY)
+    blocked_message = st.session_state.get(_BLOCKED_MESSAGE_KEY)
+    if blocked_message:
+        st.error(blocked_message)
+    elif isinstance(target_run_id, str):
         stored = repository.get_run(target_run_id)
         if stored is not None:
-            _render_run_results(repository, stored)
+            coverage = stored.manifest.rule_coverage
+            if coverage is not None and coverage.outcome == "blocked":
+                st.error(stored.manifest.error or "Safety preflight blocked this run.")
+            else:
+                _render_run_results(repository, stored)
 
-    with st.expander("Database maintenance (clear persisted runs)", expanded=False):
-        st.caption(
-            "Clears all persisted runs, candidate events, clip records, machine telemetry, and "
-            "audit entries from the configured database so you can start a clean test session."
-        )
-        confirm_clear = st.checkbox(
-            "Confirm clearing all persisted runs and events from the database",
-            value=False,
-            key="upload_confirm_clear_db",
-        )
-        if st.button(
-            "Clear Database",
-            disabled=not confirm_clear,
-            key="upload_clear_db_btn",
-        ):
-            removed = repository.clear_all()
-            if demo_data.DEFAULT_DEMO_SESSION_PATH.is_file():
-                demo_data.DEFAULT_DEMO_SESSION_PATH.unlink(missing_ok=True)
-            st.session_state.pop(_LAST_RUN_ID_KEY, None)
-            st.session_state.pop(ACTIVE_RUN_KEY, None)
-            st.session_state[_FLASH_KEY] = (
-                f"Database cleared ({removed} run(s) removed). Upload a new video above."
+    if auth_ctx.can(Permission.RETENTION_PURGE):
+        with st.expander("Database maintenance (clear persisted runs)", expanded=False):
+            st.caption(
+                "Clears all persisted runs, candidate events, clip records, machine telemetry, and "
+                "event audit entries from the configured database so you can start a clean test session."
             )
-            st.rerun()
+            confirm_clear = st.checkbox(
+                "Confirm clearing all persisted runs and events from the database",
+                value=False,
+                key="upload_confirm_clear_db",
+            )
+            if st.button(
+                "Clear Database",
+                disabled=not confirm_clear,
+                key="upload_clear_db_btn",
+            ):
+                require_backend_permission(auth_ctx, Permission.RETENTION_PURGE)
+                auth_service = get_dashboard_auth_service() if auth_ctx.is_authenticated else None
+                shared_db = (
+                    auth_service is not None
+                    and auth_service._database.engine is repository.database.engine
+                )
+                if auth_ctx.is_authenticated and auth_service is not None and auth_service.read_only:
+                    st.error("Security audit log is read-only; refusing database clear.")
+                    st.stop()
+
+                def _clear_audit_hook(session: object) -> None:
+                    add_security_audit_in_session(
+                        session,  # type: ignore[arg-type]
+                        actor_user_id=auth_ctx.user_id,
+                        actor_label=auth_ctx.actor_label,
+                        action="admin.clear_database",
+                        outcome="success",
+                        target_type="database",
+                        target_id="operational_runs",
+                        request_id=auth_ctx.request_id,
+                        source_ip=auth_ctx.source_ip,
+                    )
+
+                removed = repository.clear_all(
+                    session_hook=_clear_audit_hook if shared_db else None
+                )
+                if auth_ctx.is_authenticated and auth_service is not None and not shared_db:
+                    auth_service.record_audit_event(
+                        actor=auth_ctx,
+                        action="admin.clear_database",
+                        outcome="success",
+                        target_type="database",
+                        target_id="operational_runs",
+                        metadata={"runs_removed": removed},
+                        fail_closed=True,
+                    )
+                if demo_data.DEFAULT_DEMO_SESSION_PATH.is_file():
+                    demo_data.DEFAULT_DEMO_SESSION_PATH.unlink(missing_ok=True)
+                st.session_state.pop(_LAST_RUN_ID_KEY, None)
+                st.session_state.pop(_BLOCKED_MESSAGE_KEY, None)
+                st.session_state[_FLASH_KEY] = (
+                    f"Database cleared ({removed} run(s) removed). Upload a new video above."
+                )
+                st.rerun()
 
 
 if __name__ == "__main__":

@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.audit import add_security_audit_in_session
+from lumen.auth.rbac import Permission, Role
 from lumen.config import get_settings
+from lumen.dashboard.auth import (
+    current_auth_context,
+    get_dashboard_auth_service,
+    require_backend_permission,
+    require_dashboard_access,
+)
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -15,133 +24,119 @@ from lumen.dashboard.components import (
     kpi_row,
     panel,
     render_page_header,
-    render_standard_section,
-    selectable_table,
     status_indicator,
-    status_row,
 )
 from lumen.dashboard.data import (
+    OVERVIEW_REVIEW_TARGET_KEY,
     REVIEW_STATUS_LABELS,
     REVIEW_STATUS_TONES,
+    RunLocationNames,
+    RunSource,
     artifact_path,
-    candidate_event_rows,
-    event_label,
-    event_time_label,
+    event_display_title,
+    event_location_label,
+    event_observation_summary,
     format_confidence,
-    is_synthetic_run,
+    format_wall_clock,
+    observation_row,
     review_counts,
-    run_processing_fps,
+    run_location_names,
+    run_source,
+    run_source_notice,
 )
+from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import (
-    active_run,
-    get_run_latency,
     load_repository,
     render_run_selector,
+    set_run_selection,
 )
-from lumen.demo.public import PUBLIC_DEMO_LABEL
 from lumen.schemas import Event, EventType, ReviewStatus
 from lumen.storage import EventFilter, Repository, StoredRun
+from lumen.storage.repository import REVIEW_NOTE_MAX_LENGTH
 
 PAGE = next(page for page in PAGES if page.slug == "events-review")
 
 _FLASH_KEY = "events_review_flash"
-_LAST_TABLE_ROW_KEY = "events_review_last_table_row"
 _FILTERS_KEY = "events_review_filters"
 _OFFSET_KEY = "events_review_offset"
 _NEXT_INDEX_KEY = "events_review_next_index"
 _PAGE_SIZE = 50
+_RUN_SELECTOR = "run_selector"
+_RETAINED_RUN_KEY = "events_review_linked_run_id"
 
 
-def _render_run_summary(selected_run: StoredRun, counts: dict[ReviewStatus, int]) -> None:
+def _render_run_summary(counts: dict[ReviewStatus, int]) -> None:
     total_events = sum(counts.values())
     pending = counts[ReviewStatus.PENDING]
     confirmed = counts[ReviewStatus.CONFIRMED]
     dismissed = counts[ReviewStatus.DISMISSED]
     uncertain = counts[ReviewStatus.UNCERTAIN]
-    fps = run_processing_fps(selected_run)
-    run_latency = get_run_latency(selected_run)
-
-    latency_context = (
-        f"p50 {run_latency.p50_ms:.1f} ms · p95 {run_latency.p95_ms:.1f} ms"
-        if run_latency.p50_ms is not None and run_latency.p95_ms is not None
-        else f"{selected_run.manifest.processed_frames} processed frames"
-    )
-
     cards = (
-        KpiCard(
-            "Run candidates",
-            value=total_events,
-            context=f"Camera {selected_run.manifest.camera_id} · {selected_run.manifest.status.value}",
-        ),
-        KpiCard(
-            "Pending review",
-            value=pending,
-            context="Candidates awaiting human decision.",
-            tone="warning" if pending > 0 else "success",
-            tone_label="Needs review" if pending > 0 else "Queue clear",
-        ),
+        KpiCard("Pending review", value=pending),
         KpiCard(
             "Reviewed outcomes",
             value=confirmed + dismissed + uncertain,
             context=f"Confirmed: {confirmed} · Dismissed: {dismissed} · Uncertain: {uncertain}",
-            tone="info" if (confirmed + dismissed + uncertain) > 0 else "neutral",
-            tone_label="Audited" if (confirmed + dismissed + uncertain) > 0 else None,
         ),
-        KpiCard(
-            "Run throughput",
-            value=None if fps is None else f"{fps:.1f} fps",
-            context=latency_context,
-            unavailable_reason="Elapsed run duration or frame count unavailable.",
-        ),
+        KpiCard("Run candidates", value=total_events),
     )
     kpi_row(cards, key_prefix="run_summary_kpi")
 
 
-def _render_active_filters(
-    selected_run_id: str,
-    event_type: EventType | None,
-    review_status: ReviewStatus | None,
-    zone_id: str | None,
-) -> None:
-    items: list[tuple[str, str]] = [(f"Run: {selected_run_id}", "info")]
-    if event_type is not None:
-        items.append((f"Type: {event_type.value}", "accent"))
-    if review_status is not None:
-        items.append(
-            (f"Status: {review_status.value}", REVIEW_STATUS_TONES[review_status])
-        )
-    if zone_id is not None:
-        items.append((f"Zone: {zone_id}", "neutral"))
-    status_row(items)
-
-
 def _render_event_queue(
-    events: list[Event], total: int, offset: int, next_index: int | None
-) -> str:
+    events: list[Event],
+    total: int,
+    offset: int,
+    next_index: int | None,
+    names: RunLocationNames,
+) -> Event:
     with panel(
         "Candidate events",
-        eyebrow="Review queue",
-        description=(
-            "Candidates are rule observations, not verdicts. Click a row or use the selector "
-            "below, inspect its evidence, then record an explicit review decision."
-        ),
         key="events-card",
     ):
-        rows = candidate_event_rows(events)
-        frame = pd.DataFrame(rows)
-        row_ids = [event.event_id for event in events]
-        selected_from_table = selectable_table(
-            frame,
-            row_ids=row_ids,
-            key=f"events_table_{hash(tuple(row_ids))}",
-            columns={
-                "Video time (s)": st.column_config.NumberColumn("Video time (s)", format="%.1f s"),
-            },
-            hide_index=True,
-            empty_title="No candidate events",
-            empty_description="No events match the current run and filter selection.",
-            alt="Candidate events for the selected run",
+        events_by_id = {event.event_id: event for event in events}
+        row_ids = list(events_by_id)
+        if next_index is not None:
+            index = min(max(0, next_index - offset), len(row_ids) - 1)
+            st.session_state["event_selector"] = row_ids[index]
+        elif st.session_state.get("event_selector") not in events_by_id:
+            st.session_state["event_selector"] = row_ids[0]
+
+        rows = {}
+        for event in events:
+            row = observation_row(event, names)
+            row["Confidence"] = format_confidence(event.confidence)
+            rows[event.event_id] = row
+
+        labels = {
+            event_id: f"{number}. {row['Observation']} · {row['Location']} · {row['Time']}"
+            for number, (event_id, row) in enumerate(rows.items(), start=offset + 1)
+        }
+        selected = st.selectbox(
+            "Select observation",
+            options=row_ids,
+            format_func=labels.__getitem__,
+            key="event_selector",
+        )
+        display = [
+            {
+                **row,
+                "Observation": f"▸ {row['Observation']}"
+                if event_id == selected
+                else row["Observation"],
+            }
+            for event_id, row in rows.items()
+        ]
+        data_table(
+            pd.DataFrame(
+                display,
+                columns=["Observation", "Status", "Location", "Camera", "Time", "Confidence"],
+            ),
+            key="events_table",
+            alt="Candidates in the selected run. A triangle marks the selected observation.",
+            wrap=True,
+            height=268 if len(events) > 5 else None,
         )
         if total > _PAGE_SIZE:
             previous, page_range, following = st.columns([1, 2, 1], vertical_alignment="center")
@@ -158,45 +153,25 @@ def _render_event_queue(
                 on_click=st.session_state.__setitem__,
                 args=(_OFFSET_KEY, offset + _PAGE_SIZE),
             )
-
-        last_table_row = st.session_state.get(_LAST_TABLE_ROW_KEY)
-        if selected_from_table is not None and selected_from_table != last_table_row:
-            st.session_state[_LAST_TABLE_ROW_KEY] = selected_from_table
-            st.session_state["event_selector"] = selected_from_table
-        elif selected_from_table is None:
-            st.session_state[_LAST_TABLE_ROW_KEY] = None
-
-        events_by_id = {event.event_id: event for event in events}
-        if next_index is not None:
-            index = min(max(0, next_index - offset), len(row_ids) - 1)
-            st.session_state["event_selector"] = row_ids[index]
-        elif st.session_state.get("event_selector") not in events_by_id:
-            st.session_state["event_selector"] = row_ids[0]
-
-        return st.selectbox(
-            "Select event",
-            options=row_ids,
-            format_func=lambda event_id: event_label(events_by_id[event_id]),
-            key="event_selector",
-            help="Choose one candidate to inspect before recording a review decision.",
-        )
+        return events_by_id[selected]
 
 
-def _render_evidence(repository: Repository, event: Event, run: StoredRun) -> None:
+def _render_evidence(
+    event: Event,
+    run: StoredRun,
+    clip_path: Path | None,
+) -> None:
     with panel(
         "Evidence",
         eyebrow="Recorded media",
-        description="Event clip and keyframes for operator verification. Head blur is applied by default.",
+        description="Head blur is applied by default.",
         key="evidence-card",
     ):
-        clip = repository.get_clip(event.event_id)
-        clip_path = repository.resolve_clip_path(clip) if clip is not None else None
-        if clip_path is not None and clip is not None:
-            st.video(
-                str(clip_path),
+        if clip_path is not None:
+            render_evidence_media(
+                clip_path,
                 alt=f"Evidence clip for event {event.event_id}",
             )
-            st.caption(f"Evidence clip: {clip.path}. Head blur is applied by default.")
         else:
             empty_state(
                 "No evidence clip registered",
@@ -206,86 +181,69 @@ def _render_evidence(repository: Repository, event: Event, run: StoredRun) -> No
 
         keyframes = [
             path
-            for path in (
-                artifact_path(run, relative)
-                for relative in event.evidence.keyframe_paths
-            )
+            for path in (artifact_path(run, relative) for relative in event.evidence.keyframe_paths)
             if path is not None
         ]
         if keyframes:
             st.markdown("**Keyframes**")
             columns = st.columns(min(3, len(keyframes)))
-            for index, path in enumerate(keyframes):
-                columns[index % len(columns)].image(
-                    str(path),
-                    caption=path.name,
-                    alt=f"Keyframe {path.name} for event {event.event_id}",
-                )
-
-        if event.evidence.frame_count is not None:
-            st.caption(f"Evidence frame count: {event.evidence.frame_count}")
+        for index, path in enumerate(keyframes):
+            with columns[index % len(columns)]:
+                render_evidence_media(path, alt=f"Keyframe for event {event.event_id}")
 
         annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
         if annotated is not None:
             with st.expander("Annotated run video", expanded=False):
-                st.video(
-                    str(annotated),
+                render_evidence_media(
+                    annotated,
                     alt=f"Annotated run video for run {run.manifest.run_id}",
+                    permission=Permission.RUNS_READ,
                 )
-                st.caption("Annotated video for the whole run; head blur is applied by default.")
 
 
 def _render_review(repository: Repository, event: Event) -> bool:
     public_demo = get_settings().is_public_demo
     with panel(
         "Human review",
-        eyebrow="Explicit decision",
-        description=(
-            "Review controls are disabled in the public demonstration; recorded review "
-            "state and audit history remain visible."
-            if public_demo
-            else (
-                "Reviews are explicit human decisions recorded in the audit log. "
-                "A non-empty review note is required for every decision."
-            )
-        ),
         key="review-card",
     ):
-        status_indicator(
-            f"Current status: {REVIEW_STATUS_LABELS[event.review_status]}",
-            tone=REVIEW_STATUS_TONES[event.review_status],
-        )
         if public_demo:
+            st.markdown("**Recorded review note**")
+            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            if event.reviewed_at is not None:
+                st.caption(f"Reviewed at {event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+            return False
+
+        auth_ctx = current_auth_context() or require_dashboard_access(Permission.EVENTS_READ)
+        if not auth_ctx.can(Permission.EVENTS_REVIEW):
             st.info(
-                f"{PUBLIC_DEMO_LABEL}. Review decisions are not accepted by this instance.",
+                f"Read-only access (role `{auth_ctx.role.value}`). "
+                "Recording review decisions requires Operator, Engineer, or Admin.",
                 icon=":material/lock:",
             )
             st.markdown("**Recorded review note**")
             st.write(event.review_note or "No human review note is recorded for this candidate.")
-            if event.reviewed_at is not None:
-                st.caption(
-                    "Reviewed at "
-                    f"{event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}"
-                )
             return False
 
-        reviewed_at_key = event.reviewed_at.isoformat() if event.reviewed_at is not None else "none"
-        note_key = (
-            f"review_note_{event.event_id}_{event.review_status.value}_{reviewed_at_key}"
+        st.caption(
+            "Confirm if the evidence supports the observation. Dismiss a false positive. "
+            "Choose Uncertain if the evidence is inconclusive."
         )
+        reviewed_at_key = event.reviewed_at.isoformat() if event.reviewed_at is not None else "none"
+        note_key = f"review_note_{event.event_id}_{event.review_status.value}_{reviewed_at_key}"
         note = st.text_area(
             "Review note (required)",
             value=event.review_note or "",
             key=note_key,
-            max_chars=2000,
-            help="Required before recording Confirm, Dismiss, or Uncertain.",
+            help=f"Required. Up to {REVIEW_NOTE_MAX_LENGTH} characters after trimming.",
         )
         actions = (
             (ReviewStatus.CONFIRMED, "Confirm", "review_confirmed", "primary"),
             (ReviewStatus.DISMISSED, "Dismiss", "review_dismissed", "secondary"),
             (ReviewStatus.UNCERTAIN, "Uncertain", "review_uncertain", "secondary"),
         )
-        columns = st.columns(3, gap="small")
+        confirm = st.container()
+        columns = (confirm, *st.columns(2, gap="small"))
         for column, (status, label, key, button_type) in zip(columns, actions, strict=True):
             if column.button(label, key=key, type=button_type, width="stretch"):
                 if not note.strip():
@@ -299,21 +257,66 @@ def _render_review(repository: Repository, event: Event) -> bool:
                             "the existing review remains unchanged."
                         )
                     continue
+                if len(note.strip()) > REVIEW_NOTE_MAX_LENGTH:
+                    st.error(f"Shorten the rationale to {REVIEW_NOTE_MAX_LENGTH} characters.")
+                    continue
                 try:
-                    repository.review_event(
-                        event.event_id, status, note=note.strip(), actor="local"
+                    require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
+                    auth_service = (
+                        get_dashboard_auth_service() if auth_ctx.is_authenticated else None
                     )
+                    shared_db = (
+                        auth_service is not None
+                        and auth_service._database.engine is repository.database.engine
+                    )
+
+                    def _review_audit_hook(
+                        session: object, *, review_val: str = status.value
+                    ) -> None:
+                        add_security_audit_in_session(
+                            session,  # type: ignore[arg-type]
+                            actor_user_id=auth_ctx.user_id,
+                            actor_label=auth_ctx.actor_label,
+                            action="event.reviewed",
+                            outcome="success",
+                            target_type="event",
+                            target_id=event.event_id,
+                            request_id=auth_ctx.request_id,
+                            source_ip=auth_ctx.source_ip,
+                            metadata={"review_status": review_val},
+                        )
+
+                    repository.review_event(
+                        event.event_id,
+                        status,
+                        note=note.strip(),
+                        actor=auth_ctx.actor_label,
+                        session_hook=_review_audit_hook if shared_db else None,
+                    )
+                    if (
+                        auth_ctx.is_authenticated
+                        and not shared_db
+                        and auth_service is not None
+                        and not auth_service.read_only
+                    ):
+                        auth_service.record_audit_event(
+                            actor=auth_ctx,
+                            action="event.reviewed",
+                            outcome="success",
+                            target_type="event",
+                            target_id=event.event_id,
+                            metadata={"review_status": status.value},
+                            fail_closed=False,
+                        )
                 except Exception as exc:
                     st.error(f"Review failed: {exc}")
                 else:
-                    st.session_state[_FLASH_KEY] = (
-                        f"Event {event.event_id} marked {status.value}."
-                    )
+                    st.session_state[_FLASH_KEY] = f"Event {event.event_id} marked {status.value}."
                     return True
     return False
 
 
-def _render_audit(repository: Repository, event: Event) -> None:
+def _render_audit(repository: Repository, event: Event, *, can_review: bool) -> None:
     with panel(
         "Audit history",
         eyebrow="Audit log",
@@ -340,21 +343,26 @@ def _render_audit(repository: Repository, event: Event) -> None:
             empty_title="No review actions yet",
             empty_description=(
                 "Submit Confirm, Dismiss, or Uncertain with a rationale to create the first audit entry."
+                if can_review
+                else "This history is visible to read-only users."
             ),
             empty_tone="info",
             alt="Audit history for the selected event",
         )
 
 
-def _render_event_detail(repository: Repository, event: Event, run: StoredRun) -> bool:
-    candidate_title = f"{event.event_type.value.replace('_', ' ').title()} candidate"
+def _render_event_detail(
+    repository: Repository,
+    event: Event,
+    run: StoredRun,
+    names: RunLocationNames,
+    *,
+    can_review: bool,
+    role: Role,
+) -> bool:
     with panel(
-        candidate_title,
-        eyebrow="Selected candidate",
-        description=(
-            f"Event {event.event_id} · run {event.run_id} · camera {event.camera_id}. "
-            "Track ids are temporary and per-run."
-        ),
+        event_display_title(event.event_type),
+        eyebrow="Selected observation",
         key="detail-card",
     ):
         st.html('<span id="triggering-rule-detail" aria-hidden="true"></span>')
@@ -362,158 +370,169 @@ def _render_event_detail(repository: Repository, event: Event, run: StoredRun) -
             REVIEW_STATUS_LABELS[event.review_status],
             tone=REVIEW_STATUS_TONES[event.review_status],
         )
-        candidate_cards = (
-            KpiCard(
-                "Confidence",
-                value=None if event.confidence is None else format_confidence(event.confidence),
-                context=f"Basis: {event.confidence_basis}",
-                unavailable_reason="No confidence score reported.",
-            ),
-            KpiCard(
-                "Temporary track",
-                value=None if event.track_id is None else str(event.track_id),
-                context="Per-run temporary track reference.",
-                unavailable_reason="No track associated.",
-            ),
-            KpiCard(
-                "Zone",
-                value=event.zone_id,
-                context=f"Camera {event.camera_id}",
-                unavailable_reason="No zone assigned.",
-            ),
-            KpiCard(
-                "Start time",
-                value=event_time_label(event),
-                context=f"Source: {event.timestamp_source.value}",
-            ),
-        )
-        kpi_row(candidate_cards, key_prefix="event_detail_kpi")
-
-        st.markdown("**Rule explanation**")
-        st.write(event.explanation)
+        severity = event.params.get("severity")
+        if isinstance(severity, str) and severity in ("high", "medium", "low"):
+            tone = {"high": "critical", "medium": "warning", "low": "info"}[severity]
+            status_indicator(f"{severity.title()} severity", tone=tone)
+        st.write(f"Camera: {event.camera_id} · Location: {event_location_label(event, names)}")
+        if event.start_timestamp is not None:
+            timestamp = format_wall_clock(event.start_timestamp)
+            st.write(f"Observed at {timestamp}")
+        else:
+            st.caption("Wall-clock timestamp unavailable.")
+        duration = event.end_video_time_s - event.start_video_time_s
         st.caption(
-            f"Rule {event.rule_id} v{event.rule_version} · confidence basis: "
-            f"{event.confidence_basis} · timestamp source: {event.timestamp_source.value}"
+            f"Video {event.start_video_time_s:.1f}–{event.end_video_time_s:.1f} s "
+            f"· Duration {duration:.1f} s"
         )
-        with st.expander("Rule parameters", expanded=False):
-            st.json(event.params)
+        if event.confidence is not None:
+            st.caption(f"Detection confidence {format_confidence(event.confidence)}")
+        st.markdown(
+            "**Automated observation — pending human review**"
+            if event.review_status is ReviewStatus.PENDING
+            else "**Automated observation**"
+        )
+        st.write(event_observation_summary(event.event_type))
 
-    evidence_col, review_col = st.columns([1.25, 1.0], gap="large")
+    clip = repository.get_clip(event.event_id)
+    clip_path = repository.resolve_clip_path(clip) if clip is not None else None
+    evidence_col, review_col = st.columns([1.1, 1], gap="medium")
     with evidence_col:
-        _render_evidence(repository, event, run)
+        _render_evidence(event, run, clip_path)
     with review_col:
         if _render_review(repository, event):
             return True
-        _render_audit(repository, event)
+        _render_audit(repository, event, can_review=can_review)
+
+    if role is Role.ENGINEER:
+        with st.expander("Technical & pipeline details", expanded=False):
+            st.json(
+                {
+                    "Event ID": event.event_id,
+                    "Event type": event.event_type.value,
+                    "Run ID": event.run_id,
+                    "Track ID (temporary per run)": event.track_id,
+                    "Zone ID": event.zone_id,
+                    "Workstation ID": event.workstation_id,
+                    "Rule ID": event.rule_id,
+                    "Rule version": event.rule_version,
+                    "Confidence basis": event.confidence_basis,
+                    "Timestamp source": event.timestamp_source.value,
+                    "Evidence start frame": event.evidence.start_frame,
+                    "Evidence end frame": event.evidence.end_frame,
+                    "Evidence frame count": event.evidence.frame_count,
+                    "Rule explanation": event.explanation,
+                    "Rule parameters": event.params,
+                    "Models": [
+                        model.model_dump(mode="json")
+                        for model in event.model_info or run.manifest.models
+                    ],
+                },
+                expanded=True,
+            )
     return False
 
 
 def render() -> None:
     """Render the Events & Review page from the Lumen repository."""
+    auth = require_dashboard_access(Permission.EVENTS_READ)
+    public_demo = get_settings().is_public_demo
+    render_page_header(
+        PAGE.title,
+        "Inspect evidence and record an auditable human decision.",
+        eyebrow=PAGE.group,
+        show_logo=True,
+    )
+    if public_demo:
+        st.info("Review decisions are not accepted by this instance.", icon=":material/lock:")
+
     repository = load_repository()
     runs = repository.list_runs(limit=200)
     if not runs:
-        render_page_header(
-            PAGE.title,
-            PAGE.purpose,
-            eyebrow=PAGE.group,
-            status_label="No runs recorded",
-            status_tone="warning",
-            show_logo=True,
-        )
-        st.info(
-            "Event candidates are rule-generated observations, not confirmed violations. "
-            "Every human review requires a rationale.",
-            icon=":material/fact_check:",
-        )
-        render_standard_section(
-            "Candidate events",
-            "Rule-generated event candidates persisted by Lumen runs.",
-            empty_title="No runs yet",
-            empty_message=(
-                "Run `lumen demo` or `lumen run` first to populate candidate observations "
-                "and evidence."
-            ),
-            empty_tone="info",
-            eyebrow="Review queue",
-            key="events_review_no_runs",
+        empty_state(
+            "No runs yet", "Candidate observations and evidence appear after a video is processed."
         )
         return
 
-    selected_run = render_run_selector(
-        runs,
-        key="run_selector",
-        label="Run",
-    ) or active_run(runs)
-    assert selected_run is not None
-    selected_run_id = selected_run.manifest.run_id
-    synthetic = is_synthetic_run(selected_run)
-    public_demo = get_settings().is_public_demo
+    target = st.session_state.pop(OVERVIEW_REVIEW_TARGET_KEY, None)
+    if target is not None:
+        run_id, event_id = target
+        if run_id is not None:
+            set_run_selection(_RUN_SELECTOR, run_id)
+            st.session_state[_RETAINED_RUN_KEY] = run_id
+        st.session_state["status_filter"] = "pending" if event_id is not None else "all"
+        st.session_state["type_filter"] = "all"
+        st.session_state["zone_filter"] = "all"
+        st.session_state["event_selector"] = event_id
+        st.session_state[_OFFSET_KEY] = 0
+        st.session_state.pop(_NEXT_INDEX_KEY, None)
 
-    render_page_header(
-        PAGE.title,
-        PAGE.purpose,
-        eyebrow=PAGE.group,
-        status_label=(
-            "Synthetic demo run · read-only"
-            if public_demo
-            else ("Synthetic demo run" if synthetic else "Local review repository")
-        ),
-        status_tone="warning" if synthetic or public_demo else "success",
-        notice=(
-            "Candidate observations for human review. Not a worker score, intent, or "
-            "productivity measure."
-        ),
-        show_logo=True,
-    )
+    linked_run_id = st.session_state.get(_RETAINED_RUN_KEY)
+    if linked_run_id is not None and all(run.manifest.run_id != linked_run_id for run in runs):
+        linked_run = repository.get_run(linked_run_id)
+        if linked_run is not None:
+            runs.append(linked_run)
 
     flash = st.session_state.pop(_FLASH_KEY, None)
     if not public_demo and flash:
         st.success(flash, icon=":material/check_circle:")
 
-    st.info(
-        (
-            f"{PUBLIC_DEMO_LABEL}. Candidates, evidence, and existing review history are "
-            "viewable, but new review decisions cannot be recorded."
-            if public_demo
-            else (
-                "Event candidates are rule-generated suggestions until reviewed by a person. "
-                "This page records an operator's decision and rationale in the append-only "
-                "audit log."
-            )
-        ),
-        icon=":material/lock:" if public_demo else ":material/fact_check:",
-    )
+    selected_run = render_run_selector(runs, key=_RUN_SELECTOR, label="Analysis to review")
+    if selected_run is None:
+        st.info("Choose an analysis or an illustrative workflow scenario to open its review queue.")
+        return
+    selected_run_id = selected_run.manifest.run_id
+    if run_source(selected_run) is not RunSource.RECORDED_ML:
+        st.warning(run_source_notice(selected_run))
+    else:
+        st.caption(RunSource.RECORDED_ML.value)
+    counts = review_counts(repository, run_id=selected_run_id)
+    st.subheader("Selected run summary")
+    _render_run_summary(counts)
+    if not any(counts.values()):
+        with panel("Review queue", key="events-empty-queue"):
+            st.markdown("**No candidate observations**")
+            st.write("No candidate observations were generated for this selected analysis.")
+            coverage = selected_run.manifest.rule_coverage
+            if coverage is not None and coverage.outcome != "complete":
+                st.caption("Some rules were skipped or had limited evaluation coverage.")
+        return
 
+    names = run_location_names(selected_run)
     zones = repository.list_event_zones(selected_run_id)
-
-    filter_col1, filter_col2, filter_col3 = st.columns(3, gap="medium")
-    with filter_col1:
-        selected_type = st.selectbox(
-            "Event type",
-            options=["all", *(event_type.value for event_type in EventType)],
-            key="type_filter",
-        )
-    with filter_col2:
-        selected_status = st.selectbox(
-            "Review status",
-            options=["all", *(status.value for status in ReviewStatus)],
-            index=1,
-            key="status_filter",
-        )
-    with filter_col3:
-        selected_zone = st.selectbox(
-            "Zone",
-            options=["all", *zones],
-            key="zone_filter",
-        )
+    if st.session_state.get("zone_filter") not in ("all", *zones):
+        st.session_state["zone_filter"] = "all"
+    filter_status, filter_type, filter_zone = st.columns(3, gap="medium")
+    selected_status = filter_status.selectbox(
+        "Review status",
+        options=[
+            "pending",
+            "all",
+            *(status.value for status in ReviewStatus if status is not ReviewStatus.PENDING),
+        ],
+        format_func=lambda value: (
+            "All statuses" if value == "all" else REVIEW_STATUS_LABELS[ReviewStatus(value)]
+        ),
+        key="status_filter",
+    )
+    selected_type = filter_type.selectbox(
+        "Event type",
+        options=["all", *(event_type.value for event_type in EventType)],
+        format_func=lambda value: (
+            "All types" if value == "all" else event_display_title(EventType(value))
+        ),
+        key="type_filter",
+    )
+    selected_zone = filter_zone.selectbox(
+        "Zone",
+        options=["all", *zones],
+        format_func=lambda value: "All zones" if value == "all" else names.zones.get(value, f"Zone {value}"),
+        key="zone_filter",
+    )
 
     event_type = None if selected_type == "all" else EventType(selected_type)
     review_status = None if selected_status == "all" else ReviewStatus(selected_status)
     zone_id = None if selected_zone == "all" else selected_zone
-
-    _render_active_filters(selected_run_id, event_type, review_status, zone_id)
-
     filters = EventFilter(
         run_id=selected_run_id,
         event_type=event_type,
@@ -524,6 +543,7 @@ def render() -> None:
     if st.session_state.get(_FILTERS_KEY) != filters:
         st.session_state[_FILTERS_KEY] = filters
         st.session_state[_OFFSET_KEY] = 0
+        st.session_state.pop(_NEXT_INDEX_KEY, None)
     offset = st.session_state[_OFFSET_KEY]
     next_index = st.session_state.pop(_NEXT_INDEX_KEY, None)
     events, total = repository.list_events(replace(filters, offset=offset))
@@ -533,37 +553,35 @@ def render() -> None:
         events, total = repository.list_events(replace(filters, offset=offset))
 
     if not events:
-        with panel(
-            "Candidate events",
-            eyebrow="Review queue",
-            description="Filtered candidate observations for the selected run.",
-            key="events-card",
-        ):
+        with panel("Candidate events", key="events-card"):
             empty_state(
                 "No events match the current filters",
-                "Reset or broaden Event type, Review status, or Zone filters above.",
+                "Broaden the review status, event type, or zone filters to see more observations.",
                 tone="info",
             )
-    else:
-        selected_event_id = _render_event_queue(events, total, offset, next_index)
-        event = repository.get_event(selected_event_id)
-        if event is None:
-            empty_state(
-                "Selected event unavailable",
-                "The selected event no longer exists; it may have been purged.",
-                tone="warning",
-            )
-        elif _render_event_detail(repository, event, selected_run):
-            if review_status is ReviewStatus.PENDING:
-                # The next candidate takes this position once the reviewed event leaves the queue.
-                index = next(
-                    i for i, candidate in enumerate(events) if candidate.event_id == event.event_id
-                )
-                st.session_state[_NEXT_INDEX_KEY] = offset + index
-            st.rerun()
+        return
 
-    counts = review_counts(repository, run_id=selected_run_id)
-    _render_run_summary(selected_run, counts)
+    selected = _render_event_queue(events, total, offset, next_index, names)
+    event = repository.get_event(selected.event_id)
+    if event is None:
+        empty_state(
+            "Selected event unavailable", "The observation may have been purged.", tone="warning"
+        )
+    elif _render_event_detail(
+        repository,
+        event,
+        selected_run,
+        names,
+        can_review=not public_demo and auth.can(Permission.EVENTS_REVIEW),
+        role=auth.role,
+    ):
+        if review_status is ReviewStatus.PENDING:
+            # Once reviewed, the next pending candidate takes this position in the queue.
+            index = next(
+                i for i, candidate in enumerate(events) if candidate.event_id == event.event_id
+            )
+            st.session_state[_NEXT_INDEX_KEY] = offset + index
+        st.rerun()
 
 
 if __name__ == "__main__":

@@ -133,6 +133,20 @@ def test_estimate_motion_handles_mismatched_frames() -> None:
     assert estimate_motion(_pattern_frame(0), _pattern_frame(1)) is not None
 
 
+def test_motion_monitor_matches_pairwise_estimates_when_native_size_changes() -> None:
+    first = _pattern_frame(0)
+    shifted = _pattern_frame(6)
+    larger = cv2.resize(first, (640, 480))
+    larger_shifted = cv2.resize(shifted, (640, 480))
+    monitor = MotionMonitor(threshold_px=3.0, max_width=160)
+
+    assert monitor.update(first) is None
+    assert monitor.update(shifted) == estimate_motion(first, shifted, max_width=160)
+    assert monitor.update(larger) is None
+    assert monitor.update(larger_shifted) == estimate_motion(larger, larger_shifted, max_width=160)
+    assert monitor.summary().frames_analyzed == 2
+
+
 def test_preprocessing_is_off_by_default() -> None:
     config = PreprocessConfig()
     assert config.enabled is False

@@ -10,6 +10,7 @@ import math
 from typing import Protocol
 
 from lumen.events.lifecycle import Observation
+from lumen.events.runtime_coverage import RuleEvidence
 from lumen.schemas import FrameResult
 
 
@@ -19,7 +20,9 @@ class Rule(Protocol):
     rule_id: str
     rule_version: str
 
-    def observe(self, frame_result: FrameResult) -> list[Observation]:
+    def observe(
+        self, frame_result: FrameResult, *, evidence: RuleEvidence | None = None,
+    ) -> list[Observation]:
         """Return observations for this frame; return an empty list when nothing applies."""
         ...
 

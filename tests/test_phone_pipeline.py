@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from lumen.config import load_config
+from lumen.config import get_settings, load_config
 from lumen.perception.fake import FAKE_DETECTOR_MODEL, FakeDetector, FakePose, FakeTracker
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import Detection, DetectionRecord, FrameResult, RunManifest
 
 PERSON_BBOX = (100.0, 50.0, 140.0, 150.0)
 PHONE_BBOX = (128.0, 98.0, 138.0, 108.0)
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def person_detection() -> Detection:

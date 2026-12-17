@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -771,6 +773,16 @@ def test_prefixed_database_url_wins_over_plain(monkeypatch: pytest.MonkeyPatch) 
         get_settings.cache_clear()
 
 
+def test_dashboard_camera_preview_flag_defaults_off_and_reads_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LUMEN_DASHBOARD_CAMERA_PREVIEW_ENABLED", raising=False)
+    assert Settings(_env_file=None).dashboard_camera_preview_enabled is False
+
+    monkeypatch.setenv("LUMEN_DASHBOARD_CAMERA_PREVIEW_ENABLED", "true")
+    assert Settings(_env_file=None).dashboard_camera_preview_enabled is True
+
+
 def _public_settings(tmp_path: Path, **overrides: Any) -> Any:
     base: dict[str, Any] = {
         "demo_mode": "public",
@@ -947,3 +959,413 @@ def test_normal_mode_leaves_operational_storage_unchanged(tmp_path: Path) -> Non
     assert settings.is_public_demo is False
     assert settings.effective_database_url == settings.database_url
     assert settings.effective_output_dir == tmp_path / "outputs"
+
+
+def test_missing_demo_mode_defaults_safely_to_public(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+    finally:
+        get_settings.cache_clear()
+
+    assert settings.demo_mode == "public"
+    assert settings.is_public_demo is True
+    assert settings.effective_output_dir == (tmp_path / "demo_public").resolve()
+    assert settings.effective_database_url != settings.database_url
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("public", "public"),
+        (" PUBLIC ", "public"),
+        ("normal", "normal"),
+        (" Normal ", "normal"),
+    ],
+)
+def test_explicit_demo_mode_normalizes_valid_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_value: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", raw_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+    finally:
+        get_settings.cache_clear()
+
+    assert settings.demo_mode == expected
+    assert settings.is_public_demo is (expected == "public")
+
+
+@pytest.mark.parametrize(
+    "invalid_value",
+    [
+        "",
+        "   ",
+        "invalid",
+        "local",
+        "development",
+        "prod",
+        "true",
+        "false",
+        "1",
+        "0",
+        "pub lic",
+        "nor mal",
+        "pub\tlic",
+        "pub\nlic",
+    ],
+)
+def test_invalid_demo_mode_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_value: str,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", invalid_value)
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'operational.db').as_posix()}")
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValidationError, match="LUMEN_DEMO_MODE"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "bad_mode",
+    [None, "", "   ", "invalid", "staging", "pub lic", "nor mal", "pub\tlic", "pub\nlic"],
+)
+def test_container_entrypoint_fails_closed_on_missing_or_invalid_demo_mode(
+    bad_mode: str | None,
+) -> None:
+    entrypoint = Path(__file__).resolve().parents[1] / "deploy" / "entrypoint.sh"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "LUMEN_REQUIRE_DASHBOARD_AUTH": "1",
+        "LUMEN_DASHBOARD_PASSWORD": "configured-test-password",
+    }
+    if bad_mode is not None:
+        env["LUMEN_DEMO_MODE"] = bad_mode
+    result = subprocess.run(
+        ["sh", str(entrypoint)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "LUMEN_DEMO_MODE" in result.stderr
+
+
+def _fake_streamlit_bin(tmp_path: Path) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_path = tmp_path / "streamlit_args.txt"
+    streamlit_bin = bin_dir / "streamlit"
+    streamlit_bin.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log_path}"\nexit 0\n',
+        encoding="utf-8",
+    )
+    streamlit_bin.chmod(0o755)
+    return bin_dir, log_path
+
+
+@pytest.mark.parametrize("mode", ["normal", " Normal ", "\tNORMAL\n"])
+def test_container_entrypoint_normal_mode_requires_non_blank_password(
+    tmp_path: Path, mode: str
+) -> None:
+    entrypoint = Path(__file__).resolve().parents[1] / "deploy" / "entrypoint.sh"
+    bin_dir, log_path = _fake_streamlit_bin(tmp_path)
+    base_env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "LUMEN_DEMO_MODE": mode,
+        # Shared-password compatibility is explicitly local-only.
+        "LUMEN_DEPLOYMENT_PROFILE": "local",
+    }
+
+    # Authenticated deployment with non-blank password succeeds.
+    ok_res = subprocess.run(
+        ["sh", str(entrypoint)],
+        env={
+            **base_env,
+            "LUMEN_REQUIRE_DASHBOARD_AUTH": "1",
+            "LUMEN_DASHBOARD_PASSWORD": "configured-test-password",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_res.returncode == 0, ok_res.stderr
+    assert log_path.is_file()
+
+    # Missing or blank password fails closed when auth is required or unset.
+    for extra in (
+        {"LUMEN_REQUIRE_DASHBOARD_AUTH": "1"},
+        {"LUMEN_REQUIRE_DASHBOARD_AUTH": "1", "LUMEN_DASHBOARD_PASSWORD": ""},
+        {"LUMEN_REQUIRE_DASHBOARD_AUTH": "1", "LUMEN_DASHBOARD_PASSWORD": "   "},
+        {},
+    ):
+        fail_res = subprocess.run(
+            ["sh", str(entrypoint)],
+            env={**base_env, **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert fail_res.returncode == 1
+        assert "LUMEN_DASHBOARD_PASSWORD" in fail_res.stderr
+
+    # Explicit LUMEN_REQUIRE_DASHBOARD_AUTH=0 allows local unauthenticated start with warning.
+    local_res = subprocess.run(
+        ["sh", str(entrypoint)],
+        env={**base_env, "LUMEN_REQUIRE_DASHBOARD_AUTH": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local_res.returncode == 0, local_res.stderr
+    assert "WARNING: dashboard authentication is disabled" in local_res.stderr
+
+
+@pytest.mark.parametrize("mode", ["public", " PUBLIC ", "\tpublic\n"])
+@pytest.mark.parametrize("require_auth", [None, "1", "0"])
+def test_container_entrypoint_public_mode_starts_without_password_even_when_auth_required(
+    tmp_path: Path, mode: str, require_auth: str | None
+) -> None:
+    entrypoint = Path(__file__).resolve().parents[1] / "deploy" / "entrypoint.sh"
+    bin_dir, log_path = _fake_streamlit_bin(tmp_path)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "LUMEN_DEMO_MODE": mode,
+    }
+    if require_auth is not None:
+        env["LUMEN_REQUIRE_DASHBOARD_AUTH"] = require_auth
+
+    result = subprocess.run(
+        ["sh", str(entrypoint)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "public read-only synthetic demo mode" in result.stderr
+    assert log_path.is_file()
+
+
+@pytest.mark.parametrize("bad_auth", ["", "   ", "true", "false", "yes", "1 0", "invalid"])
+@pytest.mark.parametrize("mode", ["normal", "public"])
+def test_container_entrypoint_fails_closed_on_blank_or_invalid_require_auth(
+    tmp_path: Path, bad_auth: str, mode: str
+) -> None:
+    entrypoint = Path(__file__).resolve().parents[1] / "deploy" / "entrypoint.sh"
+    bin_dir, log_path = _fake_streamlit_bin(tmp_path)
+    result = subprocess.run(
+        ["sh", str(entrypoint)],
+        env={
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "LUMEN_DEMO_MODE": mode,
+            "LUMEN_REQUIRE_DASHBOARD_AUTH": bad_auth,
+            "LUMEN_DASHBOARD_PASSWORD": "configured-test-password",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "LUMEN_REQUIRE_DASHBOARD_AUTH" in result.stderr
+    assert not log_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("dotenv_mode", "env_mode", "expected"),
+    [
+        ("normal", None, "normal"),
+        ("normal", "public", "public"),
+        ("public", "normal", "normal"),
+    ],
+)
+def test_dotenv_and_environment_precedence_for_demo_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dotenv_mode: str,
+    env_mode: str | None,
+    expected: str,
+) -> None:
+    (tmp_path / ".env").write_text(
+        f"LUMEN_DEMO_MODE={dotenv_mode}\n"
+        f"LUMEN_DEMO_OUTPUT_DIR={(tmp_path / 'demo_public').as_posix()}\n"
+        f"LUMEN_OUTPUT_DIR={(tmp_path / 'outputs').as_posix()}\n"
+        f"LUMEN_DATABASE_URL=sqlite:///{(tmp_path / 'operational.db').as_posix()}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    if env_mode is None:
+        monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_DEMO_MODE", env_mode)
+    get_settings.cache_clear()
+    try:
+        assert get_settings().demo_mode == expected
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("bad_dotenv_mode", ["", "   ", "invalid", "pub lic"])
+def test_invalid_dotenv_demo_mode_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_dotenv_mode: str,
+) -> None:
+    (tmp_path / ".env").write_text(f'LUMEN_DEMO_MODE="{bad_dotenv_mode}"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LUMEN_DEMO_MODE", raising=False)
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValidationError, match="LUMEN_DEMO_MODE"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("raw_auth", "expected"),
+    [("0", False), ("1", True), (" 1 ", True), (" 0\n", False)],
+)
+def test_settings_validates_require_dashboard_auth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_auth: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_REQUIRE_DASHBOARD_AUTH", raw_auth)
+    get_settings.cache_clear()
+    try:
+        assert get_settings().require_dashboard_auth is expected
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("bad_auth", ["", "   ", "true", "false", "1 0", "invalid"])
+def test_settings_rejects_invalid_require_dashboard_auth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_auth: str,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "public")
+    monkeypatch.setenv("LUMEN_DEMO_OUTPUT_DIR", str(tmp_path / "demo_public"))
+    monkeypatch.setenv("LUMEN_REQUIRE_DASHBOARD_AUTH", bad_auth)
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValidationError, match="LUMEN_REQUIRE_DASHBOARD_AUTH"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_blank_api_keys_are_treated_as_unconfigured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_API_KEY", "")
+    monkeypatch.setenv("LUMEN_VIEWER_API_KEY", "   ")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", f"sqlite:///{(tmp_path / 'op.db').as_posix()}")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert settings.api_key is None
+        assert settings.viewer_api_key is None
+        assert settings.has_auth_configured is False
+    finally:
+        get_settings.cache_clear()
+
+
+def test_public_demo_rejects_unsafe_database_paths_symlinks_and_file_uris(
+    tmp_path: Path,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    for unsafe_db in (
+        "sqlite:////etc/evil_lumen.db",
+        "sqlite:////usr/local/evil_lumen.db",
+        "sqlite:////tmp/shared_lumen.db",
+        f"sqlite:///{(repo_root / 'src' / 'evil.db').as_posix()}",
+        f"sqlite:///{(repo_root / 'configs' / 'evil.db').as_posix()}",
+    ):
+        with pytest.raises(ValidationError):
+            _public_settings(tmp_path, demo_database_url=unsafe_db)
+
+    real_parent = tmp_path / "real_parent"
+    real_parent.mkdir()
+    symlink_parent = tmp_path / "symlink_parent"
+    symlink_parent.symlink_to(real_parent)
+    with pytest.raises(ValidationError, match="symlink"):
+        _public_settings(tmp_path, demo_output_dir=symlink_parent / "demo_public")
+    with pytest.raises(ValidationError, match="symlink"):
+        _public_settings(
+            tmp_path,
+            demo_database_url=f"sqlite:///{(symlink_parent / 'demo.db').as_posix()}",
+        )
+
+    demo_db = tmp_path / "demo_public" / "lumen_demo.db"
+    with pytest.raises(ValidationError, match="must not contain"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            database_url=f"sqlite:///file:{demo_db.as_posix()}?uri=true",
+            output_dir=tmp_path / "outputs",
+        )
+
+    isolated_db = tmp_path / "isolated" / "demo.db"
+    with pytest.raises(ValidationError, match="must not reuse"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            demo_database_url=f"sqlite:///{isolated_db.as_posix()}",
+            database_url=f"sqlite:///file:{isolated_db.as_posix()}?uri=true",
+            output_dir=tmp_path / "outputs",
+        )
+
+    operational_db = tmp_path / "shared" / "op.db"
+    with pytest.raises(ValidationError, match="must not reuse"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            demo_database_url=f"sqlite:///{(tmp_path / 'shared' / 'op.db-wal').as_posix()}",
+            database_url=f"sqlite:///{operational_db.as_posix()}",
+            output_dir=tmp_path / "outputs",
+        )
+
+    with pytest.raises(ValidationError, match="must not reuse"):
+        Settings(
+            demo_mode="public",
+            demo_output_dir=tmp_path / "demo_public",
+            demo_database_url=f"sqlite:///{operational_db.as_posix()}",
+            database_url=f"sqlite:///{(tmp_path / 'shared' / 'op.db-wal').as_posix()}",
+            output_dir=tmp_path / "outputs",
+        )
+
+
+def test_public_demo_rejects_database_directly_in_shared_system_dir_even_when_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system_tmp = Path(tempfile.gettempdir()).resolve()
+    monkeypatch.chdir(system_tmp)
+    with pytest.raises(ValidationError, match="shared system directory"):
+        _public_settings(tmp_path, demo_database_url="sqlite:///./shared-demo.db")

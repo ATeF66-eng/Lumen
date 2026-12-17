@@ -7,12 +7,12 @@ used; missing backend capabilities render explicit unavailable or empty states.
 
 from __future__ import annotations
 
-import hmac
-import os
+import logging
 import sys
 from pathlib import Path
 
 import streamlit as st
+from pydantic import ValidationError
 
 _SRC_ROOT = Path(__file__).resolve().parents[2]
 if _SRC_ROOT.name == "src" and (_SRC_ROOT / "lumen").is_dir():
@@ -21,7 +21,14 @@ if _SRC_ROOT.name == "src" and (_SRC_ROOT / "lumen").is_dir():
         sys.path.insert(0, _src_root_str)
 
 from lumen import __version__  # noqa: E402
-from lumen.config import get_settings  # noqa: E402
+from lumen.auth.context import AuthContext  # noqa: E402
+from lumen.config import ConfigError, get_settings  # noqa: E402
+from lumen.dashboard.auth import (  # noqa: E402
+    dashboard_password_matches,
+    enforce_dashboard_auth,
+    logout_dashboard_session,
+    reset_auth_context_for_rerun,
+)
 from lumen.dashboard.components import status_indicator  # noqa: E402
 from lumen.dashboard.registry import (  # noqa: E402
     DEFAULT_PAGE_SLUG,
@@ -29,13 +36,13 @@ from lumen.dashboard.registry import (  # noqa: E402
     PAGES,
     TOOL_PAGES,
     PageDefinition,
+    permission_for_page,
     validate_demo_pages,
     validate_pages,
 )
 from lumen.dashboard.runtime import load_repository  # noqa: E402
 from lumen.dashboard.styling import (  # noqa: E402
     inject_global_styles,
-    render_brand_header_html,
     render_footer_html,
 )
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL  # noqa: E402
@@ -45,36 +52,7 @@ __all__ = ["build_navigation", "dashboard_password_matches", "main"]
 _DASHBOARD_DIR = Path(__file__).resolve().parent
 _APP_PAGES_DIR = _DASHBOARD_DIR / "app_pages"
 _ICON_LOGO_PATH = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
-
-_DASHBOARD_PASSWORD_ENV = "LUMEN_DASHBOARD_PASSWORD"
-_AUTH_SESSION_KEY = "_lumen_dashboard_authenticated"
-_AUTH_INPUT_KEY = "lumen_dashboard_password_input"
-_AUTH_SUBMIT_KEY = "lumen_dashboard_sign_in"
-
-
-def dashboard_password_matches(candidate: str, expected: str) -> bool:
-    """Constant-time shared-password check; an unset expected password disables auth."""
-    if not expected:
-        return False
-    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
-
-
-def _require_dashboard_auth() -> None:
-    """Block the dashboard behind ``LUMEN_DASHBOARD_PASSWORD`` when it is configured."""
-    expected = os.environ.get(_DASHBOARD_PASSWORD_ENV, "")
-    if not expected or st.session_state.get(_AUTH_SESSION_KEY):
-        return
-
-    st.title("Lumen")
-    st.caption("Sign in to review candidate observations and evidence.")
-    password = st.text_input("Dashboard password", type="password", key=_AUTH_INPUT_KEY)
-    if st.button("Sign in", type="primary", key=_AUTH_SUBMIT_KEY):
-        if dashboard_password_matches(password, expected):
-            st.session_state[_AUTH_SESSION_KEY] = True
-            st.rerun()
-        else:
-            st.error("Incorrect password.")
-    st.stop()
+logger = logging.getLogger(__name__)
 
 
 def _to_st_page(
@@ -93,39 +71,41 @@ def _to_st_page(
     )
 
 
-def build_navigation(*, public_demo: bool | None = None) -> dict[str, list[st.Page]]:
-    """Return the registered page groups, omitting write-capable pages in public mode."""
+def build_navigation(
+    *,
+    public_demo: bool | None = None,
+    auth_context: AuthContext | None = None,
+) -> dict[str, list[st.Page]]:
+    """Return the registered page groups, hiding unauthorized or public-disabled routes."""
     if public_demo is None:
         public_demo = get_settings().is_public_demo
     core_pages = [_to_st_page(page) for page in PAGES]
+    allowed_tool_pages: list[st.Page] = []
     if public_demo:
         # Keep the direct route registered so a bookmarked URL receives the
         # explanatory read-only page while the write-capable nav group stays hidden.
         core_pages.extend(
             _to_st_page(page, visibility="hidden") for page in TOOL_PAGES
         )
+    else:
+        for page in TOOL_PAGES:
+            if auth_context is None or auth_context.can(permission_for_page(page.slug)):
+                allowed_tool_pages.append(_to_st_page(page))
+            else:
+                # Keep direct URLs registered so unauthorized direct navigation hits
+                # the page's server-side RBAC check and renders 403 Access Denied.
+                core_pages.append(_to_st_page(page, visibility="hidden"))
     groups: dict[str, list[st.Page]] = {"Core Operations": core_pages}
-    if not public_demo:
-        groups["Upload & Process"] = [_to_st_page(page) for page in TOOL_PAGES]
+    if not public_demo and allowed_tool_pages:
+        groups["Upload & Process"] = allowed_tool_pages
     groups["Demo Mode (Replay)"] = [_to_st_page(page) for page in DEMO_PAGES]
     return groups
 
 
-def _render_brand_chrome(*, public_demo: bool = False) -> None:
-    """Render the Lumen Brand Kit hero header on the Overview landing route."""
-    st.html(
-        render_brand_header_html(
-            app_name="Lumen",
-            product_name="Lumen Human Intelligence Engine",
-            title="Industrial operations, reviewed by people",
-            subtitle=(
-                "Human-aware industrial perception with reviewable evidence. "
-                "Operators inspect candidate observations and record explicit review decisions."
-            ),
-            status_label="Public synthetic demo" if public_demo else "Local review",
-            version_label=f"v{__version__}",
-        )
-    )
+def _register_login_navigation() -> None:
+    """Resolve the requested page for this WebSocket without running its script."""
+    pages = [_to_st_page(page) for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES)]
+    st.navigation(pages, position="hidden")
 
 
 def _render_public_demo_banner() -> None:
@@ -160,7 +140,17 @@ def main() -> None:
     )
 
     inject_global_styles()
-    _require_dashboard_auth()
+    try:
+        settings = get_settings()
+    except (ValidationError, ConfigError):
+        logger.exception("invalid dashboard configuration")
+        st.error(
+            "Lumen configuration is invalid. Set LUMEN_DEMO_MODE to 'normal' or "
+            "'public' (or unset it for public mode), and set "
+            "LUMEN_REQUIRE_DASHBOARD_AUTH to '0' or '1' if configured.",
+            icon=":material/error:",
+        )
+        st.stop()
 
     problems = [
         *validate_pages(PAGES),
@@ -173,12 +163,15 @@ def main() -> None:
         )
         st.stop()
 
-    public_demo = get_settings().is_public_demo
+    reset_auth_context_for_rerun()
+    auth_ctx = enforce_dashboard_auth(settings, on_login_required=_register_login_navigation)
+
+    public_demo = settings.is_public_demo
     if public_demo:
         _render_public_demo_banner()
 
     current_page = st.navigation(
-        build_navigation(public_demo=public_demo),
+        build_navigation(public_demo=public_demo, auth_context=auth_ctx),
         position="sidebar",
         expanded=True,
     )
@@ -200,14 +193,14 @@ def main() -> None:
         )
         runs = repository.list_runs(limit=200)
         st.caption(f"Persisted runs: {len(runs)}")
-        if os.environ.get(_DASHBOARD_PASSWORD_ENV):
+        if auth_ctx.is_authenticated:
             st.divider()
+            st.caption(
+                f"Signed in as **{auth_ctx.display_name}** (`{auth_ctx.role.value}`)"
+            )
             if st.button("Sign out", key="lumen_dashboard_sign_out"):
-                st.session_state.pop(_AUTH_SESSION_KEY, None)
+                logout_dashboard_session()
                 st.rerun()
-
-    if current_page.url_path == "":
-        _render_brand_chrome(public_demo=public_demo)
 
     current_page.run()
     _render_footer()

@@ -168,6 +168,9 @@ def test_camera_wall_html_and_apptest_render_seeded_runs(
         ),
         encoding="utf-8",
     )
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    get_settings.cache_clear()
     seed_dir = tmp_path / "demo_seed"
     session = seed_demo_manifest(
         manifest_path=manifest_path,
@@ -191,12 +194,10 @@ def test_camera_wall_html_and_apptest_render_seeded_runs(
     assert "Bay 1" in html_doc and "Bay 2" in html_doc
     assert 'id="playBtn"' in html_doc and 'id="scrubber"' in html_doc
 
-    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.setattr(
         "lumen.dashboard.app_pages.demo_camera_wall.DEFAULT_DEMO_SESSION_PATH",
         session_file,
     )
-    get_settings.cache_clear()
     try:
         at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
         at = at.switch_page("app_pages/demo_camera_wall.py").run(timeout=60)
@@ -208,16 +209,9 @@ def test_camera_wall_html_and_apptest_render_seeded_runs(
                 *(el.value for el in at.caption),
             ]
         )
-        assert "SIMULATED / DEMO REPLAY" in rendered_text
         assert "Camera Wall" in rendered_text
-        assert len(at.dataframe) >= 1
-        iframe_html = " ".join(
-            getattr(getattr(element, "proto", None), "srcdoc", "") or ""
-            for element in at.get("iframe")
-        )
-        # Normal local mode keeps the explicit loopback Range media server.
-        assert "http://127.0.0.1:" in iframe_html
-        assert "https://" not in iframe_html
+        assert "No annotated recordings available" in rendered_text
+        assert not at.get("iframe")
     finally:
         get_settings.cache_clear()
 
@@ -225,6 +219,7 @@ def test_camera_wall_html_and_apptest_render_seeded_runs(
 def test_camera_wall_apptest_empty_repository(
     tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
     monkeypatch.setattr(
         "lumen.dashboard.app_pages.demo_camera_wall.DEFAULT_DEMO_SESSION_PATH",
@@ -236,7 +231,7 @@ def test_camera_wall_apptest_empty_repository(
         at = at.switch_page("app_pages/demo_camera_wall.py").run(timeout=60)
         assert not at.exception
         rendered_html = " ".join(el.value for el in at.html)
-        assert "No Demo Mode runs seeded yet" in rendered_html
+        assert "No annotated recordings available" in rendered_html
     finally:
         get_settings.cache_clear()
 

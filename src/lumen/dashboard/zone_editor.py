@@ -137,18 +137,33 @@ def render_zones_preview_rgb(video_path: Path, zones: Sequence[Zone]) -> np.ndar
     with VideoReader(video_path) as reader:
         sample = next(reader.iter_sampled(target_fps=reader.metadata.fps, max_inference_width=0, max_frames=1))
         bgr = sample.original.copy()
+    return _draw_zone_geometry(bgr, zones, scale=1)
 
+
+def render_zone_geometry_rgb(zones_file: ZonesFile) -> np.ndarray:
+    """Preview saved geometry on a neutral frame without exposing camera footage."""
+    width, height = zones_file.resolution
+    scale = min(1, 800 / max(width, height))
+    frame = np.full(
+        (max(1, round(height * scale)), max(1, round(width * scale)), 3), 240, dtype=np.uint8,
+    )
+    return _draw_zone_geometry(frame, zones_file.zones, scale=scale)
+
+
+def _draw_zone_geometry(bgr: np.ndarray, zones: Sequence[Zone], *, scale: float) -> np.ndarray:
     overlay = bgr.copy()
-    for zone in zones:
+    polygons = [
+        np.array([[round(x * scale), round(y * scale)] for x, y in zone.polygon], dtype=np.int32)
+        for zone in zones
+    ]
+    for zone, pts in zip(zones, polygons, strict=True):
         color = _KIND_BGR_COLORS.get(zone.kind, (0, 200, 80))
-        pts = np.array([[int(round(x)), int(round(y))] for x, y in zone.polygon], dtype=np.int32)
         if len(pts) >= 3:
             cv2.fillPoly(overlay, [pts], color)
     cv2.addWeighted(overlay, 0.25, bgr, 0.75, 0.0, bgr)
 
-    for zone in zones:
+    for zone, pts in zip(zones, polygons, strict=True):
         color = _KIND_BGR_COLORS.get(zone.kind, (0, 200, 80))
-        pts = np.array([[int(round(x)), int(round(y))] for x, y in zone.polygon], dtype=np.int32)
         if len(pts) >= 2:
             cv2.polylines(bgr, [pts], isClosed=True, color=color, thickness=3)
             label_x, label_y = int(pts[0][0]) + 6, max(24, int(pts[0][1]) - 8)

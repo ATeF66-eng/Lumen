@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from lumen.dashboard.data import artifact_path, is_synthetic_run, load_run_config
+from lumen.dashboard.data import (
+    RunSource,
+    artifact_path,
+    load_run_config,
+    recorded_ml_runs,
+    run_source,
+)
 from lumen.demo.seed import DemoSeedSession
 from lumen.demo.synthetic import DEMO_START_TIME
 from lumen.demo.templates import severity_for_event
@@ -216,7 +222,10 @@ def _tile_from_run(
         for event in ordered_events
     )
     frames_path = artifact_path(run, run.manifest.outputs.get("frames"))
-    annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
+    try:
+        annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
+    except (OSError, RuntimeError, ValueError):
+        annotated = None
     duration = max(run.manifest.duration_s, loop_length_s, 1.0)
     return DemoWallTile(
         camera_id=run.manifest.camera_id,
@@ -234,12 +243,34 @@ def _tile_from_run(
     )
 
 
+def wall_source(tile: DemoWallTile) -> RunSource:
+    """Use the replay session's explicit synthetic-source flag when supplied."""
+    if tile.used_synthetic_fallback:
+        return RunSource.ILLUSTRATIVE
+    return run_source(tile.stored_run)
+
+
+def wall_summary(tiles: list[DemoWallTile]) -> tuple[int, int, str]:
+    """Count visible cameras and runs separately and describe their provenance."""
+    sources = {wall_source(tile) for tile in tiles}
+    if sources == {RunSource.RECORDED_ML}:
+        label = RunSource.RECORDED_ML.value
+    elif sources == {RunSource.ILLUSTRATIVE}:
+        label = "Illustrative content"
+    elif len(sources) == 1:
+        label = next(iter(sources)).value
+    else:
+        label = "Mixed sources" if sources else "No sources"
+    return len({tile.camera_id for tile in tiles}), len({tile.run_id for tile in tiles}), label
+
+
 def load_demo_wall_tiles(
     repository: Repository,
     *,
     session_path: Path | None = None,
     max_tiles: int = 6,
     allow_repository_fallback: bool = True,
+    recorded_presentation: bool = False,
 ) -> tuple[DemoSeedSession | None, list[DemoWallTile]]:
     """Load camera wall tiles from ``demo_session.json`` or recent repository runs.
 
@@ -247,7 +278,7 @@ def load_demo_wall_tiles(
     index is missing or invalid they must show an empty state instead of exposing
     arbitrary operational runs.
     """
-    session = load_demo_session(session_path)
+    session = None if recorded_presentation else load_demo_session(session_path)
     tiles: list[DemoWallTile] = []
 
     if session is not None:
@@ -272,14 +303,22 @@ def load_demo_wall_tiles(
     if not allow_repository_fallback:
         return session, []
 
-    runs = repository.list_runs(limit=max_tiles)
+    runs = repository.list_runs(limit=200 if recorded_presentation else max_tiles)
+    if recorded_presentation:
+        runs = [
+            run for run in recorded_ml_runs(runs)
+            if artifact_path(run, run.manifest.outputs.get("annotated_video")) is not None
+        ][:max_tiles]
     for idx, run in enumerate(runs):
         cfg = load_run_config(run)
-        display_name = cfg.camera.name if cfg is not None else run.manifest.camera_id
+        display_name = (
+            f"Recorded analysis {idx + 1}" if recorded_presentation
+            else (cfg.camera.name if cfg is not None else run.manifest.camera_id)
+        )
         area = (
             cfg.camera.location
             if cfg is not None and cfg.camera.location
-            else f"Recorded Run #{idx + 1}"
+            else ("Recorded video" if recorded_presentation else f"Recorded Run #{idx + 1}")
         )
         duration = max(run.manifest.duration_s, 10.0)
         tiles.append(
@@ -290,7 +329,7 @@ def load_demo_wall_tiles(
                 area=area,
                 loop_length_s=duration,
                 offset_s=0.0,
-                used_synthetic_fallback=is_synthetic_run(run),
+                used_synthetic_fallback=run_source(run) is RunSource.ILLUSTRATIVE,
             )
         )
     return session, tiles

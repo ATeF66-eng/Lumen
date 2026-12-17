@@ -1,213 +1,147 @@
-"""Overview page — site summary from persisted runs and candidate events."""
+"""Overview page for operational triage across recorded runs."""
 
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.rbac import Permission
+from lumen.config import get_settings
+from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
+    empty_state,
     kpi_row,
     panel,
     render_page_header,
-    render_standard_section,
-    status_row,
 )
 from lumen.dashboard.data import (
-    candidate_event_rows,
-    is_synthetic_run,
+    OVERVIEW_REVIEW_TARGET_KEY,
+    observation_row,
+    recorded_ml_runs,
     review_counts,
+    run_location_names,
     run_overview_rows,
+    scoped_events,
 )
-from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
-from lumen.schemas import ReviewStatus
-from lumen.storage import EventFilter
+from lumen.schemas import Event, ReviewStatus
 
-PAGE = next(page for page in PAGES if page.slug == "overview")
 RECENT_CANDIDATE_LIMIT = 10
+_REVIEW_PAGE = "app_pages/events_review.py"
 
 
-def _render_empty_overview() -> None:
-    render_page_header(
-        PAGE.title,
-        PAGE.purpose,
-        eyebrow=PAGE.group,
-        status_label="No runs recorded",
-        status_tone="warning",
+def _open_review(event: Event | None = None) -> None:
+    # The destination initializes its widget keys before creating any controls.
+    st.session_state[OVERVIEW_REVIEW_TARGET_KEY] = (
+        (event.run_id, event.event_id) if event is not None else (None, None)
     )
-    kpi_row(
-        (
-            KpiCard(
-                "Recorded runs",
-                value=None,
-                unavailable_reason="No runs persisted in the repository yet.",
-            ),
-            KpiCard(
-                "Cameras observed",
-                value=None,
-                unavailable_reason="Run `lumen demo` or `lumen run` to record camera runs.",
-            ),
-            KpiCard(
-                "Pending candidates",
-                value=None,
-                unavailable_reason="Event candidates appear after a pipeline run.",
-            ),
-            KpiCard(
-                "Reviewed outcomes",
-                value=None,
-                unavailable_reason="Human review decisions appear after events are reviewed.",
-            ),
-        ),
-        key_prefix="overview_empty_kpi",
-    )
-    render_standard_section(
-        "Recorded runs",
-        "Pipeline runs stored in the local Lumen repository.",
-        empty_title="No runs yet",
-        empty_message=(
-            "Run `lumen demo` or `lumen run` to process a recorded video and populate "
-            "runs, candidate events, and evidence."
-        ),
-        empty_tone="info",
-        eyebrow="Repository",
-        key="overview_runs_empty",
-    )
-    render_standard_section(
-        "Recent event candidates",
-        "Newest rule-generated candidate observations across all recorded runs.",
-        empty_title="No event candidates",
-        empty_message=(
-            "Candidate observations appear after a run writes events to the repository. "
-            "No candidate is fabricated."
-        ),
-        eyebrow="Review queue",
-        key="overview_events_empty",
-    )
+    st.switch_page(_REVIEW_PAGE)
 
 
 def render() -> None:
-    """Render the Overview page from the Lumen repository."""
+    """Render actionable observations before pipeline diagnostics."""
+    auth = require_dashboard_access(Permission.RUNS_READ)
     repository = load_repository()
     runs = repository.list_runs(limit=200)
+    public_demo = get_settings().is_public_demo
+    scope = runs if public_demo else recorded_ml_runs(runs)
+    render_page_header(
+        "Overview",
+        "Review candidate observations and recent recorded video analyses.",
+        eyebrow="Operations",
+        status_label="Public synthetic demo" if public_demo else "Recorded analysis",
+        status_tone="warning" if public_demo else "info",
+        show_logo=True,
+    )
     if not runs:
-        _render_empty_overview()
+        empty_state("No runs recorded", "Candidate observations appear after a video is processed.")
+        if not public_demo and auth.can(Permission.PIPELINE_RUN):
+            st.page_link("app_pages/upload_run.py", label="Upload & Run")
         return
 
-    counts = review_counts(repository)
-    total_events = sum(counts.values())
+    counts = dict.fromkeys(ReviewStatus, 0)
+    for run in scope:
+        for status, total in review_counts(repository, run_id=run.manifest.run_id).items():
+            counts[status] += total
     pending = counts[ReviewStatus.PENDING]
     confirmed = counts[ReviewStatus.CONFIRMED]
     dismissed = counts[ReviewStatus.DISMISSED]
     uncertain = counts[ReviewStatus.UNCERTAIN]
-    reviewed = confirmed + dismissed + uncertain
-    cameras = sorted({run.manifest.camera_id for run in runs})
-    has_synthetic = any(is_synthetic_run(run) for run in runs)
-
-    status_label = (
-        "Repository connected · includes synthetic demo runs"
-        if has_synthetic
-        else "Repository connected · local runs"
+    cameras = {run.manifest.camera_id for run in scope}
+    candidates, _ = scoped_events(
+        repository, scope, review_status=ReviewStatus.PENDING, limit=RECENT_CANDIDATE_LIMIT,
     )
-    render_page_header(
-        PAGE.title,
-        PAGE.purpose,
-        eyebrow=PAGE.group,
-        status_label=status_label,
-        status_tone="warning" if has_synthetic else "success",
-        notice=(
-            "Synthetic demo runs use fake perception backends for offline verification; "
-            "candidate events remain suggestions until reviewed by a person."
-            if has_synthetic
-            else "Candidate observations only. Open Events & Review to inspect evidence and record decisions."
-        ),
-    )
+    can_inspect = public_demo or auth.can(Permission.EVENTS_READ)
 
-    status_row(
-        (
-            ("Database: ok", "success"),
-            (f"Runs: {len(runs)}", "info"),
-            (
-                f"Pending review: {pending}",
-                "warning" if pending > 0 else "success",
-            ),
+    if candidates:
+        headline = (
+            "1 candidate observation awaits human review"
+            if pending == 1
+            else f"{pending} candidate observations await human review"
         )
-    )
+        action = "Review" if not public_demo and auth.can(Permission.EVENTS_REVIEW) else "Inspect"
+        with panel(headline, key="overview_pending_action"):
+            if can_inspect and st.button(
+                f"{action} pending events ({pending})", key="overview_review_cta", type="primary"
+            ):
+                _open_review(candidates[0])
+    else:
+        with panel(
+            "Review queue clear" if scope else "No recorded ML analyses available",
+            key="overview_pending_action",
+        ):
+            if scope:
+                st.caption(
+                    "No observations are awaiting review for these analyses."
+                    if any(counts.values())
+                    else "No candidate observations were generated for these analyses."
+                )
+            if can_inspect and st.button("Open Events & Review", key="overview_review_cta"):
+                _open_review()
 
     kpi_row(
         (
-            KpiCard(
-                "Recorded runs",
-                value=len(runs),
-                context=f"Latest run: {runs[0].manifest.run_id}",
-            ),
-            KpiCard(
-                "Cameras observed",
-                value=len(cameras),
-                context=", ".join(cameras),
-            ),
-            KpiCard(
-                "Pending candidates",
-                value=pending,
-                context=f"{pending} of {total_events} total candidates awaiting review.",
-                tone="warning" if pending > 0 else "success",
-                tone_label="Needs review" if pending > 0 else "Queue clear",
-            ),
+            KpiCard("Pending review", pending),
             KpiCard(
                 "Reviewed outcomes",
-                value=reviewed,
+                confirmed + dismissed + uncertain,
                 context=f"Confirmed: {confirmed} · Dismissed: {dismissed} · Uncertain: {uncertain}",
-                tone="info" if reviewed > 0 else "neutral",
-                tone_label="Audited" if reviewed > 0 else None,
+            ),
+            KpiCard(
+                "Illustrative sources" if public_demo else "Recorded video sources analyzed",
+                len(cameras),
+                context=f"Distinct sources across {len(scope)} recent analyses.",
             ),
         ),
         key_prefix="overview_kpi",
     )
 
-    with panel(
-        "Recorded runs",
-        eyebrow="Pipeline runs",
-        description="Newest runs persisted in the repository. Select an active run from the sidebar or Events & Review.",
-        key="overview_runs_panel",
-    ):
-        run_rows = run_overview_rows(runs, repository)
-        data_table(
-            pd.DataFrame(run_rows) if run_rows else None,
-            key="overview_runs_table",
-            empty_title="No runs persisted",
-            empty_description="Run `lumen demo` or `lumen run` to record a run.",
-            alt="Recorded Lumen pipeline runs",
-        )
-
-    recent_events, total_matching = repository.list_events(
-        EventFilter(limit=RECENT_CANDIDATE_LIMIT)
-    )
-    with panel(
-        "Recent event candidates",
-        eyebrow="Review queue preview",
-        description=(
-            "Newest candidate observations across all runs. Candidates are rule outputs, "
-            "not verdicts — open Events & Review to inspect evidence and record decisions."
-        ),
-        key="overview_recent_events_panel",
-    ):
-        rows = candidate_event_rows(recent_events)
-        data_table(
-            pd.DataFrame(rows) if rows else None,
-            columns={
-                "Video time (s)": st.column_config.NumberColumn("Video time (s)", format="%.1f s"),
-            },
-            key="overview_recent_events_table",
-            empty_title="No event candidates recorded",
-            empty_description="No runs have emitted candidate events yet.",
-            alt="Recent candidate events across recorded runs",
-        )
-        if total_matching > len(recent_events):
-            st.caption(
-                f"Showing newest {len(recent_events)} of {total_matching} candidates. "
-                "Open Events & Review to filter and review all candidates."
+    if candidates:
+        with panel("Needs attention", key="overview_recent_events_panel"):
+            runs_by_id = {run.manifest.run_id: run for run in runs}
+            locations = {}
+            rows = []
+            for event in candidates:
+                if event.run_id not in locations:
+                    run = runs_by_id.get(event.run_id) or repository.get_run(event.run_id)
+                    locations[event.run_id] = run_location_names(run) if run is not None else None
+                rows.append(observation_row(event, locations[event.run_id]))
+            data_table(
+                pd.DataFrame(rows),
+                key="overview_recent_events_table",
+                alt="Recent observations awaiting review",
+                wrap=True,
             )
+
+    with st.expander("Recent analyses", expanded=False):
+        st.caption("Event counts reflect what each run emitted. Filter by run in Events & Review.")
+        data_table(
+            pd.DataFrame(run_overview_rows(scope)) if scope else None,
+            key="overview_runs_table",
+            alt="Recent Lumen pipeline runs",
+        )
 
 
 if __name__ == "__main__":

@@ -9,9 +9,11 @@
 gatherUsageStats = false
 
 [client]
+showErrorDetails = "none"
 toolbarMode = "minimal"
 
 [server]
+fileWatcherType = "none"
 maxUploadSize = 1024
 
 [theme]

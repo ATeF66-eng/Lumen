@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 from lumen.cli import app
-from lumen.config import load_config
+from lumen.config import get_settings, load_config
 from lumen.ingestion.stream import (
     StreamReader,
     StreamRunSpec,
@@ -23,6 +25,16 @@ from lumen.ingestion.stream import (
 )
 from lumen.perception import FakeDetector, FakePose, FakeTracker
 from lumen.schemas import TimestampSource
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 class _FakeCapture:

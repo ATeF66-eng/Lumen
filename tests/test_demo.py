@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import cv2
 import pytest
 import yaml
 
-from lumen.config import load_config
+from lumen.config import get_settings, load_config
 from lumen.context.zones import write_zones_file
 from lumen.demo import DEMO_START_TIME, DemoError, build_detection_script, run_demo
 from lumen.demo.synthetic import render_source_video
@@ -33,6 +34,16 @@ from lumen.storage import Repository
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_CONFIG = ROOT / "configs" / "demo.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 def read_events(path: Path) -> list[Event]:

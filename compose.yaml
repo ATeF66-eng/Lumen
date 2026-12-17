@@ -1,0 +1,96 @@
+x-lumen: &lumen
+  image: lumen-compose:local
+  build:
+    context: .
+    target: compose-app
+  init: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment: &lumen-env
+    LUMEN_DEPLOYMENT_PROFILE: production
+    LUMEN_DEMO_MODE: normal
+    LUMEN_AUTH_ENABLED: "1"
+    LUMEN_AUTH_SECRET: "${LUMEN_AUTH_SECRET:?Set LUMEN_AUTH_SECRET to a randomly generated secret}"
+    LUMEN_ALLOW_INSECURE_LOCAL_API: "0"
+    LUMEN_REQUIRE_API_AUTH: "1"
+    LUMEN_TRUSTED_PROXY_HEADERS: "0"
+    LUMEN_DATABASE_URL: sqlite:////data/lumen.db
+    LUMEN_OUTPUT_DIR: /data/outputs
+  volumes:
+    - lumen-data:/data
+  networks: [backend]
+
+services:
+  dashboard:
+    <<: *lumen
+    environment:
+      <<: *lumen-env
+      PORT: "8501"
+      MAX_UPLOAD_MB: "200"
+      LUMEN_DASHBOARD_CAMERA_PREVIEW_ENABLED: "${LUMEN_DASHBOARD_CAMERA_PREVIEW_ENABLED:-false}"
+      LUMEN_DASHBOARD_LIVE_STREAM_ENABLED: "${LUMEN_DASHBOARD_LIVE_STREAM_ENABLED:-false}"
+      LUMEN_LIVE_STREAM_UPSTREAM_URL: "${LUMEN_LIVE_STREAM_UPSTREAM_URL:-}"
+      LUMEN_LIVE_STREAM_UPSTREAM_TOKEN: "${LUMEN_LIVE_STREAM_UPSTREAM_TOKEN:-}"
+    # The dashboard can fetch models and connect to configured camera sources.
+    networks: [backend, dashboard-egress]
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  api:
+    <<: *lumen
+    command: [lumen, serve, --host, 0.0.0.0, --port, "8000"]
+    environment:
+      <<: *lumen-env
+      WEB_CONCURRENCY: "1"
+      LUMEN_LIVE_INGESTION_ENABLED: "${LUMEN_LIVE_INGESTION_ENABLED:-false}"
+      # Uvicorn leaves the peer address intact, even on loopback.
+      FORWARDED_ALLOW_IPS: ""
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  proxy:
+    image: lumen-caddy:local
+    build:
+      context: .
+      target: compose-proxy
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    depends_on:
+      dashboard:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      DASHBOARD_SITE: "${DASHBOARD_SITE:-http://dashboard.localhost}"
+      API_SITE: "${API_SITE:-http://api.localhost}"
+    ports:
+      - "${LUMEN_BIND_ADDRESS:-127.0.0.1}:${LUMEN_HTTP_PORT:-8080}:80"
+      - "${LUMEN_BIND_ADDRESS:-127.0.0.1}:${LUMEN_HTTPS_PORT:-8443}:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [backend, edge]
+
+networks:
+  backend:
+    internal: true
+  dashboard-egress:
+  edge:
+
+volumes:
+  lumen-data:
+    driver: local
+  caddy-data:
+  caddy-config:

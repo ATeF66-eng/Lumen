@@ -6,6 +6,7 @@ a confirmation nor a dismissal. Pending events are also excluded from the denomi
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from lumen.schemas import EventType, ReviewStatus
@@ -55,9 +56,18 @@ def evaluate_reviews(
     repository: Repository,
     *,
     run_id: str | None = None,
+    run_ids: Sequence[str] | None = None,
 ) -> ReviewEvaluation:
     """Compute per-rule precision from the repository's current review states."""
-    counts = repository.review_counts_by_type(run_id=run_id)
+    if run_ids is None:
+        counts = repository.review_counts_by_type(run_id=run_id)
+    else:
+        counts = {}
+        for selected_id in dict.fromkeys(run_ids):
+            for rule, statuses in repository.review_counts_by_type(run_id=selected_id).items():
+                merged = counts.setdefault(rule, {})
+                for status, total in statuses.items():
+                    merged[status] = merged.get(status, 0) + total
     rules = [
         _metrics(event_type.value, counts.get(event_type.value, {}))
         for event_type in EventType

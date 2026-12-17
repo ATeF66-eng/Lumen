@@ -58,6 +58,12 @@ class ZoneIndex:
         """Enabled zones in configuration order."""
         return [zone for zone, _ in self._entries]
 
+    def select(self, zone_ids: set[str]) -> ZoneIndex:
+        """Restrict this validated index to the resolved targets of a rule."""
+        selected = ZoneIndex.__new__(ZoneIndex)
+        selected._entries = [entry for entry in self._entries if entry[0].id in zone_ids]
+        return selected
+
     def containing(self, x: float, y: float) -> list[Zone]:
         """Return every enabled zone whose polygon covers the point (boundary inclusive)."""
         point = Point(float(x), float(y))
