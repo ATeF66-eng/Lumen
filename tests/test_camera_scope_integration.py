@@ -92,3 +92,22 @@ def test_legacy_import_preserves_credentials_and_alias_rows(repository, tmp_path
     binding = repository.scoped_to(result.context.camera_scope).get_worker_alias(event.event_id)
     assert (binding.alias, binding.updated_by) == ("station-a", "legacy-reviewer")
     assert repository.scoped_to(frozenset()).get_worker_alias(event.event_id) is None
+
+def test_read_legacy_run_config_without_rewriting_archive(tmp_path):
+    from pathlib import Path
+
+    import yaml
+
+    from lumen.dashboard.data import load_run_config
+    from lumen.storage import StoredRun
+    from tests.helpers import make_manifest
+
+    source = yaml.safe_load(Path("configs/default.yaml").read_text(encoding="utf-8"))
+    source.setdefault("evidence", {})["share_annotated_stream"] = True
+    source.setdefault("output", {})["encode_queue"] = 2
+    path = tmp_path / "config.yaml"
+    original = yaml.safe_dump(source)
+    path.write_text(original, encoding="utf-8")
+    config = load_run_config(StoredRun(make_manifest(), tmp_path))
+    assert config is not None and config.camera.id == source["camera"]["id"]
+    assert path.read_text(encoding="utf-8") == original

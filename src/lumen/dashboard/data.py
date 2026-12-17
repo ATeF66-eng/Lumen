@@ -574,8 +574,21 @@ def load_run_config(run: StoredRun) -> AppConfig | None:
         payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
             return None
-        return AppConfig.model_validate(payload)
-    except (OSError, UnicodeError, yaml.YAMLError, ValidationError):
+        try:
+            return AppConfig.model_validate(payload)
+        except ValidationError as exc:
+            # Archived Phase 1 runs contain options from a different pipeline build.
+            # Keep the original YAML and its hash. Only the dashboard projection drops extras.
+            for error in exc.errors(include_input=False):
+                if error["type"] != "extra_forbidden":
+                    return None
+                *parents, leaf = error["loc"]
+                container = payload
+                for field in parents:
+                    container = container[field]
+                del container[leaf]
+            return AppConfig.model_validate(payload)
+    except (OSError, UnicodeError, yaml.YAMLError, ValidationError, KeyError, IndexError, TypeError):
         return None
 
 
