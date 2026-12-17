@@ -59,13 +59,14 @@ def _to_st_page(
     page: PageDefinition,
     *,
     visibility: str = "visible",
+    default: bool | None = None,
 ) -> st.Page:
     return st.Page(
         str(_APP_PAGES_DIR / f"{page.module_name}.py"),
         title=page.title,
         icon=page.icon,
         url_path=page.slug,
-        default=page.slug == DEFAULT_PAGE_SLUG,
+        default=page.slug == DEFAULT_PAGE_SLUG if default is None else default,
         visibility=visibility,  # type: ignore[arg-type]
         help=page.purpose,
     )
@@ -79,6 +80,11 @@ def build_navigation(
     """Return the registered page groups, hiding unauthorized or public-disabled routes."""
     if public_demo is None:
         public_demo = get_settings().is_public_demo
+    if not public_demo and auth_context is not None and auth_context.camera_scope is not None:
+        return {"Camera & review": [
+            _to_st_page(page, default=page.slug == "live-monitoring")
+            for page in PAGES if page.slug in {"live-monitoring", "events-review"}
+        ]}
     core_pages = [_to_st_page(page) for page in PAGES]
     allowed_tool_pages: list[st.Page] = []
     if public_demo:

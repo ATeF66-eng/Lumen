@@ -23,6 +23,7 @@ from lumen.api.schemas import (
     AdminResetPasswordRequest,
     ApiKeyResponse,
     AuthMeResponse,
+    CameraGrantsRequest,
     ChangePasswordRequest,
     CreateApiKeyRequest,
     CreateApiKeyResponse,
@@ -385,9 +386,9 @@ def create_app(
         request: Request,
         limit: int = Query(default=50, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
-        _: AuthContext = Depends(require_permission(Permission.RUNS_READ)),
+        ctx: AuthContext = Depends(require_permission(Permission.RUNS_READ)),
     ) -> list[RunManifest]:
-        runs = request.app.state.repository.list_runs(limit=limit, offset=offset)
+        runs = request.app.state.repository.scoped_to(ctx.camera_scope).list_runs(limit=limit, offset=offset)
         return [stored.manifest for stored in runs]
 
     @app.post("/runs", response_model=RunManifest, status_code=status.HTTP_201_CREATED)
@@ -434,9 +435,9 @@ def create_app(
         run_id: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
-        _: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
+        ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> EventListResponse:
-        items, total = request.app.state.repository.list_events(
+        items, total = request.app.state.repository.scoped_to(ctx.camera_scope).list_events(
             EventFilter(
                 date=event_date,
                 camera_id=camera_id,
@@ -454,9 +455,9 @@ def create_app(
     def get_event(
         event_id: str,
         request: Request,
-        _: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
+        ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> Event:
-        event = request.app.state.repository.get_event(event_id)
+        event = request.app.state.repository.scoped_to(ctx.camera_scope).get_event(event_id)
         if event is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -468,10 +469,10 @@ def create_app(
     def list_audit(
         event_id: str,
         request: Request,
-        _: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
+        ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> list[AuditEntry]:
         try:
-            return request.app.state.repository.list_audit(event_id)
+            return request.app.state.repository.scoped_to(ctx.camera_scope).list_audit(event_id)
         except EventNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -485,7 +486,7 @@ def create_app(
         request: Request,
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_REVIEW)),
     ) -> ReviewResponse:
-        repo: Repository = request.app.state.repository
+        repo: Repository = request.app.state.repository.scoped_to(ctx.camera_scope)
         auth_service: AuthService = request.app.state.auth_service
         shared_db = ctx.is_authenticated and auth_service._database is repo.database
 
@@ -537,9 +538,9 @@ def create_app(
     def get_clip(
         clip_id: str,
         request: Request,
-        _: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
+        ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> FileResponse:
-        clip = request.app.state.repository.get_clip(clip_id)
+        clip = request.app.state.repository.scoped_to(ctx.camera_scope).get_clip(clip_id)
         if clip is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -703,6 +704,26 @@ def create_app(
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user not found")
         return _to_user_response(user)
+
+    @app.put("/admin/users/{user_id}/camera-grants", response_model=CameraGrantsRequest)
+    def admin_set_camera_grants(
+        user_id: str,
+        body: CameraGrantsRequest,
+        request: Request,
+        ctx: AuthContext = Depends(
+            require_permission(Permission.USERS_WRITE, require_authenticated=True)
+        ),
+    ) -> CameraGrantsRequest:
+        service: AuthService = request.app.state.auth_service
+        try:
+            cameras = service.set_camera_grants(user_id, body.cameras, actor=ctx)
+        except UserNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except AuthConflictError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return CameraGrantsRequest(cameras=sorted(cameras))
 
     @app.patch("/admin/users/{user_id}/role", response_model=UserResponse)
     def admin_change_role(

@@ -35,6 +35,7 @@ from lumen.config import (
 )
 from lumen.context.draw import draw_zones_interactive
 from lumen.context.zones import ZoneError
+from lumen.dataset import DatasetError, check_dataset
 from lumen.demo import DemoError, run_demo, seed_demo_manifest
 from lumen.eval import (
     EvalError,
@@ -124,6 +125,28 @@ def _load_preset_by_name(name: str) -> PresetConfig:
     if not path.is_file():
         _fail(f"Preset {normalized!r} was not found at {path}")
     return load_preset(path)
+
+
+data_app = typer.Typer(help="Check the local dataset inventory.", no_args_is_help=True)
+app.add_typer(data_app, name="data")
+
+
+@data_app.command("check")
+def data_check(
+    root: Annotated[
+        Path | None, typer.Option("--root", help="Override the configured data root.")
+    ] = None,
+    manifest: Annotated[
+        Path | None, typer.Option("--manifest", help="Override the dataset manifest file.")
+    ] = None,
+) -> None:
+    """Validate the files listed in the local dataset manifest."""
+    try:
+        recordings = check_dataset(root if root is not None else get_settings().data_root, manifest)
+    except DatasetError as exc:
+        _fail(str(exc))
+    count = sum(len(files) for files in recordings.values())
+    typer.echo(f"Validated {count} file(s) across {len(recordings)} recording(s).")
 
 
 @app.command()

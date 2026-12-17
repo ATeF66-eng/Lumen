@@ -8,6 +8,7 @@ for a match because tracker ids can change without changing the event.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from statistics import mean
 
 from lumen.eval.annotations import EventAnnotationFile, EventInterval
 from lumen.eval.errors import EvalError
@@ -32,6 +33,8 @@ class EventTypeMetrics:
     max_delay_s: float | None
     unmatched_predictions: tuple[int, ...]
     unmatched_ground_truth: tuple[int, ...]
+    mean_absolute_duration_error_s: float | None = None
+    matched_clip_reference_rate: float | None = None
 
 
 @dataclass(frozen=True)
@@ -48,12 +51,6 @@ class EventEvaluation:
 
 def _ratio(numerator: int, denominator: int) -> float | None:
     return None if denominator == 0 else numerator / denominator
-
-
-def _f1(precision: float | None, recall: float | None) -> float | None:
-    if precision is None or recall is None or precision + recall == 0.0:
-        return None
-    return 2.0 * precision * recall / (precision + recall)
 
 
 def temporal_iou(
@@ -97,11 +94,16 @@ def _metrics(
 ) -> EventTypeMetrics:
     matched_gt = {match[0] for match in matches}
     matched_predictions = {match[1] for match in matches}
-    delays = [
-        predictions[prediction_index].start_video_time_s
-        - annotations.events[ground_truth_index].start_video_time_s
-        for ground_truth_index, prediction_index, _ in matches
-    ]
+    delays: list[float] = []
+    duration_errors: list[float] = []
+    matches_with_clip = 0
+    for ground_truth_index, prediction_index, _ in matches:
+        label = annotations.events[ground_truth_index]
+        prediction = predictions[prediction_index]
+        delay = prediction.start_video_time_s - label.start_video_time_s
+        delays.append(delay)
+        duration_errors.append(abs(prediction.end_video_time_s - label.end_video_time_s - delay))
+        matches_with_clip += bool(prediction.evidence.clip_path)
     true_positives = len(matches)
     false_positives = len(prediction_indices) - true_positives
     false_negatives = len(gt_indices) - true_positives
@@ -116,10 +118,12 @@ def _metrics(
         false_negatives=false_negatives,
         precision=precision,
         recall=recall,
-        f1=_f1(precision, recall),
+        f1=_ratio(2 * true_positives, len(prediction_indices) + len(gt_indices)),
         false_alerts_per_camera_hour=_false_alerts_per_hour(false_positives, duration_s),
-        mean_delay_s=sum(delays) / len(delays) if delays else None,
+        mean_delay_s=mean(delays) if delays else None,
         max_delay_s=max(delays) if delays else None,
+        mean_absolute_duration_error_s=mean(duration_errors) if duration_errors else None,
+        matched_clip_reference_rate=_ratio(matches_with_clip, true_positives),
         unmatched_predictions=tuple(
             sorted(index for index in prediction_indices if index not in matched_predictions)
         ),

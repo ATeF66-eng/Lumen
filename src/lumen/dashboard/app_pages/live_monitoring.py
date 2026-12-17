@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from html import escape
 from pathlib import Path
 
@@ -21,9 +22,14 @@ from lumen.dashboard.data import (
     event_display_title,
     format_wall_clock,
 )
-from lumen.dashboard.live_media import issue_live_media, live_media_configuration_issue
+from lumen.dashboard.live_media import (
+    issue_live_media,
+    live_delivery_health,
+    live_media_configuration_issue,
+)
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.dashboard.usb_panel import render_usb_panel
 from lumen.demo.templates import severity_for_event
 from lumen.storage import Repository
 
@@ -60,8 +66,11 @@ def render_live_alerts(repository: Repository) -> None:
     context = enforce_dashboard_auth()
     if not context.is_authenticated or not context.can(Permission.EVENTS_READ):
         return
+    repository = repository.scoped_to(context.camera_scope)
     with panel("Live safety alerts", key="live_safety_alerts"):
         st.caption("Recent candidate observations and their current review status.")
+        if context.camera_scope is None and (health := live_delivery_health()):
+            st.caption(health)
         events = repository.recent_live_events()
         if not events:
             st.info("No live safety observations have been received.")
@@ -94,8 +103,12 @@ def render() -> None:
         eyebrow=PAGE.group,
         show_logo=True,
     )
-    with panel("Live AI Camera", key="live_monitoring_camera"):
-        render_live_feed(grant, configuration_issue=live_media_configuration_issue())
+    settings = get_settings()
+    if settings.dashboard_usb_camera and sys.platform == "win32" and not settings.is_public_demo:
+        render_usb_panel(context)
+    else:
+        with panel("Live AI Camera", key="live_monitoring_camera"):
+            render_live_feed(grant, configuration_issue=live_media_configuration_issue())
     if context.can(Permission.EVENTS_READ):
         st.page_link("app_pages/events_review.py", label="Review historical analyses")
     if context.is_authenticated and not get_settings().is_public_demo:

@@ -860,6 +860,28 @@
       "title": "RunStatus",
       "type": "string"
     },
+    "RunTimings": {
+      "additionalProperties": false,
+      "description": "Run-level timing summary, available even when JSONL output is disabled.",
+      "properties": {
+        "perception": {
+          "$ref": "#/$defs/TimingDistribution"
+        },
+        "stages": {
+          "additionalProperties": {
+            "$ref": "#/$defs/TimingDistribution"
+          },
+          "title": "Stages",
+          "type": "object"
+        }
+      },
+      "required": [
+        "perception",
+        "stages"
+      ],
+      "title": "RunTimings",
+      "type": "object"
+    },
     "TimestampSource": {
       "description": "Where the wall-clock anchor for a record came from.",
       "enum": [
@@ -870,6 +892,54 @@
       ],
       "title": "TimestampSource",
       "type": "string"
+    },
+    "TimingDistribution": {
+      "additionalProperties": false,
+      "description": "Milliseconds accumulated for one run timing series.",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "p50_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P50 Ms"
+        },
+        "p95_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P95 Ms"
+        },
+        "total_ms": {
+          "minimum": 0,
+          "title": "Total Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "count",
+        "total_ms"
+      ],
+      "title": "TimingDistribution",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1075,6 +1145,17 @@
     },
     "timestamp_source": {
       "$ref": "#/$defs/TimestampSource"
+    },
+    "timings": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunTimings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "video_path": {
       "minLength": 1,

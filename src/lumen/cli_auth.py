@@ -104,6 +104,48 @@ def _resolve_password(
     return str(typer.prompt(prompt_label, hide_input=True, confirmation_prompt=True))
 
 
+@auth_app.command("import-phase1-accounts")
+def import_phase1_accounts_cmd(
+    source: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+) -> None:
+    """Copy hashed Phase 1 identities and camera entitlements into the auth database."""
+    from lumen.auth.legacy import import_accounts
+
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Account import requires normal mode.")
+    database, _ = _open_auth_service(settings)
+    try:
+        count = import_accounts(database, source, actor=_cli_actor())
+    except (ValueError, AuthError) as exc:
+        _fail(str(exc))
+    finally:
+        database.dispose()
+    typer.echo(f"Imported {count} accounts.")
+
+
+@auth_app.command("set-camera-grants")
+def set_camera_grants_cmd(
+    username: Annotated[str, typer.Argument()],
+    cameras: Annotated[list[str] | None, typer.Option("--camera")] = None,
+) -> None:
+    """Replace a reviewer's camera scope. Omit --camera to revoke all camera grants."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Camera grant management requires normal mode.")
+    database, service = _open_auth_service(settings)
+    try:
+        user = service.get_user_by_username(username)
+        if user is None:
+            _fail("User not found.")
+        grants = service.set_camera_grants(user.user_id, cameras or [], actor=_cli_actor())
+    except (ValueError, AuthError) as exc:
+        _fail(str(exc))
+    finally:
+        database.dispose()
+    typer.echo(f"Assigned {len(grants)} cameras.")
+
+
 @auth_app.command("bootstrap-admin")
 def bootstrap_admin_cmd(
     username: Annotated[str | None, typer.Option("--username", help="Initial admin username.")] = None,

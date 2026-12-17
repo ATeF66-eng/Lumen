@@ -239,3 +239,75 @@ State the data source, camera, run id, label author, and whether labels were ind
 system output. Report per-type event metrics and false alerts per camera-hour, not only an overall
 average. Call out classes or event types with no labels. Keep the limitations section intact: these
 metrics describe candidate events over temporary tracks, never worker performance.
+
+
+## Local dataset manifest
+
+Use one local root for the videos and their labels. `LUMEN_DATA_ROOT` defaults to `data/`.
+Each filename is relative to the root. The manifest itself defaults to `manifest.yaml` within
+that root. This example inventories one labeled recording and the committed demo fixture.
+
+```yaml
+recordings:
+  assembly-cam-a:
+    video: raw/assembly-cam-a.mp4
+    coco: labels/assembly-cam-a-person.json
+    mot: labels/assembly-cam-a-gt.txt
+    events: labels/assembly-cam-a-events.json
+    phones: labels/assembly-cam-a-phone.json
+    ppe: labels/assembly-cam-a-ppe.json
+  offline-demo:
+    synthetic_annotations: annotations/demo_events.json
+```
+
+Include only the files present for a recording. `lumen data check` verifies that referenced
+files exist below the root and rejects traversal or symlinks escaping it. The evaluation
+commands validate each annotation format when they read it. Keep local manifests and pilot
+files private. The committed demo annotations keep their existing path.
+
+## Versioned evaluation splits
+
+Keep a local manifest version and one `split_lock` per sample. The asset SHA-256
+covers the image or video bytes. Assign source, factory, camera, session and
+near-duplicate IDs consistently across the corpus, including crops and alternate
+exports. Use globally scoped IDs, for example `plant-a:camera-02`. Keep the full
+source in a single split. Omit inapplicable IDs for independent still images.
+
+```yaml
+version: phone-001
+recordings:
+  aisle-sample:
+    video: pilot/aisle-001.mp4
+    phones: pilot/aisle-001-coco.json
+    split_lock:
+      split: development
+      asset_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      source: plant-a:original-001
+      factory: plant-a
+      camera: plant-a:camera-02
+      session: plant-a:2026-12-16-am
+      near_duplicate: plant-a:aisle-arrival-03
+      prior_development_use: true
+```
+
+`lumen data check` verifies the asset hashes and rejects overlap across
+`train`, `development` and `test` for these IDs. It also rejects explicitly marked
+prior development use in the test split. The dataset curator identifies
+near-duplicates, records source rights, verifies freshness against earlier work
+and freezes label hashes separately. Keep the final test manifest and assets
+under restricted access. Mark generated or staged data in the provenance register.
+Only verified real capture is eligible for the factory acceptance set.
+
+### Phone annotation review
+
+Draw tight boxes around visible phone pixels, including visible portions of
+partially occluded devices. Preserve the native pixel size and mark the smallest
+size range separately. During initial annotation, route boxes under 8 native
+pixels on their shorter side to ignore review. Record occlusion, lighting, camera
+angle, source frame and context. Mark unresolved objects and regions as ignore.
+Keep them out of YOLO training unless they can be adjudicated or safely excluded
+from the crop. Require a second reviewer for ambiguous devices and disputed
+negatives. Mark tablets, gloves, reflective clothing, tools and industrial
+equipment as hard negatives only after reviewing the entire crop for phones.
+Annotate phone presence and observable handset use independently. Record
+video-relative intervals and the temporary in-recording track for use events.

@@ -68,6 +68,12 @@ def _upgrade_0003_evidence_deletion_outbox(connection: Connection) -> None:
     )
 
 
+def _upgrade_0004_live_and_camera_scope(connection: Connection) -> None:
+    _create_tables_and_indexes(
+        connection, ("live_runs", "live_event_receipts", "camera_grants", "worker_alias_bindings"),
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version="0001_core_tables",
@@ -83,6 +89,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0003_evidence_deletion_outbox",
         description="Transactional outbox for idempotent physical evidence file deletion",
         upgrade=_upgrade_0003_evidence_deletion_outbox,
+    ),
+    Migration(
+        version="0004_live_and_camera_scope",
+        description="Live run receipts, camera grants, and legacy worker alias bindings",
+        upgrade=_upgrade_0004_live_and_camera_scope,
     ),
 )
 

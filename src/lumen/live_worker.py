@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hmac
 import logging
 import math
@@ -13,14 +12,13 @@ import shutil
 import signal
 import socket
 import ssl
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
-from threading import BoundedSemaphore, Thread
 from threading import Event as ThreadEvent
-from time import monotonic, sleep
+from threading import Thread
+from time import monotonic
 from uuid import uuid4
 
 import anyio
@@ -31,13 +29,15 @@ import psutil
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from lumen.config import LoadedConfig, get_settings, load_config, with_config
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import CameraCapture, LatestFrameBuffer, LiveReader
 from lumen.ingestion.video import resize_for_inference
+from lumen.live_delivery import EventDelivery
+from lumen.live_delivery import LiveApi as LiveApi
 from lumen.live_metrics import LiveMetrics
 from lumen.live_stream import CONTENT_TYPE, MEDIA_HEADERS, mjpeg_frames
 from lumen.perception.factory import (
@@ -47,7 +47,7 @@ from lumen.perception.factory import (
     build_ppe_detector,
 )
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import Event, FrameResult, RunManifest, RunStatus, TimestampSource
+from lumen.schemas import FrameResult, RunManifest, TimestampSource
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,9 @@ def _publish_jpeg(
     return published_at, age
 
 
-def origin_app(frames: LatestFrameBuffer[bytes], token: str) -> Starlette:
+def origin_app(
+    frames: LatestFrameBuffer[bytes], token: str, *, delivery: EventDelivery | None = None,
+) -> Starlette:
     """Require the dashboard's upstream credential and bound concurrent viewers."""
     slots = anyio.Semaphore(8)
 
@@ -98,7 +100,15 @@ def origin_app(frames: LatestFrameBuffer[bytes], token: str) -> Starlette:
 
         return StreamResponse(mjpeg_frames(frames), media_type=CONTENT_TYPE, headers=MEDIA_HEADERS)
 
-    return Starlette(routes=[Route("/video", serve)])
+    async def delivery_status(request: Request) -> Response:
+        if not hmac.compare_digest(
+            request.headers.get("authorization", "").encode(), f"Bearer {token}".encode(),
+        ):
+            return Response(status_code=401, headers=MEDIA_HEADERS)
+        health = delivery.health() if delivery else {"delivery": "disabled", "pending": 0}
+        return JSONResponse(health, headers=MEDIA_HEADERS)
+
+    return Starlette(routes=[Route("/video", serve), Route("/delivery", delivery_status)])
 
 
 def _live_target_fps(value: str) -> float:
@@ -152,102 +162,6 @@ def _configuration(
     return with_config(loaded, config, comment="Host live camera pipeline")
 
 
-class LiveApi:
-    def __init__(self, client: httpx.Client, directory: Path) -> None:
-        self.client = client
-        self.directory = directory
-        self.initial_manifest: RunManifest | None = None
-        self.running: RunManifest | None = None
-        self.delivery_failed = False
-
-    def put(self, run_id: str, action: str, **kwargs) -> None:
-        for attempt in range(3):
-            try:
-                response = self.client.put(f"/live/runs/{run_id}/{action}", **kwargs)
-            except httpx.TransportError:
-                if attempt == 2:
-                    raise RuntimeError(f"live API {action} transport failed") from None
-            else:
-                if response.status_code == 204:
-                    return
-                if response.status_code < 500 or attempt == 2:
-                    raise RuntimeError(f"live API {action} returned HTTP {response.status_code}")
-            sleep(0.25 * (attempt + 1))
-
-    def start(self, manifest: RunManifest) -> None:
-        self.put(manifest.run_id, "start", content=manifest.model_dump_json())
-        self.running = manifest
-
-    def event(self, event: Event) -> None:
-        paths = [event.evidence.clip_path, *event.evidence.keyframe_paths]
-        # Leave space for JSON and base64 expansion under the 32 MiB server limit.
-        if sum((self.directory / path).stat().st_size for path in paths if path) > 23 * 1024**2:
-            raise RuntimeError("encoded live evidence exceeds the API upload limit")
-        files = {
-            path: base64.b64encode((self.directory / path).read_bytes()).decode()
-            for path in paths if path is not None
-        }
-        self.put(event.run_id, "events", json={"event": event.model_dump(mode="json"), "files": files})
-
-    def finish(self, *, delivery_failed: bool = False) -> None:
-        if self.running is None:
-            return
-        manifest = RunManifest.model_validate_json((self.directory / "manifest.json").read_bytes())
-        if manifest.status == RunStatus.FAILED or delivery_failed:
-            manifest = manifest.model_copy(update={
-                "status": RunStatus.FAILED, "error": "live pipeline failed; see worker logs",
-            })
-        self.put(manifest.run_id, "finish", content=manifest.model_copy(
-            update={"outputs": {}},
-        ).model_dump_json())
-
-
-class EventDelivery:
-    """One FIFO for API start, event and finish, bounded across camera segments."""
-
-    def __init__(self, executor: ThreadPoolExecutor) -> None:
-        self._executor = executor
-        self._segments = BoundedSemaphore(2)
-        self._events = BoundedSemaphore(4)
-
-    def reserve(self) -> bool:
-        return self._segments.acquire(blocking=False)
-
-    def enqueue(self, api: LiveApi, event: Event) -> None:
-        if not self._events.acquire(blocking=False):
-            api.delivery_failed = True
-            logger.warning("live delivery queue full; dropped candidate %s", event.event_id)
-            return
-        self._executor.submit(self._send, api, event)
-
-    def _send(self, api: LiveApi, event: Event) -> None:
-        try:
-            if api.running is None:
-                if api.initial_manifest is None:
-                    raise RuntimeError("live run has no initial manifest")
-                api.start(api.initial_manifest)
-            api.event(event)
-        except Exception:
-            api.delivery_failed = True
-            logger.exception("live delivery failed for %s", event.event_id)
-        finally:
-            self._events.release()
-
-    def finish(self, api: LiveApi) -> None:
-        self._executor.submit(self._finish, api)
-
-    def _finish(self, api: LiveApi) -> None:
-        try:
-            api.finish(delivery_failed=api.delivery_failed)
-        except Exception:
-            logger.exception("live run finalization failed for %s", api.directory.name)
-        finally:
-            try:
-                shutil.rmtree(api.directory)
-            finally:
-                self._segments.release()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -270,7 +184,7 @@ def main() -> None:
     if settings.is_public_demo or token is None or len(token.get_secret_value()) < 32:
         parser.error("normal mode and a live stream upstream token of at least 32 characters are required")
     if not 1 <= args.segment_frames <= 600 or not re.fullmatch(r"video[0-9]+", args.camera.name):
-        parser.error("use a V4L2 camera and 1–600 frames per segment")
+        parser.error("use a V4L2 camera and 1â€“600 frames per segment")
 
     api_key = os.environ.get("LUMEN_LIVE_WORKER_API_KEY")
     if args.api_url and (
@@ -312,36 +226,30 @@ def main() -> None:
         signal.signal(sig, lambda *_: stop.set())
     frames: LatestFrameBuffer[bytes] = LatestFrameBuffer()
     metrics = LiveMetrics() if args.live_metrics else None
-    app = origin_app(frames, token.get_secret_value())
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
     verification = ssl.create_default_context(cafile=str(args.api_ca) if args.api_ca else None)
 
     with socket.create_server((args.bind, args.port), backlog=16) as sock, httpx.Client(
         base_url=args.api_url or "", verify=verification, trust_env=False,
         headers={"X-API-Key": api_key} if api_key else None,
-        timeout=httpx.Timeout(40, connect=3),
+        timeout=httpx.Timeout(35, connect=3),
     ) as client:
+        runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
+        spool = args.weights.parent / "spool" / args.camera.name
+        delivery = EventDelivery(client, spool) if args.api_url else None
+        camera = CameraCapture(args.camera, stop, runtime_dir / "lumen" / "locks", metrics=metrics)
+        app = origin_app(frames, token.get_secret_value(), delivery=delivery)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
         web = Thread(target=server.run, kwargs={"sockets": [sock]}, name="lumen-live-origin")
         web.start()
         try:
-            runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
             with (
                 metrics.reporting() if metrics is not None else nullcontext(),
-                CameraCapture(args.camera, stop, runtime_dir / "lumen" / "locks",
-                              metrics=metrics) as camera,
-                ThreadPoolExecutor(max_workers=1, thread_name_prefix="lumen-delivery") as executor,
+                camera,
+                delivery if delivery is not None else nullcontext(),
             ):
-                delivery = EventDelivery(executor)
-                spool = args.weights.parent / "spool"
                 spool.mkdir(mode=0o700, parents=True, exist_ok=True)
                 while (reader := camera.next_run(source)) is not None:
                     output_dir = Path(mkdtemp(prefix="run-", dir=spool))
-                    api = None
-                    if args.api_url:
-                        if delivery.reserve():
-                            api = LiveApi(client, output_dir)
-                        else:
-                            logger.warning("live delivery busy; evaluating without persistence for this segment")
                     last_report = monotonic()
                     samples = 0
                     latency_sum = 0.0
@@ -379,8 +287,8 @@ def main() -> None:
                             detector=detector, pose_estimator=pose, phone_detector=phone, ppe_detector=ppe,
                             timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
                             on_frame=render,
-                            on_running=partial(setattr, api, "initial_manifest") if api else None,
-                            on_live_event=partial(delivery.enqueue, api) if api else None,
+                            on_running=partial(delivery.register, output_dir) if delivery else None,
+                            on_live_event=partial(delivery.enqueue, output_dir) if delivery else None,
                             live_metrics=metrics,
                         )
                         manifest = RunManifest.model_validate_json(result.manifest_path.read_bytes())
@@ -397,8 +305,8 @@ def main() -> None:
                     finally:
                         if reader.termination_reason != "processing_limit":
                             frames.clear()
-                        if api is not None:
-                            delivery.finish(api)
+                        if delivery is not None:
+                            delivery.seal(output_dir)
                         else:
                             shutil.rmtree(output_dir)
         finally:

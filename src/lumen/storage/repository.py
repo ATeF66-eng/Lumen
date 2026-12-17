@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -21,6 +22,7 @@ from typing import Any, Literal
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from lumen.config import (
     _SYSTEM_SYMLINK_STOP_PARENTS,
@@ -36,6 +38,7 @@ from lumen.schemas import (
     ReviewStatus,
     RunManifest,
     RunStatus,
+    WorkerAliasBinding,
     utcnow,
 )
 from lumen.storage.db import Database, ReadOnlyError, StorageError
@@ -48,7 +51,10 @@ from lumen.storage.models import (
     LiveRunRow,
     MachineStateRow,
     RunRow,
+    WorkerAliasRow,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class DuplicateRunError(StorageError):
@@ -78,6 +84,41 @@ class EventFilter:
     run_id: str | None = None
     limit: int = 100
     offset: int = 0
+    rule_id: str | None = None
+
+
+@dataclass(frozen=True)
+class EventCursor:
+    """Stable sort position for a candidate queue page."""
+
+    start_timestamp: str | None
+    created_at: str
+    event_id: str
+
+    @classmethod
+    def from_row(cls, row: EventRow) -> EventCursor:
+        return cls(row.start_timestamp, row.created_at, row.event_id)
+
+    def after(self) -> ColumnElement[bool]:
+        """Match positions strictly after this cursor in the review sort order."""
+        tie = or_(
+            EventRow.created_at < self.created_at,
+            and_(EventRow.created_at == self.created_at, EventRow.event_id > self.event_id),
+        )
+        if self.start_timestamp is None:
+            return and_(EventRow.start_timestamp.is_(None), tie)
+        return or_(
+            EventRow.start_timestamp < self.start_timestamp,
+            EventRow.start_timestamp.is_(None),
+            and_(EventRow.start_timestamp == self.start_timestamp, tie),
+        )
+
+
+@dataclass(frozen=True)
+class EventPage:
+    events: list[Event]
+    total: int
+    next_cursor: EventCursor | None
 
 
 @dataclass(frozen=True)
@@ -322,6 +363,19 @@ def _safe_unlink_evidence(run_output_dir: str, relative_path: str) -> Literal["d
     """Unlink a confined regular evidence file using ``dir_fd`` and ``O_NOFOLLOW``."""
     raw_root = _validate_unnormalized_root(run_output_dir)
     parts = _validate_relative_evidence_path(relative_path)
+    if os.name == "nt":
+        from lumen.storage.windows_paths import unlink_regular_file
+
+        confined_path = _safe_canonical_evidence_target(run_output_dir, relative_path)
+        if confined_path != raw_root / Path(*parts):
+            raise _UnsafeEvidencePathError("evidence path must not contain a reparse point")
+        try:
+            unlink_regular_file(confined_path)
+        except FileNotFoundError:
+            return "missing"
+        except ValueError as exc:
+            raise _UnsafeEvidencePathError(str(exc)) from exc
+        return "deleted"
     try:
         cur_fd = _open_dir_nofollow_existing(raw_root)
     except FileNotFoundError:
@@ -431,12 +485,23 @@ def _audit_model(row: AuditRow) -> AuditEntry:
     )
 
 
+_EVENT_ORDER = (
+    EventRow.start_timestamp.desc().nullslast(),
+    EventRow.created_at.desc(),
+    EventRow.event_id,
+)
+
+
 class Repository:
     """Persistence operations shared by the pipeline, API, and dashboard."""
 
-    def __init__(self, database: Database, *, read_only: bool | None = None) -> None:
+    def __init__(
+        self, database: Database, *, read_only: bool | None = None,
+        camera_scope: frozenset[str] | None = None,
+    ) -> None:
         """Wrap a database engine. Call :meth:`initialize` before use."""
         self._database = database
+        self._camera_scope = camera_scope
         self.read_only = database.read_only if read_only is None else (database.read_only or bool(read_only))
 
     @classmethod
@@ -622,46 +687,73 @@ class Repository:
 
     def append_live_event(
         self, event: Event, output_dir: Path, key_id: str, digest: str,
-        publish_evidence: Callable[[], None],
+        publish_evidence: Callable[[], Callable[[], None] | None],
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
-        with self._database.write_session() as session:
-            run = session.get(RunRow, event.run_id)
-            live = session.get(LiveRunRow, event.run_id)
-            if (run is None or live is None or live.key_id != key_id
-                    or run.camera_id != event.camera_id):
-                return False
-            if run.output_dir != output_dir.as_posix():
-                return False
-            manifest = RunManifest.model_validate_json(run.manifest_json)
-            if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:
-                return False
-            anchor = manifest.timestamp_anchor
-            if anchor is None or (
-                event.start_timestamp != anchor + timedelta(seconds=event.start_video_time_s)
-                or event.end_timestamp != anchor + timedelta(seconds=event.end_video_time_s)
-            ):
-                return False
-            receipt = session.get(LiveEventReceiptRow, event.event_id)
-            if receipt is not None:
-                return receipt.run_id == event.run_id and receipt.digest == digest
-            if run.status != RunStatus.RUNNING.value:
-                return False
-            publish_evidence()
-            session.add(_event_row(event))
-            if event.evidence.clip_path is not None:
-                session.add(_clip_row(event, _iso(utcnow()) or ""))
-            session.add(LiveEventReceiptRow(
-                event_id=event.event_id, run_id=event.run_id, digest=digest,
-            ))
+        rollback_media = None
+        try:
+            with self._database.write_session() as session:
+                run = session.get(RunRow, event.run_id)
+                live = session.get(LiveRunRow, event.run_id)
+                if (run is None or live is None or live.key_id != key_id
+                        or run.camera_id != event.camera_id):
+                    return False
+                if run.output_dir != output_dir.as_posix():
+                    return False
+                manifest = RunManifest.model_validate_json(run.manifest_json)
+                if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:
+                    return False
+                anchor = manifest.timestamp_anchor
+                if anchor is None or (
+                    event.start_timestamp != anchor + timedelta(seconds=event.start_video_time_s)
+                    or event.end_timestamp != anchor + timedelta(seconds=event.end_video_time_s)
+                ):
+                    return False
+                receipt = session.get(LiveEventReceiptRow, event.event_id)
+                if receipt is not None:
+                    return receipt.run_id == event.run_id and receipt.digest == digest
+                if run.status != RunStatus.RUNNING.value:
+                    return False
+                session.add(_event_row(event))
+                if event.evidence.clip_path is not None:
+                    session.add(_clip_row(event, _iso(utcnow()) or ""))
+                session.add(LiveEventReceiptRow(
+                    event_id=event.event_id, run_id=event.run_id, digest=digest,
+                ))
+                session.flush()
+                rollback_media = publish_evidence()
+        except Exception:
+            if rollback_media is not None:
+                # A lost commit response can be ambiguous. Confirm rollback before cleanup.
+                try:
+                    with self._database.session() as check:
+                        if check.get(LiveEventReceiptRow, event.event_id) is None:
+                            rollback_media()
+                except (OSError, SQLAlchemyError):
+                    logger.exception("could not reconcile evidence for %s", event.event_id)
+            raise
         return True
+
+    def scoped_to(self, cameras: frozenset[str] | None) -> Repository:
+        """Apply camera constraints before database pagination and lookup."""
+        if cameras is None:
+            return self
+        if self._camera_scope is not None:
+            cameras = cameras & self._camera_scope
+        return Repository(self._database, read_only=self.read_only, camera_scope=cameras)
+
+    def _camera_conditions(self, column):
+        return [] if self._camera_scope is None else [column.in_(self._camera_scope)]
+
+    def _can_access_camera(self, camera_id: str) -> bool:
+        return self._camera_scope is None or camera_id in self._camera_scope
 
     def get_run(self, run_id: str) -> StoredRun | None:
         """Return a persisted run and its output root."""
         with self._database.session() as session:
             row = session.get(RunRow, run_id)
-            if row is None:
+            if row is None or not self._can_access_camera(row.camera_id):
                 return None
             return StoredRun(
                 manifest=RunManifest.model_validate_json(row.manifest_json),
@@ -673,6 +765,7 @@ class Repository:
         with self._database.session() as session:
             rows = session.scalars(
                 select(RunRow)
+                .where(*self._camera_conditions(RunRow.camera_id))
                 .order_by(RunRow.started_at.desc(), RunRow.run_id)
                 .limit(limit)
                 .offset(offset)
@@ -685,10 +778,8 @@ class Repository:
                 for row in rows
             ]
 
-    def list_events(self, filters: EventFilter | None = None) -> tuple[list[Event], int]:
-        """Return matching events and the total count before limit/offset."""
-        filters = filters or EventFilter()
-        conditions = []
+    def _event_conditions(self, filters: EventFilter) -> list[ColumnElement[bool]]:
+        conditions = self._camera_conditions(EventRow.camera_id)
         if filters.date is not None:
             start = datetime.combine(filters.date, time.min, tzinfo=UTC).isoformat()
             end = datetime.combine(filters.date + timedelta(days=1), time.min, tzinfo=UTC).isoformat()
@@ -700,10 +791,19 @@ class Repository:
             conditions.append(EventRow.zone_id == filters.zone_id)
         if filters.event_type is not None:
             conditions.append(EventRow.event_type == filters.event_type.value)
+        if filters.rule_id is not None:
+            conditions.append(EventRow.rule_id == filters.rule_id)
         if filters.review_status is not None:
             conditions.append(EventRow.review_status == filters.review_status.value)
         if filters.run_id is not None:
             conditions.append(EventRow.run_id == filters.run_id)
+
+        return conditions
+
+    def list_events(self, filters: EventFilter | None = None) -> tuple[list[Event], int]:
+        """Return matching events and the total count before limit/offset."""
+        filters = filters or EventFilter()
+        conditions = self._event_conditions(filters)
 
         with self._database.session() as session:
             total = session.scalar(
@@ -712,15 +812,28 @@ class Repository:
             rows = session.scalars(
                 select(EventRow)
                 .where(*conditions)
-                .order_by(
-                    EventRow.start_timestamp.desc().nullslast(),
-                    EventRow.created_at.desc(),
-                    EventRow.event_id,
-                )
+                .order_by(*_EVENT_ORDER)
                 .limit(filters.limit)
                 .offset(filters.offset)
             ).all()
             return [Event.model_validate_json(row.event_json) for row in rows], int(total or 0)
+
+    def event_page(self, filters: EventFilter, after: EventCursor | None = None) -> EventPage:
+        """Read a keyset page without scanning earlier matching candidates."""
+        conditions = self._event_conditions(filters)
+        statement = select(EventRow).where(*conditions)
+        if after is not None:
+            statement = statement.where(after.after())
+        with self._database.session() as session:
+            total = session.scalar(select(func.count()).select_from(EventRow).where(*conditions))
+            rows = list(session.scalars(statement.order_by(*_EVENT_ORDER).limit(filters.limit + 1)))
+            window = rows[: filters.limit]
+            next_cursor = EventCursor.from_row(window[-1]) if len(rows) > filters.limit else None
+            return EventPage(
+                [Event.model_validate_json(row.event_json) for row in window],
+                int(total or 0),
+                next_cursor,
+            )
 
     def recent_live_events(self, *, limit: int = 8) -> list[Event]:
         """Read verified live arrivals, including their current review state."""
@@ -728,6 +841,7 @@ class Repository:
             rows = session.scalars(
                 select(EventRow)
                 .join(LiveEventReceiptRow, LiveEventReceiptRow.event_id == EventRow.event_id)
+                .where(*self._camera_conditions(EventRow.camera_id))
                 .order_by(EventRow.start_timestamp.desc(), EventRow.event_id)
                 .limit(limit)
             )
@@ -738,7 +852,10 @@ class Repository:
         with self._database.session() as session:
             zones = session.scalars(
                 select(EventRow.zone_id)
-                .where(EventRow.run_id == run_id, EventRow.zone_id.is_not(None))
+                .where(
+                    EventRow.run_id == run_id, EventRow.zone_id.is_not(None),
+                    *self._camera_conditions(EventRow.camera_id),
+                )
                 .distinct()
                 .order_by(EventRow.zone_id)
             )
@@ -757,6 +874,7 @@ class Repository:
                     EventRow.review_status,
                     func.count(),
                 )
+                .where(*self._camera_conditions(EventRow.camera_id))
                 .group_by(EventRow.event_type, EventRow.review_status)
                 .order_by(EventRow.event_type, EventRow.review_status)
             )
@@ -772,7 +890,23 @@ class Repository:
         """Return one event or ``None``."""
         with self._database.session() as session:
             row = session.get(EventRow, event_id)
-            return None if row is None else Event.model_validate_json(row.event_json)
+            if row is None or not self._can_access_camera(row.camera_id):
+                return None
+            return Event.model_validate_json(row.event_json)
+
+    def get_worker_alias(self, event_id: str) -> WorkerAliasBinding | None:
+        """Return the historical binding for an authorized temporary track."""
+        with self._database.session() as session:
+            event = session.get(EventRow, event_id)
+            if (event is None or event.track_id is None or not self._can_access_camera(event.camera_id)):
+                return None
+            row = session.get(WorkerAliasRow, (event.run_id, event.camera_id, event.track_id))
+            if row is None:
+                return None
+            return WorkerAliasBinding(
+                camera_id=row.camera_id, run_id=row.run_id, track_id=row.track_id,
+                alias=row.alias, updated_by=row.updated_by, updated_at=_parse_iso(row.updated_at),
+            )
 
     def review_event(
         self,
@@ -795,7 +929,7 @@ class Repository:
             )
         with self._database.write_session() as session:
             row = session.get(EventRow, event_id)
-            if row is None:
+            if row is None or not self._can_access_camera(row.camera_id):
                 raise EventNotFoundError(f"event not found: {event_id}")
             event = Event.model_validate_json(row.event_json)
             previous = _review_value(event)
@@ -832,7 +966,8 @@ class Repository:
     def list_audit(self, event_id: str) -> list[AuditEntry]:
         """Return audit history for one event, oldest first."""
         with self._database.session() as session:
-            if session.get(EventRow, event_id) is None:
+            event = session.get(EventRow, event_id)
+            if event is None or not self._can_access_camera(event.camera_id):
                 raise EventNotFoundError(f"event not found: {event_id}")
             rows = session.scalars(
                 select(AuditRow)
@@ -850,6 +985,10 @@ class Repository:
         """Return recent audit entries across all events and purge actions, newest first."""
         with self._database.session() as session:
             statement = select(AuditRow).order_by(AuditRow.audit_id.desc()).limit(limit)
+            if self._camera_scope is not None:
+                statement = statement.join(
+                    EventRow, AuditRow.event_id == EventRow.event_id
+                ).where(*self._camera_conditions(EventRow.camera_id))
             if action is not None:
                 statement = statement.where(AuditRow.action == action)
             rows = session.scalars(statement).all()
@@ -862,7 +1001,7 @@ class Repository:
             if row is None:
                 return None
             run = session.get(RunRow, row.run_id)
-            if run is None:
+            if run is None or not self._can_access_camera(run.camera_id):
                 return None
             return StoredClip(
                 clip_id=row.clip_id,

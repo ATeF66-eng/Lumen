@@ -31,9 +31,36 @@ _slots = anyio.Semaphore(8)
 class Grant:
     session_token: str
     expires_at: float
+    camera_id: str | None
 
 
 _grants: dict[str, Grant] = {}
+
+
+def live_delivery_health() -> str | None:
+    """Read the configured worker's delivery status over its private authenticated route."""
+    settings = get_settings()
+    token = settings.live_stream_upstream_token
+    if live_media_configuration_issue() or token is None:
+        return None
+    try:
+        upstream = httpx.URL(settings.live_stream_upstream_url)
+        if upstream.scheme not in {"http", "https"} or not upstream.host or upstream.userinfo:
+            return None
+        route = upstream.copy_with(path="/delivery", query=None, fragment=None)
+        with httpx.Client(timeout=1.0, trust_env=False) as client:
+            response = client.get(route, headers={
+                "Authorization": f"Bearer {token.get_secret_value()}",
+            })
+        response.raise_for_status()
+        data = response.json()
+        count = data.get("pending")
+        state = data.get("delivery")
+        if state in {"ready", "retrying", "disabled"} and type(count) is int and count >= 0:
+            return f"Alert delivery {state} · {count} queued"
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return "Alert delivery status unavailable"
+    return None
 
 
 def live_media_configuration_issue() -> str | None:
@@ -61,14 +88,16 @@ def issue_live_media(session_token: str) -> tuple[str, str] | None:
         _grants.pop(grant_id, None)
         if len(_grants) >= 256:
             _grants.pop(next(iter(_grants)))
-        _grants[grant_id] = Grant(session_token, monotonic() + settings.session_ttl_seconds)
+        _grants[grant_id] = Grant(
+            session_token, monotonic() + settings.session_ttl_seconds, settings.live_stream_camera_id,
+        )
     return f"{_PREFIX}/{grant_id}", proof
 
 
 def _authorization(grant: Grant | None) -> int:
     if grant is None or grant.expires_at <= monotonic():
         return 401
-    return media_session_status(grant.session_token)
+    return media_session_status(grant.session_token, camera_id=grant.camera_id)
 
 
 async def serve_live_media(request: Request) -> Response:

@@ -2,62 +2,24 @@
 
 from __future__ import annotations
 
-import fcntl
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from threading import Condition, Event, Thread
+from threading import Event, Thread
 from time import monotonic
-from typing import Generic, TypeVar
+from typing import Protocol
 
 import cv2
 import numpy as np
 
+from lumen.ingestion.latest_frame import LatestFrameBuffer as LatestFrameBuffer
 from lumen.ingestion.video import FrameSample, VideoError, VideoMetadata, resize_for_inference
 from lumen.live_metrics import LiveMetrics
 from lumen.schemas import utcnow
 
 logger = logging.getLogger(__name__)
-T = TypeVar("T")
-
-
-class LatestFrameBuffer(Generic[T]):
-    """Keep one value. Readers have independent cursors and can skip obsolete frames."""
-
-    def __init__(self) -> None:
-        self._condition = Condition()
-        self._sequence = 0
-        self._value: T | None = None
-        self.closed = False
-
-    def publish(self, value: T) -> None:
-        with self._condition:
-            if not self.closed:
-                self._sequence += 1
-                self._value = value
-                self._condition.notify_all()
-
-    def clear(self) -> None:
-        with self._condition:
-            self._value = None
-
-    def wait(self, after: int, timeout: float) -> tuple[int, T] | None:
-        with self._condition:
-            self._condition.wait_for(
-                lambda: self.closed or (self._value is not None and self._sequence > after),
-                timeout=timeout,
-            )
-            if self.closed or self._value is None or self._sequence <= after:
-                return None
-            return self._sequence, self._value
-
-    def close(self) -> None:
-        with self._condition:
-            self.closed = True
-            self._value = None
-            self._condition.notify_all()
 
 
 @dataclass(frozen=True)
@@ -66,6 +28,28 @@ class CapturedFrame:
     captured_at: float
     fps: float
     generation: int
+
+
+class LiveCapture(Protocol):
+    stop: Event
+    frames: LatestFrameBuffer[CapturedFrame]
+
+
+def wait_for_live_reader(
+    camera: LiveCapture, source: str, *, timeout: float | None = None,
+) -> LiveReader | None:
+    deadline = None if timeout is None else monotonic() + timeout
+    cursor = 0
+    while not camera.stop.is_set() and not camera.frames.closed:
+        wait = 0.25 if deadline is None else min(0.25, deadline - monotonic())
+        if wait <= 0:
+            break
+        first = camera.frames.wait(cursor, wait)
+        if first is not None:
+            cursor, frame = first
+            if monotonic() - frame.captured_at <= 1:
+                return LiveReader(camera, first, source)
+    return None
 
 
 class CameraCapture:
@@ -82,6 +66,10 @@ class CameraCapture:
         self._lock_path = lock_dir / f"{device.name}.lock"
 
     def __enter__(self) -> CameraCapture:
+        try:
+            import fcntl
+        except ImportError as exc:
+            raise VideoError("V4L2 capture requires a Linux host") from exc
         self._lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._lock = self._lock_path.open("a")
         try:
@@ -132,14 +120,7 @@ class CameraCapture:
             self.frames.close()
 
     def next_run(self, source: str) -> LiveReader | None:
-        cursor = 0
-        while not self.stop.is_set() and not self.frames.closed:
-            first = self.frames.wait(cursor, timeout=0.25)
-            if first is not None:
-                cursor, frame = first
-                if monotonic() - frame.captured_at <= 1:
-                    return LiveReader(self, first, source)
-        return None
+        return wait_for_live_reader(self, source)
 
 
 class LiveReader:
@@ -148,7 +129,7 @@ class LiveReader:
     coverage_timing = "unknown"
     termination_reason = "unknown"
 
-    def __init__(self, camera: CameraCapture, first: tuple[int, CapturedFrame], source: str) -> None:
+    def __init__(self, camera: LiveCapture, first: tuple[int, CapturedFrame], source: str) -> None:
         self.camera = camera
         sequence, frame = first
         self._cursor = sequence - 1
@@ -159,6 +140,7 @@ class LiveReader:
         height, width = frame.image.shape[:2]
         self.metadata = VideoMetadata(source, width, height, frame.fps, 0, 0)
         self.decoded_frames = 0
+        self.max_duration_s: float | None = None
 
     def frame_age(self, now: float, video_time_s: float) -> float:
         return now - (self._base + video_time_s)
@@ -187,6 +169,9 @@ class LiveReader:
                 continue
             next_at = max(next_at + period, monotonic())
             video_time = frame.captured_at - self._base
+            if self.max_duration_s is not None and video_time >= self.max_duration_s:
+                self.termination_reason = "processing_limit"
+                return
             image, scale_x, scale_y = resize_for_inference(frame.image, max_inference_width)
             self.decoded_frames += 1
             yield FrameSample(frame_index, video_time, image, frame.image, scale_x, scale_y)

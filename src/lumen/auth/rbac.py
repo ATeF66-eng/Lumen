@@ -10,6 +10,7 @@ class Role(StrEnum):
     """Canonical Lumen user roles."""
 
     VIEWER = "viewer"
+    REVIEWER = "reviewer"
     OPERATOR = "operator"
     ENGINEER = "engineer"
     ADMIN = "admin"
@@ -58,7 +59,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.RUNS_READ,
         description="Read persisted pipeline runs, detections, features, analytics, and health.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
         api_operations=("GET /runs", "GET /runs/{run_id}", "GET /_lumen/live/{grant_id}"),
         dashboard_actions=(
             "View Overview",
@@ -85,7 +86,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.EVENTS_READ,
         description="Read candidate events, evidence clips, keyframes, and review audit logs.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
         api_operations=(
             "GET /events",
             "GET /events/{event_id}",
@@ -97,7 +98,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.EVENTS_REVIEW,
         description="Record human review decisions (confirm, dismiss, uncertain) on candidate events.",
-        allowed_roles=_OPERATOR_UP,
+        allowed_roles=_OPERATOR_UP | {Role.REVIEWER},
         api_operations=("PATCH /events/{event_id}/review",),
         dashboard_actions=(
             "Submit review on Events & Review",

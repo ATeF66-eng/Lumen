@@ -40,6 +40,12 @@ class PurgeResponse(BaseModel):
     unsafe_paths: int
 
 
+class CameraGrantsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cameras: list[str] = Field(max_length=128)
+
+
 class ReviewRequest(BaseModel):
     """Human review of one candidate event."""
 

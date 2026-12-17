@@ -9,7 +9,7 @@ from lumen.config import HeadBlurConfig
 from lumen.context.zones import ZoneIndex, foot_point
 from lumen.evidence.blur import blur_heads, clip_bbox
 from lumen.evidence.writer import AnnotationWriter
-from lumen.schemas import Detection, FrameResult, ZoneKind
+from lumen.schemas import Detection, FrameResult, Keypoints, ZoneKind
 
 _PERSON_COLOR = (0, 200, 0)
 _OUTSIDE_ZONE_COLOR = (0, 0, 220)
@@ -197,6 +197,28 @@ def _draw_zones(
             _draw_label(rendered, label, label_x, label_y, color, scale)
 
 
+_POSE_LINKS = (
+    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
+    (5, 11), (6, 12), (11, 12), (11, 13), (13, 15), (12, 14), (14, 16),
+)
+
+
+def _draw_pose(frame: np.ndarray, poses: list[Keypoints]) -> None:
+    for pose in poses:
+        visible = {
+            index: (round(point.x), round(point.y))
+            for index, point in enumerate(pose.points)
+            if index >= 5 and point.x is not None and point.y is not None
+            and point.visibility >= 0.5
+            and 0 <= point.x < frame.shape[1] and 0 <= point.y < frame.shape[0]
+        }
+        for left, right in _POSE_LINKS:
+            if left in visible and right in visible:
+                cv2.line(frame, visible[left], visible[right], (255, 225, 55), 2, cv2.LINE_AA)
+        for point in visible.values():
+            cv2.circle(frame, point, 3, (255, 225, 55), cv2.FILLED, cv2.LINE_AA)
+
+
 def annotate_frame(
     frame: np.ndarray,
     frame_result: FrameResult,
@@ -206,6 +228,7 @@ def annotate_frame(
     zones: ZoneIndex | None = None,
     draw_unconfirmed_phones: bool = True,
     draw_ppe_boxes: bool = True,
+    draw_pose_keypoints: bool = False,
     compact_overlay: bool = False,
 ) -> np.ndarray:
     """Render boxes, ids, confidence, zones, and time onto a native frame.
@@ -239,6 +262,8 @@ def annotate_frame(
                 occupied_zone_ids.add(zone.id)
         _draw_zones(rendered, zones, occupied_zone_ids, scale)
 
+    if draw_pose_keypoints:
+        _draw_pose(rendered, frame_result.keypoints)
     ppe_tags = _ppe_tags_by_track(list(frame_result.detections))
     label_scale = scale * 0.85 if compact_overlay else scale
     for index, detection in enumerate(frame_result.detections):

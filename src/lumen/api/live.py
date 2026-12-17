@@ -236,13 +236,32 @@ def _persist_event(
                 digest.update(relative.encode())
                 digest.update(sha256(upload.files[relative].encode()).digest())
 
-            def publish() -> None:
-                for relative, source in files.items():
-                    destination = target / relative
+            def publish():
+                written: list[tuple[Path, tuple[int, int]]] = []
+
+                def rollback() -> None:
+                    for path, identity in written:
+                        try:
+                            current = path.lstat()
+                            if (current.st_dev, current.st_ino) == identity:
+                                path.unlink()
+                        except FileNotFoundError:
+                            continue
+
+                targets = {target / relative: source for relative, source in files.items()}
+                for destination in targets:
                     destination.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
                     if destination.parent.resolve() != destination.parent:
                         raise ValueError("evidence directory contains a symlink")
-                    source.replace(destination)
+                try:
+                    for destination, source in targets.items():
+                        info = source.stat()
+                        source.replace(destination)
+                        written.append((destination, (info.st_dev, info.st_ino)))
+                except OSError:
+                    rollback()
+                    raise
+                return rollback
 
             if not request.app.state.repository.append_live_event(
                 event, target, key_id, digest.hexdigest(), publish,

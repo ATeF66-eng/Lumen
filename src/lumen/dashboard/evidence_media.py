@@ -47,6 +47,7 @@ class _Asset:
     path: Path
     media_type: str
     permission: Permission
+    camera_id: str | None = None
 
 
 @dataclass
@@ -66,7 +67,10 @@ def _issue_asset(asset: _Asset, session_token: str) -> tuple[str, str, str] | No
     grant_id = hash_token(proof)
     asset_id = hmac.digest(
         _PROOF_KEY,
-        b"\0".join((grant_id.encode(), asset.permission.encode(), os.fsencode(asset.path))),
+        b"\0".join((
+            grant_id.encode(), asset.permission.encode(), (asset.camera_id or "").encode(),
+            os.fsencode(asset.path),
+        )),
         "sha256",
     ).hex()
     now = monotonic()
@@ -100,7 +104,13 @@ def _serve_evidence(request: Request) -> Response:
         asset = grant.assets.get(request.path_params.get("asset_id", ""))
 
     permission = asset.permission if asset is not None else None
-    status = media_session_status(grant.session_token, permission)
+    if asset is None and request.method == "POST":
+        # Cookie exchange authenticates identity only. Each asset requires its own camera grant.
+        status = media_session_status(grant.session_token, None, check_camera=False)
+    else:
+        status = media_session_status(
+            grant.session_token, permission, camera_id=asset.camera_id if asset else None,
+        )
     if status != 204:
         return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":
@@ -142,7 +152,8 @@ def evidence_media_routes() -> list[Route]:
 
 
 def render_evidence_media(
-    path: Path, *, alt: str, permission: Permission = Permission.EVENTS_READ
+    path: Path, *, alt: str, permission: Permission = Permission.EVENTS_READ,
+    camera_id: str | None = None,
 ) -> None:
     """Render a validated run artifact without publishing private bytes to Streamlit media."""
     settings = get_settings()
@@ -161,7 +172,8 @@ def render_evidence_media(
 
     session_token = current_dashboard_session_token()
     grant = (
-        _issue_asset(_Asset(path, media_type, permission), session_token) if session_token else None
+        _issue_asset(_Asset(path, media_type, permission, camera_id), session_token)
+        if session_token else None
     )
     if grant is None:
         st.caption("Sign in with a Lumen account to view this evidence.")

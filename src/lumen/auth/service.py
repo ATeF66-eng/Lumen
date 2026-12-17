@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, inspect, or_, select, update
+from sqlalchemy import delete, func, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from lumen.auth.audit import (
     AuditOutcome,
@@ -33,7 +34,7 @@ from lumen.auth.rbac import Permission, Role, parse_role, permissions_for_role
 from lumen.auth.tokens import generate_api_key, hash_token, sign_session_token, verify_session_token
 from lumen.config import Settings
 from lumen.storage.db import Database
-from lumen.storage.models import ApiKeyRow, AuthSessionRow, UserRow
+from lumen.storage.models import ApiKeyRow, AuthSessionRow, CameraGrantRow, UserRow
 
 _USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,62}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -235,6 +236,14 @@ def _api_key_record(row: ApiKeyRow) -> ApiKeyRecord:
         created_by_user_id=row.created_by_user_id,
         created_at=_parse_iso(row.created_at) or _utc_now(),
     )
+
+
+def _camera_grants(session: Session, user: UserRow) -> frozenset[str]:
+    if user.role != Role.REVIEWER:
+        return frozenset()
+    return frozenset(session.scalars(
+        select(CameraGrantRow.camera_id).where(CameraGrantRow.user_id == user.user_id)
+    ))
 
 
 class AuthService:
@@ -473,6 +482,35 @@ class AuthService:
                 "users already exist in the repository; refusing repeated admin bootstrap"
             ) from exc
 
+    def set_camera_grants(
+        self, user_id: str, camera_ids: Collection[str], *, actor: AuthContext,
+    ) -> frozenset[str]:
+        """Replace the camera entitlements for a reviewer and audit the change."""
+        actor.require(Permission.USERS_WRITE)
+        self._ensure_writable("set_camera_grants")
+        cameras = frozenset(camera_ids)
+        if len(cameras) > 128 or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", item) for item in cameras
+        ):
+            raise ValueError("invalid camera grants")
+        with self._database.write_session() as session:
+            user = session.get(UserRow, user_id)
+            if user is None:
+                raise UserNotFoundError("user not found")
+            if user.role != Role.REVIEWER:
+                raise AuthConflictError("camera grants require the reviewer role")
+            previous = _camera_grants(session, user)
+            if previous != cameras:
+                session.execute(delete(CameraGrantRow).where(CameraGrantRow.user_id == user_id))
+                session.add_all(CameraGrantRow(user_id=user_id, camera_id=cam) for cam in cameras)
+                add_security_audit_in_session(
+                    session, actor_user_id=actor.user_id, actor_label=actor.actor_label,
+                    action="auth.user.camera_grants", outcome="success", target_type="user",
+                    target_id=user_id, request_id=actor.request_id, source_ip=actor.source_ip,
+                    metadata={"previous": sorted(previous), "cameras": sorted(cameras)},
+                )
+        return cameras
+
     def get_user(self, user_id: str) -> UserRecord | None:
         with self._database.session() as session:
             row = session.get(UserRow, user_id)
@@ -620,6 +658,7 @@ class AuthService:
                 if other_admins == 0:
                     raise AuthConflictError("cannot remove admin role from the last active administrator")
 
+            session.execute(delete(CameraGrantRow).where(CameraGrantRow.user_id == user_id))
             row.role = parsed_role.value
             row.updated_at = ts_iso
             if previous_role != parsed_role.value:
@@ -956,6 +995,7 @@ class AuthService:
             session.flush()
             user_rec = _user_record(row)
             sess_rec = _session_record(sess_row)
+            camera_grants = _camera_grants(session, row)
 
         role = user_rec.role
         ctx = AuthContext(
@@ -967,6 +1007,7 @@ class AuthService:
             auth_method="session" if auth_method == "dashboard" else "bearer",
             actor_label=f"user:{user_rec.username}",
             session_id=session_id,
+            camera_grants=camera_grants,
             source_ip=source_ip,
             request_id=request_id,
         )
@@ -1053,6 +1094,7 @@ class AuthService:
                 display_name=user_row.display_name,
                 role=role,
                 permissions=permissions_for_role(role),
+                camera_grants=_camera_grants(session, user_row),
                 auth_method="session" if sess_row.auth_method == "dashboard" else "bearer",
                 actor_label=f"user:{user_row.username}",
                 session_id=sess_row.session_id,
@@ -1296,6 +1338,7 @@ class AuthService:
                 display_name=user_row.display_name,
                 role=role,
                 permissions=effective_perms,
+                camera_grants=_camera_grants(session, user_row),
                 auth_method="api_key",
                 actor_label=f"user:{user_row.username}",
                 api_key_id=row.key_id,

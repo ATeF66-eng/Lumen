@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -53,13 +52,14 @@ from lumen.dashboard.runtime import (
 )
 from lumen.schemas import Event, EventType, ReviewStatus
 from lumen.storage import EventFilter, Repository, StoredRun
-from lumen.storage.repository import REVIEW_NOTE_MAX_LENGTH
+from lumen.storage.repository import REVIEW_NOTE_MAX_LENGTH, EventCursor
 
 PAGE = next(page for page in PAGES if page.slug == "events-review")
 
 _FLASH_KEY = "events_review_flash"
 _FILTERS_KEY = "events_review_filters"
 _OFFSET_KEY = "events_review_offset"
+_CURSORS_KEY = "events_review_cursors"
 _NEXT_INDEX_KEY = "events_review_next_index"
 _PAGE_SIZE = 50
 _RUN_SELECTOR = "run_selector"
@@ -90,6 +90,7 @@ def _render_event_queue(
     offset: int,
     next_index: int | None,
     names: RunLocationNames,
+    next_cursor: EventCursor | None = None,
 ) -> Event:
     with panel(
         "Candidate events",
@@ -138,7 +139,7 @@ def _render_event_queue(
             wrap=True,
             height=268 if len(events) > 5 else None,
         )
-        if total > _PAGE_SIZE:
+        if offset or next_cursor is not None:
             previous, page_range, following = st.columns([1, 2, 1], vertical_alignment="center")
             previous.button(
                 "Previous page",
@@ -149,7 +150,7 @@ def _render_event_queue(
             page_range.caption(f"Showing {offset + 1}–{offset + len(events)} of {total} events")
             following.button(
                 "Next page",
-                disabled=offset + len(events) >= total,
+                disabled=next_cursor is None,
                 on_click=st.session_state.__setitem__,
                 args=(_OFFSET_KEY, offset + _PAGE_SIZE),
             )
@@ -170,7 +171,7 @@ def _render_evidence(
         if clip_path is not None:
             render_evidence_media(
                 clip_path,
-                alt=f"Evidence clip for event {event.event_id}",
+                alt=f"Evidence clip for event {event.event_id}", camera_id=event.camera_id,
             )
         else:
             empty_state(
@@ -189,7 +190,9 @@ def _render_evidence(
             columns = st.columns(min(3, len(keyframes)))
         for index, path in enumerate(keyframes):
             with columns[index % len(columns)]:
-                render_evidence_media(path, alt=f"Keyframe for event {event.event_id}")
+                render_evidence_media(
+                    path, alt=f"Keyframe for event {event.event_id}", camera_id=event.camera_id,
+                )
 
         _render_annotated_run_video(run)
 
@@ -201,7 +204,7 @@ def _render_annotated_run_video(run: StoredRun) -> None:
             render_evidence_media(
                 annotated,
                 alt=f"Annotated run video for run {run.manifest.run_id}",
-                permission=Permission.RUNS_READ,
+                permission=Permission.RUNS_READ, camera_id=run.manifest.camera_id,
             )
 
 
@@ -384,6 +387,8 @@ def _render_event_detail(
             st.write(f"Observed at {timestamp}")
         else:
             st.caption("Wall-clock timestamp unavailable.")
+        if binding := repository.get_worker_alias(event.event_id):
+            st.write("Manual alias", binding.alias)
         duration = event.end_video_time_s - event.start_video_time_s
         st.caption(
             f"Video {event.start_video_time_s:.1f}–{event.end_video_time_s:.1f} s "
@@ -472,6 +477,7 @@ def render() -> None:
         st.session_state["zone_filter"] = "all"
         st.session_state["event_selector"] = event_id
         st.session_state[_OFFSET_KEY] = 0
+        st.session_state[_CURSORS_KEY] = {0: None}
         st.session_state.pop(_NEXT_INDEX_KEY, None)
 
     linked_run_id = st.session_state.get(_RETAINED_RUN_KEY)
@@ -552,14 +558,21 @@ def render() -> None:
     if st.session_state.get(_FILTERS_KEY) != filters:
         st.session_state[_FILTERS_KEY] = filters
         st.session_state[_OFFSET_KEY] = 0
+        st.session_state[_CURSORS_KEY] = {0: None}
         st.session_state.pop(_NEXT_INDEX_KEY, None)
     offset = st.session_state[_OFFSET_KEY]
     next_index = st.session_state.pop(_NEXT_INDEX_KEY, None)
-    events, total = repository.list_events(replace(filters, offset=offset))
-    last_offset = max(0, (total - 1) // _PAGE_SIZE) * _PAGE_SIZE
-    if offset > last_offset:
-        offset = st.session_state[_OFFSET_KEY] = last_offset
-        events, total = repository.list_events(replace(filters, offset=offset))
+    cursors = st.session_state.setdefault(_CURSORS_KEY, {0: None})
+    while offset and offset not in cursors:
+        offset -= _PAGE_SIZE
+    page = repository.event_page(filters, cursors[offset])
+    while offset and not page.events:
+        offset -= _PAGE_SIZE
+        page = repository.event_page(filters, cursors[offset])
+    st.session_state[_OFFSET_KEY] = offset
+    events, total = page.events, page.total
+    if page.next_cursor is not None:
+        cursors[offset + _PAGE_SIZE] = page.next_cursor
 
     if not events:
         with panel("Candidate events", key="events-card"):
@@ -571,7 +584,7 @@ def render() -> None:
         _render_annotated_run_video(selected_run)
         return
 
-    selected = _render_event_queue(events, total, offset, next_index, names)
+    selected = _render_event_queue(events, total, offset, next_index, names, page.next_cursor)
     event = repository.get_event(selected.event_id)
     if event is None:
         empty_state(

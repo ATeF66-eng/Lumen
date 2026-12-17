@@ -301,6 +301,26 @@ def load_event_annotations(path: Path) -> EventAnnotationFile:
         raise EvalError(f"invalid event annotations in {path}: {exc}") from exc
 
 
+def resolve_run_artifact(
+    run_dir: Path,
+    manifest_outputs: dict[str, str],
+    key: str,
+    default: str,
+) -> Path | None:
+    """Resolve an optional generated artifact inside its run directory."""
+    relative = manifest_outputs.get(key, default)
+    if not relative:
+        return None
+    candidate = Path(relative)
+    if candidate.is_absolute():
+        raise EvalError(f"manifest output {key!r} must be a relative path")
+    root = Path(run_dir).resolve()
+    resolved = (root / candidate).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise EvalError(f"manifest output {key!r} escapes the run directory")
+    return resolved if resolved.is_file() else None
+
+
 def read_manifest(run_dir: Path) -> RunManifest:
     """Read and validate ``manifest.json`` from a run directory."""
     path = Path(run_dir) / "manifest.json"

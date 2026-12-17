@@ -43,6 +43,15 @@ class AuthContext:
     is_authenticated: bool = True
     source_ip: str | None = None
     request_id: str | None = None
+    camera_grants: frozenset[str] = frozenset()
+
+    @property
+    def camera_scope(self) -> frozenset[str] | None:
+        return self.camera_grants if self.role is Role.REVIEWER else None
+
+    def can_access_camera(self, camera_id: str | None) -> bool:
+        scope = self.camera_scope
+        return scope is None or camera_id in scope
 
     def can(self, permission: Permission) -> bool:
         """Return true when the caller holds ``permission``."""

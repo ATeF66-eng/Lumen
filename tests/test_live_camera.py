@@ -5,12 +5,11 @@ from __future__ import annotations
 import asyncio
 from argparse import ArgumentTypeError
 from base64 import b64encode
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from threading import Event as ThreadEvent
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 
 import cv2
@@ -254,50 +253,67 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     assert not stored_clip_path.exists()
 
 
-def test_delivery_is_bounded_when_the_api_is_slow(tmp_path):
-    entered = ThreadEvent()
-    release = ThreadEvent()
-    sent = []
-    started = []
-    manifest = make_manifest()
+def test_live_event_commit_failure_removes_published_evidence(repository, tmp_path, monkeypatch):
+    from contextlib import contextmanager
 
-    def start(initial):
-        started.append(initial)
-        api.running = initial
-
-    def send(event):
-        entered.set()
-        assert release.wait(5)
-        sent.append(event.event_id)
-
-    directory = tmp_path / "segment"
-    directory.mkdir()
-    finished = []
-    api = SimpleNamespace(
-        initial_manifest=manifest, running=None, start=start, directory=directory,
-        event=send, delivery_failed=False,
-        finish=lambda **kw: finished.append(kw),
+    initial = make_manifest(status=RunStatus.RUNNING).model_copy(
+        update={"timestamp_source": TimestampSource.CLI},
     )
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        delivery = EventDelivery(executor)
-        assert delivery.reserve()
-        assert delivery.reserve()
-        assert not delivery.reserve()
-        assert not started
-        try:
-            delivery.enqueue(api, make_event(event_id="0"))
-            assert entered.wait(5)
-            for number in range(1, 5):
-                delivery.enqueue(api, make_event(event_id=str(number)))
-            assert api.delivery_failed
-            assert not sent
-            delivery.finish(api)
-        finally:
-            release.set()
-    assert started == [manifest]
-    assert sent == ["0", "1", "2", "3"]
-    assert finished == [{"delivery_failed": True}]
-    assert not directory.exists()
+    event = make_event().model_copy(update={
+        "timestamp_source": TimestampSource.CLI, "model_info": initial.models,
+    })
+    repository.save_run(initial, tmp_path, live_key_id="camera-key")
+    original_transaction = repository.database.write_session
+    clip = tmp_path / "staged-evidence.mp4"
+
+    @contextmanager
+    def failed_commit():
+        with original_transaction() as session:
+            yield session
+            raise StorageError("simulated database commit failure")
+
+    def publish():
+        clip.write_bytes(b"test clip")
+        return clip.unlink
+
+    monkeypatch.setattr(repository.database, "write_session", failed_commit)
+    with pytest.raises(StorageError, match="simulated database commit failure"):
+        repository.append_live_event(event, tmp_path, "camera-key", "digest", publish)
+    assert repository.get_event(event.event_id) is None
+    assert not clip.exists()
+
+
+def test_delivery_replays_journal_after_restart(tmp_path):
+    segment = tmp_path / "run-recovery"
+    segment.mkdir()
+    initial = make_manifest(status=RunStatus.RUNNING)
+    calls = []
+
+    class Client:
+        available = False
+
+        def put(self, path, **kwargs):
+            calls.append(path.rsplit("/", 1)[-1])
+            return SimpleNamespace(status_code=204 if self.available else 503)
+
+    client = Client()
+    with EventDelivery(client, tmp_path) as delivery:
+        delivery.register(segment, initial)
+        delivery.enqueue(segment, make_event(event_id="evt-retry"))
+        deadline = monotonic() + 3
+        while delivery.health()["delivery"] != "retrying" and monotonic() < deadline:
+            sleep(0.02)
+        assert delivery.health() == {"delivery": "retrying", "pending": 1}
+    assert list((segment / ".delivery").glob("event-*.json"))
+
+    client.available = True
+    calls.clear()
+    with EventDelivery(client, tmp_path):
+        deadline = monotonic() + 4
+        while segment.exists() and monotonic() < deadline:
+            sleep(0.02)
+    assert not segment.exists()
+    assert calls == ["start", "events", "finish"]
 
 
 @pytest.mark.anyio
@@ -305,7 +321,7 @@ def test_delivery_is_bounded_when_the_api_is_slow(tmp_path):
 async def test_live_media_proof_default_off_reconnect_and_disconnect(monkeypatch, anyio_backend):
     settings = Settings(demo_mode="normal")
     monkeypatch.setattr(live_media, "get_settings", lambda: settings)
-    monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+    monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 204)
     route = live_media.enable_live_media_route()
     assert live_media.issue_live_media("session-token") is None
     settings = settings.model_copy(update={
@@ -348,18 +364,18 @@ async def test_live_media_proof_default_off_reconnect_and_disconnect(monkeypatch
         assert (await client.get(url)).status_code == 401
         assert (await client.head(url)).status_code == 401
         assert (await client.get(url, headers={"Range": "bytes=0-15"})).status_code == 401
-        monkeypatch.setattr(live_media, "media_session_status", lambda _: 403)
+        monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 403)
         headers = {"Authorization": f"Bearer {proof}"}
         assert (await client.post(url, headers=headers)).status_code == 403
-        monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+        monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 204)
         exchange = await client.post(url, headers=headers)
         assert exchange.status_code == 204
         assert "HttpOnly" in exchange.headers["set-cookie"]
         assert (await client.head(url)).status_code == 204
-        monkeypatch.setattr(live_media, "media_session_status", lambda _: 401)
+        monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 401)
         assert (await client.head(url)).status_code == 401
         assert (await client.get(url, headers={"Range": "bytes=0-15"})).status_code == 401
-        monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+        monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 204)
 
     sent = asyncio.Event()
 
@@ -393,7 +409,7 @@ async def test_configured_live_media_reports_failed_upstream_with_ingestion_off(
         live_ingestion_enabled=False,
     )
     monkeypatch.setattr(live_media, "get_settings", lambda: settings)
-    monkeypatch.setattr(live_media, "media_session_status", lambda _: 204)
+    monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 204)
     app = Starlette(routes=[live_media.enable_live_media_route()])
     url, proof = live_media.issue_live_media("session-token")
     real_client = httpx.AsyncClient

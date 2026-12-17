@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from lumen.schemas import RunManifest
+from lumen.schemas import RunManifest, TimingDistribution
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,12 @@ class LatencyStats:
     count: int
     p50_ms: float | None
     p95_ms: float | None
+    total_ms: float = 0.0
+
+    @classmethod
+    def from_distribution(cls, stats: TimingDistribution) -> LatencyStats:
+        """Read the stats from a persisted run summary."""
+        return cls(stats.count, stats.p50_ms, stats.p95_ms, stats.total_ms)
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,16 @@ class RuntimeEvaluation:
     frame_latency: LatencyStats
     stage_latency: dict[str, LatencyStats]
     peak_rss_mb: float | None
+
+    @property
+    def stage_percentages(self) -> dict[str, float]:
+        """Share of total measured stage time, excluding unmeasured work."""
+        total = sum(stage.total_ms for stage in self.stage_latency.values())
+        if total <= 0:
+            return {}
+        return {
+            name: stage.total_ms / total * 100 for name, stage in self.stage_latency.items()
+        }
 
 
 def _percentile(values: list[float], fraction: float) -> float | None:
@@ -49,6 +65,7 @@ def _stats(values: list[float]) -> LatencyStats:
         count=len(values),
         p50_ms=_percentile(values, 0.50),
         p95_ms=_percentile(values, 0.95),
+        total_ms=sum(values),
     )
 
 
@@ -56,7 +73,7 @@ def evaluate_runtime(manifest: RunManifest, frames_path: Path | None) -> Runtime
     """Read frame timings and combine them with manifest wall-clock and RSS fields."""
     frame_values: list[float] = []
     stage_values: dict[str, list[float]] = {}
-    if frames_path is not None and frames_path.is_file():
+    if manifest.timings is None and frames_path is not None and frames_path.is_file():
         try:
             with frames_path.open("r", encoding="utf-8") as handle:
                 for line in handle:
@@ -98,11 +115,21 @@ def evaluate_runtime(manifest: RunManifest, frames_path: Path | None) -> Runtime
         if elapsed > 0.0 and manifest.processed_frames > 0
         else None
     )
+    timings = manifest.timings
+    frame_latency = (
+        _stats(frame_values) if timings is None else LatencyStats.from_distribution(timings.perception)
+    )
+    stage_latency = (
+        {stage: _stats(values) for stage, values in sorted(stage_values.items())}
+        if timings is None else {
+            stage: LatencyStats.from_distribution(stats) for stage, stats in timings.stages.items()
+        }
+    )
     return RuntimeEvaluation(
         processed_frames=manifest.processed_frames,
         wall_clock_s=wall_clock_s,
         processing_fps=processing_fps,
-        frame_latency=_stats(frame_values),
-        stage_latency={stage: _stats(stage_values[stage]) for stage in sorted(stage_values)},
+        frame_latency=frame_latency,
+        stage_latency=stage_latency,
         peak_rss_mb=manifest.peak_rss_mb,
     )

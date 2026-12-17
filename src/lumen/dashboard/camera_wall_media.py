@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import secrets
 import stat
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from time import monotonic
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, Response
+from starlette.responses import FileResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
@@ -90,6 +91,8 @@ def issue_wall_media(run: StoredRun, session_token: str) -> tuple[str, str] | No
 
 def _open_media_file(path: Path) -> tuple[int, os.stat_result]:
     """Pin the file without following links, including links swapped in during a request."""
+    if os.name == "nt":
+        return _open_windows_media(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     try:
@@ -110,6 +113,56 @@ def _open_media_file(path: Path) -> tuple[int, os.stat_result]:
         raise
 
 
+def _open_windows_media(path: Path) -> tuple[int, os.stat_result]:
+    """Check the resolved Windows handle and serve bytes from that same handle."""
+    import msvcrt
+
+    from lumen.storage.windows_paths import handle_matches_path
+
+    fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+    try:
+        info = os.fstat(fd)
+        if (not handle_matches_path(msvcrt.get_osfhandle(fd), path)
+                or not stat.S_ISREG(info.st_mode) or info.st_size == 0):
+            raise FileNotFoundError(path)
+        return fd, info
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _windows_media_response(fd: int, size: int, scope: Scope, media_type: str) -> Response:
+    request = Request(scope)
+    headers = {**PRIVATE_MEDIA_HEADERS, "Accept-Ranges": "bytes"}
+    range_header = request.headers.get("range")
+    first, stop, status = 0, size, 200
+    if range_header and not request.headers.get("if-range"):
+        match = re.fullmatch(r"bytes=(\d{0,19})-(\d{0,19})", range_header)
+        if match is None or not (match[1] or match[2]):
+            return Response(status_code=400, headers=headers)
+        if match[1]:
+            first = int(match[1])
+            stop = min(size, int(match[2]) + 1) if match[2] else size
+        else:
+            first = max(0, size - int(match[2]))
+        if first >= stop:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+        status = 206
+        headers["Content-Range"] = f"bytes {first}-{stop - 1}/{size}"
+    headers["Content-Length"] = str(stop - first)
+    if request.method == "HEAD":
+        return Response(status_code=status, headers=headers, media_type=media_type)
+
+    def blocks():
+        os.lseek(fd, first, os.SEEK_SET)
+        remaining = stop - first
+        while remaining and (data := os.read(fd, min(remaining, 65536))):
+            yield data
+            remaining -= len(data)
+
+    return StreamingResponse(blocks(), status_code=status, headers=headers, media_type=media_type)
+
+
 class PrivateMediaResponse(Response):
     def __init__(self, path: Path, media_type: str) -> None:
         super().__init__()
@@ -123,14 +176,13 @@ class PrivateMediaResponse(Response):
             await Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)(scope, receive, send)
             return
         try:
-            # Compose runs on Linux. Serve the validated descriptor with Starlette's
-            # native Range/HEAD handling without reopening the original pathname.
-            response = FileResponse(
-                f"/proc/self/fd/{fd}",
-                stat_result=info,
-                media_type=self.media_type,
-                headers=PRIVATE_MEDIA_HEADERS,
-            )
+            if os.name == "nt":
+                response = _windows_media_response(fd, info.st_size, scope, self.media_type)
+            else:
+                response = FileResponse(
+                    f"/proc/self/fd/{fd}", stat_result=info,
+                    media_type=self.media_type, headers=PRIVATE_MEDIA_HEADERS,
+                )
             await response(scope, receive, send)
         finally:
             os.close(fd)
@@ -152,7 +204,8 @@ def read_media_proof(request: Request, cookie: str) -> str | None:
 
 
 def media_session_status(
-    session_token: str, permission: Permission | None = Permission.RUNS_READ
+    session_token: str, permission: Permission | None = Permission.RUNS_READ,
+    *, camera_id: str | None = None, check_camera: bool = True,
 ) -> int:
     """Check the current session and permission, including after a grant was issued."""
     auth = get_dashboard_auth_service(get_settings())
@@ -162,7 +215,9 @@ def media_session_status(
         context = auth.validate_session_token(session_token)
     except (AuthenticationError, AuthConfigError):
         return 401
-    return 204 if permission is None or context.can(permission) else 403
+    if permission is not None and not context.can(permission):
+        return 403
+    return 204 if not check_camera or context.can_access_camera(camera_id) else 403
 
 
 def media_cookie(request: Request, name: str, proof: str) -> Response:
@@ -189,11 +244,14 @@ def serve_wall_media(request: Request) -> Response:
         if grant is not None and grant.expires_at <= monotonic():
             del _grants[grant_id]
             grant = None
-    status = media_session_status(grant.session_token) if grant is not None else 401
-    if grant is None or status != 204:
-        return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
-
+    if grant is None:
+        return Response(status_code=401, headers=PRIVATE_MEDIA_HEADERS)
     run = load_repository().get_run(grant.run_id)
+    status = media_session_status(
+        grant.session_token, camera_id=run.manifest.camera_id if run else None,
+    )
+    if status != 204:
+        return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
     if run is None or _video_path(run, settings.output_dir) != grant.path:
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":

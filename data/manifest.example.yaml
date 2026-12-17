@@ -1,0 +1,4 @@
+# Copy to manifest.yaml to add local datasets. The demo annotations are committed.
+recordings:
+  offline-demo:
+    synthetic_annotations: annotations/demo_events.json

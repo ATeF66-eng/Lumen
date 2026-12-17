@@ -65,6 +65,7 @@ from lumen.pipeline.manifest import (
     write_manifest,
 )
 from lumen.pipeline.preflight import configured_capabilities, loaded_capabilities
+from lumen.pipeline.timings import RunProfiler
 from lumen.pipeline.writers import JsonlWriter
 from lumen.schemas import (
     CameraMotionStats,
@@ -252,6 +253,7 @@ def run_ingestion(
     ppe_detector: Detector | PhoneDetector | None = None,
     repository: Repository | None = None,
     synthetic_input: bool = False,
+    on_progress: Callable[[int, float], None] | None = None,
     on_frame: Callable[[np.ndarray, FrameResult], None] | None = None,
     on_running: Callable[[RunManifest], None] | None = None,
     on_live_event: Callable[[Event], None] | None = None,
@@ -404,6 +406,7 @@ def run_ingestion(
         motion_warned = False
 
         processed_frames = 0
+        profiler = RunProfiler()
         detection_count = 0
         tracked_person_ids: set[int] = set()
         phone_detections = 0
@@ -623,6 +626,7 @@ def run_ingestion(
                         zones=zone_index,
                         draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
                         draw_ppe_boxes=config.output.draw_ppe_boxes,
+                        draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                     ),
                     codec=config.output.codec,
@@ -800,6 +804,7 @@ def run_ingestion(
                         raise
                     evaluating_rule = None
                 processing_ms = (perf_counter() - started_frame) * 1000.0
+                profiler.perception.record(processing_ms)
                 stage_timings_ms = {"detector": detector_ms, "tracker": tracker_ms}
                 if preprocess_ms is not None:
                     stage_timings_ms["preprocess"] = preprocess_ms
@@ -821,6 +826,8 @@ def run_ingestion(
                     if ppe_ms is not None:
                         live_metrics.observe("ppe", ppe_ms)
 
+                for stage_name, milliseconds in stage_timings_ms.items():
+                    profiler.record_stage(stage_name, milliseconds)
                 frame_result = FrameResult(
                     run_id=run_id,
                     camera_id=camera_id,
@@ -918,6 +925,7 @@ def run_ingestion(
                         zones=zone_index,
                         draw_unconfirmed_phones=config.output.draw_unconfirmed_phones,
                         draw_ppe_boxes=config.output.draw_ppe_boxes,
+                        draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                     )
                     if live_metrics is not None:
@@ -928,6 +936,8 @@ def run_ingestion(
                         on_frame(annotated, frame_result)
 
                 processed_frames += 1
+                if on_progress is not None:
+                    on_progress(processed_frames, sample.video_time_s)
                 runtime.processed_frame(
                     sample.frame_index, sample.video_time_s, sample.presentation_time_s,
                 )
@@ -1122,6 +1132,7 @@ def run_ingestion(
             peak_rss_mb=peak_rss_mb,
             camera_motion=camera_motion,
             rule_coverage=coverage,
+            timings=profiler.summary(),
         )
         manifest_path = out_dir / "manifest.json"
         save_to_db = config.output.write_db and (

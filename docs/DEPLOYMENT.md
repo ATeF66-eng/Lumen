@@ -325,3 +325,40 @@ It writes the camera runs to the same database the dashboard reads.
   survive restarts and redeploys. Built-in examples are copied into that
   directory on first start. Without a volume, they reset with the container.
   The free public demo keeps the direct route but renders it read-only.
+
+### Windows camera pilot on the shared platform
+
+Use a Windows checkout with FFmpeg DirectShow support and the four weights already available
+locally. Set `LUMEN_DEMO_MODE=normal`, `LUMEN_AUTH_ENABLED=true`,
+`LUMEN_DASHBOARD_USB_CAMERA=true`, and `LUMEN_USB_MODEL_ROOT` to the directory containing
+`yolo11n.pt`, `yolo11n-pose.pt`, and the `models/` directory. Configure a signing secret and
+an administrator as described in [AUTH.md](AUTH.md). Use a copy of the pilot database and a
+separate output directory when validating an upgrade.
+
+The optional `lumen auth import-phase1-accounts <accounts.json>` command imports the old
+password verifiers and reviewer grants. It maps legacy developers to engineers and leaves
+existing users and historical audit records intact. A conflicting identity aborts the import.
+The schema migration preserves stored manual track aliases.
+
+Start with `lumen dashboard --host 127.0.0.1 --port 8516`. On Live Monitoring, Admin can select
+a device, read its Camera ID, and start or stop a 60-second run. The device ID comes from the
+Windows capture endpoint. Recheck it after replacing a camera or moving it to a different
+Windows device endpoint. Assign it using `lumen auth set-camera-grants <user> --camera <id>`.
+A reviewer can view the assigned cameras, open their evidence, and record review decisions.
+The account has no camera access until a grant is assigned.
+
+The preview uses the protected annotation for each frame, including head blur. It displays
+a placeholder while the models warm or fresh annotations are unavailable. Capture, playback,
+and database records use the selected camera ID.
+
+### Shared live alert delivery
+
+Set `LUMEN_LIVE_STREAM_CAMERA_ID` to the camera ID actually served by the configured worker
+when a camera-scoped reviewer should be able to open the stream. Keep the upstream token
+and the worker's camera-scoped API credential private.
+
+The worker stages finalized candidates and media in its per-device spool. Failed sends
+retry in the background, and a worker restart resumes unacknowledged delivery. The Live
+Monitoring page exposes delivery status to operational users. Use a persistent, access-controlled
+spool volume with sufficient space for a sustained API outage. The worker removes an acknowledged
+segment once its terminal manifest is accepted.

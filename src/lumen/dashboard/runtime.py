@@ -211,6 +211,8 @@ def _prepare_public_repository(settings: Settings) -> Repository:
 
 def load_repository() -> Repository:
     """Connect to and ping the configured Lumen repository, stopping on failure."""
+    from lumen.dashboard.auth import current_auth_context
+
     settings = get_settings()
     if settings.is_public_demo:
         for attempt in range(2):
@@ -240,7 +242,8 @@ def load_repository() -> Repository:
             icon=":material/error:",
         )
         st.stop()
-    return repository
+    context = current_auth_context()
+    return repository.scoped_to(context.camera_scope) if context is not None else repository
 
 
 def get_run_latency(run: StoredRun) -> LatencySummary:

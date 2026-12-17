@@ -204,6 +204,32 @@ class UserRow(Base):
     )
 
 
+class CameraGrantRow(Base):
+    """One camera entitlement for a restricted reviewer."""
+
+    __tablename__ = "camera_grants"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True,
+    )
+    camera_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+
+
+class WorkerAliasRow(Base):
+    """A manual alias attached to a temporary track in a specific camera run."""
+
+    __tablename__ = "worker_alias_bindings"
+
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("runs.run_id", ondelete="CASCADE"), primary_key=True,
+    )
+    camera_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    track_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    alias: Mapped[str] = mapped_column(String(64))
+    updated_by: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[str] = mapped_column(String(40))
+
+
 class AuthSessionRow(Base):
     """Server-side authenticated session for dashboard or API bearer tokens."""
 

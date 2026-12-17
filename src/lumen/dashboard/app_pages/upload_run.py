@@ -479,6 +479,12 @@ def render() -> None:
                 )
                 for note in adj_notes:
                     st.info(note)
+                progress = st.empty()
+
+                def update_progress(count: int, video_time_s: float) -> None:
+                    if count == 1 or count % 10 == 0:
+                        progress.caption(f"Processed {count:,} samples · video time {video_time_s:.1f}s")
+
                 with st.spinner("Running detection, tracking, pose, rules, and rendering overlays..."):
                     result = execute_uploaded_run(
                         video_path=video_path,
@@ -487,6 +493,7 @@ def render() -> None:
                         start_time=start_time_str.strip() or None,
                         max_frames=int(max_frames_val) if max_frames_val > 0 else None,
                         use_fake_backend=use_fake,
+                        on_progress=update_progress,
                     )
             except RuleCoverageBlocked as exc:
                 st.session_state[_LAST_RUN_ID_KEY] = exc.run_id

@@ -90,7 +90,7 @@ def test_event_metrics_match_by_type_and_report_false_alerts() -> None:
             11.0,
             zone_id="zone-a",
         ),
-        _event("pred-phone", EventType.POSSIBLE_PHONE_USE, 21.0, 31.0),
+        _event("pred-phone", EventType.POSSIBLE_PHONE_USE, 21.0, 32.0),
         _event("pred-inactivity", EventType.INACTIVITY_CANDIDATE, 40.0, 50.0),
     ]
 
@@ -115,9 +115,14 @@ def test_event_metrics_match_by_type_and_report_false_alerts() -> None:
     assert zone.max_delay_s == pytest.approx(1.0)
     assert phone.true_positives == 1
     assert phone.mean_delay_s == pytest.approx(1.0)
+    assert phone.mean_absolute_duration_error_s == pytest.approx(1.0)
+    assert phone.matched_clip_reference_rate == 0.0
     assert (absence.true_positives, absence.false_negatives) == (0, 1)
     assert absence.precision is None
     assert absence.recall == pytest.approx(0.0)
+    assert absence.f1 == 0.0
+    assert absence.mean_absolute_duration_error_s is None
+    assert absence.matched_clip_reference_rate is None
     assert (inactivity.true_positives, inactivity.false_positives) == (0, 1)
     assert inactivity.precision == pytest.approx(0.0)
     assert inactivity.recall is None

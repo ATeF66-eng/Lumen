@@ -275,3 +275,32 @@ def evaluate_tracking(
         deta=deta,
         assa=assa,
     )
+
+
+def person_track_counts(records: list[DetectionRecord]) -> tuple[int, int]:
+    """Return unique predicted person ids after and before motion-only stitching.
+
+    Stitched detections keep the established id and record the replaced new id in
+    ``stitched_from``. The union of both sets therefore recovers the raw tracklet count without
+    storing appearance features or a second tracker pass.
+    """
+    after: set[int] = set()
+    before: set[int] = set()
+    for record in records:
+        if record.class_name != "person":
+            continue
+        if record.track_id is not None:
+            after.add(record.track_id)
+            before.add(record.track_id)
+        if record.stitched_from is not None:
+            before.add(record.stitched_from)
+    return len(after), len(before)
+
+
+def track_fragmentation(
+    tracked_persons: int,
+    mot_tracks: int | None,
+) -> float | None:
+    if mot_tracks is None or mot_tracks == 0:
+        return None
+    return tracked_persons / mot_tracks - 1.0

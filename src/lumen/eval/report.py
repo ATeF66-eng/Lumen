@@ -30,6 +30,11 @@ class EvaluationResult:
     coco_gt: Path | None
     mot_gt: Path | None
     events_gt: Path | None
+    tracking_before: TrackingEvaluation | None = None
+    fragmentation: float | None = None
+    fragmentation_before: float | None = None
+    mot_class: int = 1
+    mot_min_visibility: float = 0.0
 
 
 def _fmt(value: float | None, digits: int = 3) -> str:
@@ -247,6 +252,8 @@ def _event_section(events: EventEvaluation | None) -> list[str]:
             _fmt(metrics.false_alerts_per_camera_hour, 2),
             _fmt(metrics.mean_delay_s, 2),
             _fmt(metrics.max_delay_s, 2),
+            _fmt(metrics.mean_absolute_duration_error_s, 2),
+            _pct(metrics.matched_clip_reference_rate),
         ]
         for metrics in (*events.types, events.overall)
     ]
@@ -271,6 +278,8 @@ def _event_section(events: EventEvaluation | None) -> list[str]:
                 "FP/hour",
                 "Mean delay s",
                 "Max delay s",
+                "Mean absolute duration error s",
+                "Matched events with clip references",
             ],
             rows,
         ),
@@ -333,13 +342,14 @@ def _runtime_section(runtime: RuntimeEvaluation) -> list[str]:
         ["Peak process RSS", f"{_fmt(runtime.peak_rss_mb, 1)} MB"],
     ]
     if runtime.stage_latency:
+        percentages = runtime.stage_percentages
         for stage in sorted(runtime.stage_latency):
             stats = runtime.stage_latency[stage]
             rows.append(
                 [
                     f"{stage} latency",
                     f"p50 {_fmt(stats.p50_ms, 2)} ms / p95 {_fmt(stats.p95_ms, 2)} ms "
-                    f"({stats.count} samples)",
+                    f"({stats.count} samples, {_fmt(percentages.get(stage), 1)}% of measured stage time)",
                 ]
             )
     else:

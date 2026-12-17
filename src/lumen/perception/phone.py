@@ -305,6 +305,40 @@ class _Association:
     normalized_distance: float
 
 
+def _upper_body_lookalike(
+    box: tuple[float, float, float, float],
+    persons: Sequence[Detection],
+    poses: Mapping[int, Keypoints],
+    min_visibility: float,
+) -> bool:
+    """Reject head-sized or tablet-sized boxes only with unambiguous body geometry."""
+    x, y, right, bottom = box
+    cx, cy = (x + right) / 2, (y + bottom) / 2
+    owners = [
+        person for person in persons
+        if person.track_id is not None and person.bbox[0] <= cx <= person.bbox[2]
+        and person.bbox[1] <= cy <= person.bbox[3]
+    ]
+    if len(owners) != 1:
+        return False
+    person = owners[0]
+    left, top, end, foot = person.bbox
+    width, height = end - left, foot - top
+    w, h = right - x, bottom - y
+    # Preserve possible calls at the ear when the same person's hand is near the box.
+    if cy <= top + 0.20 * height and w >= 0.45 * width and h >= 0.20 * height:
+        pose = poses.get(person.track_id)
+        wrists = visible_wrists(pose, min_visibility=min_visibility) if pose else []
+        nearest = _nearest_person_wrist(box, wrists, height)
+        return nearest is None or nearest[2] > 0.10
+    # A wide landscape screen on a standing person is a common tablet false positive.
+    # Short / cropped bodies give an unreliable scale.
+    return (
+        height >= 1.8 * width and cy > top + 0.20 * height
+        and w > h and w >= 0.25 * width and w >= 0.10 * height
+    )
+
+
 def nearest_wrist_association(
     phone_bbox: tuple[float, float, float, float],
     persons: Sequence[Detection],
@@ -416,6 +450,7 @@ class PhoneDetectionStage:
         self._wrist_distance = wrist_distance_person_heights
         self._wrist_visibility = min_wrist_visibility
         self._processed_frames = 0
+        self.filtered_lookalikes = 0
         self._pass_confidence = (
             detector_config.phone_confidence
             if detector_config.phone_confidence is not None
@@ -513,6 +548,14 @@ class PhoneDetectionStage:
             *(_PhoneCandidate(detection=item) for item in main_phones),
             *pass_candidates,
         ]
+        if self._mode == "person_upper" and self._config.filter_upper_body_lookalikes:
+            poses = {k.track_id: k for k in keypoints if k.track_id is not None}
+            before = len(candidates)
+            candidates = [
+                c for c in candidates
+                if not _upper_body_lookalike(c.detection.bbox, persons, poses, self._wrist_visibility)
+            ]
+            self.filtered_lookalikes += before - len(candidates)
         candidates = nms_candidates(candidates, iou_threshold=self._config.nms_iou)
         processed = self._confirm(candidates, persons, keypoints)
         elapsed_ms = (perf_counter() - started) * 1000.0

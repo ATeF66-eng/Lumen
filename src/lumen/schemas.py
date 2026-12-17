@@ -986,6 +986,44 @@ class RunRuleCoverage(LumenModel):
         return self
 
 
+class TimingDistribution(LumenModel):
+    """Milliseconds accumulated for one run timing series."""
+
+    count: int = Field(ge=0)
+    total_ms: float = Field(ge=0, allow_inf_nan=False)
+    p50_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    p95_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class RunTimings(LumenModel):
+    """Run-level timing summary, available even when JSONL output is disabled."""
+
+    perception: TimingDistribution
+    stages: dict[str, TimingDistribution]
+
+
+class WorkerAliasBinding(LumenModel):
+    """One reviewer-created camera/run/temporary-track association."""
+
+    schema_version: SchemaVersion = SCHEMA_VERSION
+    camera_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    track_id: int = Field(ge=0)
+    alias: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    updated_by: str = Field(min_length=1, max_length=64)
+    updated_at: datetime
+
+    @field_validator("updated_at")
+    @classmethod
+    def _utc_updated_at(cls, value: datetime) -> datetime:
+        return ensure_utc(value)
+
+
+KpiUnit = Literal["ratio", "count", "s", "ms", "MiB", "fps", "per_camera_hour", "percent"]
+KpiState = Literal["measured", "not_evaluated", "undefined"]
+
+
+
 class RunManifest(LumenModel):
     """Traceability record written next to every run's outputs."""
 
@@ -1015,6 +1053,7 @@ class RunManifest(LumenModel):
     counts: dict[str, int] = Field(default_factory=dict)
     camera_motion: CameraMotionStats | None = None
     rule_coverage: RunRuleCoverage | None = None
+    timings: RunTimings | None = None
     status: RunStatus = RunStatus.RUNNING
     error: str | None = None
     python_version: str = Field(min_length=1)
@@ -1024,8 +1063,9 @@ class RunManifest(LumenModel):
     @model_serializer(mode="wrap")
     def _omit_absent_coverage(self, handler: SerializerFunctionWrapHandler):
         payload = handler(self)
-        if payload.get("rule_coverage") is None:
-            payload.pop("rule_coverage", None)
+        for name in ("rule_coverage", "timings"):
+            if payload.get(name) is None:
+                payload.pop(name, None)
         return payload
 
     @field_validator("timestamp_anchor", "started_at", "finished_at")
@@ -1092,6 +1132,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "movement_features": MovementFeatures,
     "phone_confirmation": PhoneConfirmation,
     "run_manifest": RunManifest,
+    "worker_alias_binding": WorkerAliasBinding,
     "workstation_profile": WorkstationProfile,
     "zone": Zone,
     "zones_file": ZonesFile,

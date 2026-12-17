@@ -202,6 +202,7 @@ class PhoneDetectionConfig(_ConfigModel):
     full-frame on the main detector.
     """
 
+    filter_upper_body_lookalikes: bool = False
     mode: Literal["full_frame", "tiled", "hand_roi", "person_upper", "auto"] = "full_frame"
     model: str | None = None
     backend: Literal["yolo", "fake"] | None = None
@@ -551,6 +552,7 @@ class OutputConfig(_ConfigModel):
     annotated_video: bool = True
     draw_unconfirmed_phones: bool = False
     draw_ppe_boxes: bool = False
+    draw_pose_keypoints: bool = False
     compact_overlay: bool = True
     write_jsonl: bool = True
     write_db: bool = True
@@ -1266,9 +1268,13 @@ class Settings(BaseSettings):
     dashboard_port: int = 8501
     dashboard_camera_preview_enabled: bool = False
     dashboard_live_stream_enabled: bool = False
+    data_root: Path = Path("data")
+    dashboard_usb_camera: bool = False
+    usb_model_root: Path = Path(".")
     live_ingestion_enabled: bool = False
     live_worker_camera_keys: dict[str, str] | None = None
     live_stream_upstream_url: str = ""
+    live_stream_camera_id: str | None = None
     live_stream_upstream_token: SecretStr | None = None
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"

@@ -36,6 +36,7 @@ class ClassDetectionMetrics:
     recall: float | None
     f1: float | None
     error_counts: dict[str, int]
+    ap_at_match_iou: float | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class DetectionEvaluation:
     unknown_class_predictions: int
     out_of_scope_predictions: int
     ignored_crowd: int
+    map_at_match_iou: float | None = None
+    average_recall_at_match_iou: float | None = None
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,10 @@ def evaluate_detections(
             for threshold in thresholds
         }
         ap_values = [value for value in aps.values() if value is not None]
+        ap_at_match_iou = (
+            aps[match_iou] if match_iou in aps
+            else _average_precision(category_predictions, category_gt, match_iou)
+        )
         true_positives, false_positives, false_negatives = threshold_counts.get(
             category, (0, 0, gt_count)
         )
@@ -321,6 +328,7 @@ def evaluate_detections(
                 ap=sum(ap_values) / len(ap_values) if ap_values else None,
                 ap50=aps.get(0.5),
                 ap75=aps.get(0.75),
+                ap_at_match_iou=ap_at_match_iou,
                 true_positives=true_positives,
                 false_positives=false_positives,
                 false_negatives=false_negatives,
@@ -360,6 +368,8 @@ def evaluate_detections(
         else None
     )
 
+    matched_aps = [item.ap_at_match_iou for item in class_metrics if item.ap_at_match_iou is not None]
+    matched_recalls = [item.recall for item in class_metrics if item.recall is not None]
     return DetectionEvaluation(
         iou_thresholds=thresholds,
         score_threshold=score_threshold,
@@ -378,4 +388,8 @@ def evaluate_detections(
         unknown_class_predictions=unknown_class_predictions,
         out_of_scope_predictions=out_of_scope_predictions,
         ignored_crowd=ground_truth.crowd_count,
+        map_at_match_iou=sum(matched_aps) / len(matched_aps) if matched_aps else None,
+        average_recall_at_match_iou=(
+            sum(matched_recalls) / len(matched_recalls) if matched_recalls else None
+        ),
     )

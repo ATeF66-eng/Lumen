@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 
 import anyio
 
-from lumen.ingestion.live import LatestFrameBuffer
+from lumen.ingestion.latest_frame import LatestFrameBuffer
 
 BOUNDARY = "lumen-frame"
 CONTENT_TYPE = f"multipart/x-mixed-replace; boundary={BOUNDARY}"

@@ -556,6 +556,7 @@ def execute_uploaded_run(
     detector: Detector | None = None,
     tracker: Tracker | None = None,
     pose_estimator: PoseEstimator | None = None,
+    on_progress: Callable[[int, float], None] | None = None,
 ) -> RunResult:
     """Execute the Lumen pipeline on an uploaded clip and persist results to ``repository``."""
     if get_settings().is_public_demo:
@@ -592,4 +593,5 @@ def execute_uploaded_run(
         tracker=trk,
         pose_estimator=pose,
         repository=repository,
+        on_progress=on_progress,
     )
