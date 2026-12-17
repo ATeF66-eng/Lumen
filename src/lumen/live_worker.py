@@ -13,13 +13,13 @@ import shutil
 import signal
 import socket
 import ssl
-from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
+from threading import BoundedSemaphore, Thread
 from threading import Event as ThreadEvent
-from threading import Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -156,7 +156,9 @@ class LiveApi:
     def __init__(self, client: httpx.Client, directory: Path) -> None:
         self.client = client
         self.directory = directory
+        self.initial_manifest: RunManifest | None = None
         self.running: RunManifest | None = None
+        self.delivery_failed = False
 
     def put(self, run_id: str, action: str, **kwargs) -> None:
         for attempt in range(3):
@@ -201,42 +203,49 @@ class LiveApi:
 
 
 class EventDelivery:
-    """Allow short bursts of finalized evidence without blocking camera processing."""
+    """One FIFO for API start, event and finish, bounded across camera segments."""
 
-    def __init__(self, api: LiveApi, executor: ThreadPoolExecutor) -> None:
-        self._api = api
+    def __init__(self, executor: ThreadPoolExecutor) -> None:
         self._executor = executor
-        self._pending: deque[Future[None]] = deque()
+        self._segments = BoundedSemaphore(2)
+        self._events = BoundedSemaphore(4)
 
-    def enqueue(self, event: Event) -> None:
-        # Keep metadata beside evidence until the API acknowledges this event.
-        pending = self._api.directory / f"{event.event_id}.pending.json"
-        pending.write_text(event.model_dump_json(), encoding="utf-8")
-        while self._pending and (len(self._pending) >= 4 or self._pending[0].done()):
-            self._pending.popleft().result()
-        self._pending.append(self._executor.submit(self._send, event, pending))
+    def reserve(self) -> bool:
+        return self._segments.acquire(blocking=False)
 
-    def _send(self, event: Event, pending: Path) -> None:
-        self._api.event(event)
-        pending.unlink()
+    def enqueue(self, api: LiveApi, event: Event) -> None:
+        if not self._events.acquire(blocking=False):
+            api.delivery_failed = True
+            logger.warning("live delivery queue full; dropped candidate %s", event.event_id)
+            return
+        self._executor.submit(self._send, api, event)
 
-    def flush(self) -> None:
-        for delivery in self._pending:
-            delivery.result()
+    def _send(self, api: LiveApi, event: Event) -> None:
+        try:
+            if api.running is None:
+                if api.initial_manifest is None:
+                    raise RuntimeError("live run has no initial manifest")
+                api.start(api.initial_manifest)
+            api.event(event)
+        except Exception:
+            api.delivery_failed = True
+            logger.exception("live delivery failed for %s", event.event_id)
+        finally:
+            self._events.release()
 
+    def finish(self, api: LiveApi) -> None:
+        self._executor.submit(self._finish, api)
 
-@contextmanager
-def _segment_directory(spool: Path):
-    spool.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory = Path(mkdtemp(prefix="run-", dir=spool))
-    try:
-        yield directory
-    except BaseException:
-        logger.error("live segment artifacts retained at %s", directory)
-        raise
-    else:
-        shutil.rmtree(directory)
-
+    def _finish(self, api: LiveApi) -> None:
+        try:
+            api.finish(delivery_failed=api.delivery_failed)
+        except Exception:
+            logger.exception("live run finalization failed for %s", api.directory.name)
+        finally:
+            try:
+                shutil.rmtree(api.directory)
+            finally:
+                self._segments.release()
 
 
 def main() -> None:
@@ -320,65 +329,78 @@ def main() -> None:
                 metrics.reporting() if metrics is not None else nullcontext(),
                 CameraCapture(args.camera, stop, runtime_dir / "lumen" / "locks",
                               metrics=metrics) as camera,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="lumen-delivery") as executor,
             ):
+                delivery = EventDelivery(executor)
+                spool = args.weights.parent / "spool"
+                spool.mkdir(mode=0o700, parents=True, exist_ok=True)
                 while (reader := camera.next_run(source)) is not None:
-                    with (
-                        _segment_directory(args.weights.parent / "spool") as output_dir,
-                        ThreadPoolExecutor(max_workers=1, thread_name_prefix="lumen-evidence") as executor,
-                    ):
-                        api = LiveApi(client, output_dir) if args.api_url else None
-                        delivery = EventDelivery(api, executor) if api else None
-                        last_report = monotonic()
-                        samples = 0
-                        latency_sum = 0.0
-                        seen_tracks: set[int] = set()
-                        process = psutil.Process()
+                    output_dir = Path(mkdtemp(prefix="run-", dir=spool))
+                    api = None
+                    if args.api_url:
+                        if delivery.reserve():
+                            api = LiveApi(client, output_dir)
+                        else:
+                            logger.warning("live delivery busy; evaluating without persistence for this segment")
+                    last_report = monotonic()
+                    samples = 0
+                    latency_sum = 0.0
+                    seen_tracks: set[int] = set()
+                    process = psutil.Process()
 
-                        def render(
-                            frame: np.ndarray, result: FrameResult,
-                            tracks=seen_tracks, worker_process=process,
-                        ) -> None:
-                            nonlocal samples, latency_sum, last_report
-                            now, age = _publish_jpeg(frames, frame, reader, result.video_time_s, metrics)
-                            samples += 1
-                            latency_sum += age
-                            tracks.update(
-                                item.track_id for item in result.detections
-                                if item.class_name == "person" and item.track_id is not None
+                    def render(
+                        frame: np.ndarray, result: FrameResult,
+                        tracks=seen_tracks, worker_process=process,
+                    ) -> None:
+                        nonlocal samples, latency_sum, last_report
+                        now, age = _publish_jpeg(frames, frame, reader, result.video_time_s, metrics)
+                        samples += 1
+                        latency_sum += age
+                        tracks.update(
+                            item.track_id for item in result.detections
+                            if item.class_name == "person" and item.track_id is not None
+                        )
+                        if now - last_report >= 10:
+                            logger.info(
+                                "live %.2f FPS, mean capture-to-JPEG %.1f ms, RSS %.0f MiB, tracks %s",
+                                samples / (now - last_report), latency_sum * 1000 / samples,
+                                worker_process.memory_info().rss / 1024**2, len(tracks),
                             )
-                            if now - last_report >= 10:
-                                logger.info(
-                                    "live %.2f FPS, mean capture-to-JPEG %.1f ms, RSS %.0f MiB, tracks %s",
-                                    samples / (now - last_report), latency_sum * 1000 / samples,
-                                    worker_process.memory_info().rss / 1024**2, len(tracks),
-                                )
-                                last_report = now
-                                samples = 0
-                                latency_sum = 0
-                                tracks.clear()
+                            last_report = now
+                            samples = 0
+                            latency_sum = 0
+                            tracks.clear()
 
-                        try:
-                            run_ingestion(
-                                video_path=source, camera_id=camera_id,
-                                loaded_config=loaded, reader=reader, output_dir=output_dir,
-                                run_id=f"live_{uuid4().hex}", max_frames=args.segment_frames,
-                                detector=detector, pose_estimator=pose, phone_detector=phone, ppe_detector=ppe,
-                                timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
-                                on_frame=render,
-                                on_running=api.start if api else None,
-                                on_live_event=delivery.enqueue if delivery else None,
-                                live_metrics=metrics,
+                    try:
+                        result = run_ingestion(
+                            video_path=source, camera_id=camera_id,
+                            loaded_config=loaded, reader=reader, output_dir=output_dir,
+                            run_id=f"live_{uuid4().hex}", max_frames=args.segment_frames,
+                            detector=detector, pose_estimator=pose, phone_detector=phone, ppe_detector=ppe,
+                            timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
+                            on_frame=render,
+                            on_running=partial(setattr, api, "initial_manifest") if api else None,
+                            on_live_event=partial(delivery.enqueue, api) if api else None,
+                            live_metrics=metrics,
+                        )
+                        manifest = RunManifest.model_validate_json(result.manifest_path.read_bytes())
+                        motion = manifest.camera_motion
+                        if motion is not None:
+                            logger.info(
+                                "live native motion %s %dx%d: %d/%d over %.1f px "
+                                "(median=%s px, p95=%s px, exceeded=%s)",
+                                camera_id, manifest.source_width, manifest.source_height,
+                                motion.frames_with_motion, motion.frames_analyzed,
+                                motion.threshold_px, motion.median_motion_px,
+                                motion.p95_motion_px, motion.exceeded,
                             )
-                        finally:
+                    finally:
+                        if reader.termination_reason != "processing_limit":
                             frames.clear()
-                            if api is not None and delivery is not None:
-                                try:
-                                    delivery.flush()
-                                except Exception:
-                                    api.finish(delivery_failed=True)
-                                    raise
-                                else:
-                                    api.finish()
+                        if api is not None:
+                            delivery.finish(api)
+                        else:
+                            shutil.rmtree(output_dir)
         finally:
             frames.close()
             server.should_exit = True

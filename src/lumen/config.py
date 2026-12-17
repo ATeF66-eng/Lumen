@@ -1267,6 +1267,7 @@ class Settings(BaseSettings):
     dashboard_camera_preview_enabled: bool = False
     dashboard_live_stream_enabled: bool = False
     live_ingestion_enabled: bool = False
+    live_worker_camera_keys: dict[str, str] | None = None
     live_stream_upstream_url: str = ""
     live_stream_upstream_token: SecretStr | None = None
     log_level: str = "INFO"

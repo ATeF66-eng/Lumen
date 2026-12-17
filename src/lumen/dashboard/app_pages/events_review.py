@@ -191,14 +191,18 @@ def _render_evidence(
             with columns[index % len(columns)]:
                 render_evidence_media(path, alt=f"Keyframe for event {event.event_id}")
 
-        annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
-        if annotated is not None:
-            with st.expander("Annotated run video", expanded=False):
-                render_evidence_media(
-                    annotated,
-                    alt=f"Annotated run video for run {run.manifest.run_id}",
-                    permission=Permission.RUNS_READ,
-                )
+        _render_annotated_run_video(run)
+
+
+def _render_annotated_run_video(run: StoredRun) -> None:
+    annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
+    if annotated is not None:
+        with st.expander("Annotated run video", expanded=False):
+            render_evidence_media(
+                annotated,
+                alt=f"Annotated run video for run {run.manifest.run_id}",
+                permission=Permission.RUNS_READ,
+            )
 
 
 def _render_review(repository: Repository, event: Event) -> bool:
@@ -460,7 +464,10 @@ def render() -> None:
         if run_id is not None:
             set_run_selection(_RUN_SELECTOR, run_id)
             st.session_state[_RETAINED_RUN_KEY] = run_id
-        st.session_state["status_filter"] = "pending" if event_id is not None else "all"
+        linked_event = repository.get_event(event_id) if event_id is not None else None
+        st.session_state["status_filter"] = (
+            linked_event.review_status.value if linked_event is not None else "all"
+        )
         st.session_state["type_filter"] = "all"
         st.session_state["zone_filter"] = "all"
         st.session_state["event_selector"] = event_id
@@ -482,10 +489,11 @@ def render() -> None:
         st.info("Choose an analysis or an illustrative workflow scenario to open its review queue.")
         return
     selected_run_id = selected_run.manifest.run_id
-    if run_source(selected_run) is not RunSource.RECORDED_ML:
-        st.warning(run_source_notice(selected_run))
+    source = run_source(selected_run)
+    if source in {RunSource.LIVE, RunSource.RECORDED_ML}:
+        st.caption(source.value)
     else:
-        st.caption(RunSource.RECORDED_ML.value)
+        st.warning(run_source_notice(selected_run))
     counts = review_counts(repository, run_id=selected_run_id)
     st.subheader("Selected run summary")
     _render_run_summary(counts)
@@ -496,6 +504,7 @@ def render() -> None:
             coverage = selected_run.manifest.rule_coverage
             if coverage is not None and coverage.outcome != "complete":
                 st.caption("Some rules were skipped or had limited evaluation coverage.")
+        _render_annotated_run_video(selected_run)
         return
 
     names = run_location_names(selected_run)
@@ -559,6 +568,7 @@ def render() -> None:
                 "Broaden the review status, event type, or zone filters to see more observations.",
                 tone="info",
             )
+        _render_annotated_run_video(selected_run)
         return
 
     selected = _render_event_queue(events, total, offset, next_index, names)

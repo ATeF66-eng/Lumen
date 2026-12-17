@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
 
 from lumen.api import create_app
 from lumen.auth import AuthService, Role
@@ -51,9 +52,10 @@ def test_cuda_replay_finalizes_genuine_zone_events_and_evidence(repository, tmp_
     auth = AuthService(repository.database, settings)
     auth.bootstrap_admin(username="admin", password="AdminPassword!123")
     engineer = auth.create_user(username="engineer", password="EngineerPassword!123", role=Role.ENGINEER)
-    _, key = auth.create_api_key(
+    worker_key, key = auth.create_api_key(
         user_id=engineer.user_id, name="camera", actor=_cli_actor(), scopes=[Permission.RUNS_WRITE],
     )
+    settings = settings.model_copy(update={"live_worker_camera_keys": {worker_key.key_id: "cam01"}})
     app = create_app(settings=settings, repository=repository, auth_service=auth)
     client = TestClient(app, headers={"X-API-Key": key})
     camera_id = "cam01"
@@ -131,10 +133,38 @@ def test_cuda_replay_finalizes_genuine_zone_events_and_evidence(repository, tmp_
             for event, frame_count in delivered
         )
         assert {event.event_type for event, _ in delivered} == {EventType.ZONE_ENTRY}
+        clips = []
         for event, _ in delivered:
             clip = repository.get_clip(event.event_id)
-            assert clip is not None and repository.resolve_clip_path(clip).is_file()
+            if clip is None:
+                assert event.evidence.notes and event.evidence.clip_path is None
+            else:
+                clips.append(clip)
+                assert repository.resolve_clip_path(clip).is_file()
+        assert clips
         manifest = repository.get_run(run_id).manifest
         assert manifest.status == RunStatus.COMPLETED and manifest.device == "cuda:0"
+
+        monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+        monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(settings.output_dir))
+        monkeypatch.setenv("LUMEN_AUTH_ENABLED", "true")
+        monkeypatch.setenv("LUMEN_AUTH_SECRET", settings.auth_secret.get_secret_value())
+        get_settings.cache_clear()
+        app_path = Path(__file__).resolve().parents[1] / "src/lumen/dashboard/app.py"
+        dashboard = AppTest.from_file(str(app_path), default_timeout=20).run()
+        dashboard.text_input(key="lumen_auth_username_input").input("engineer")
+        dashboard.text_input(key="lumen_auth_password_input").input("EngineerPassword!123")
+        dashboard.button(key="lumen_auth_sign_in_btn").click().run()
+        dashboard.switch_page("app_pages/live_monitoring.py").run()
+        assert not dashboard.exception
+        recent = repository.recent_live_events()
+        candidate = next(event for event in recent if event.evidence.clip_path is not None)
+        assert any(
+            all(text in item.value for text in ("cam01", "Pending review", "Evidence available"))
+            for item in dashboard.caption
+        )
+        dashboard.button(key=f"live_alert_{candidate.event_id}").click().run()
+        assert not dashboard.exception
+        assert dashboard.selectbox(key="event_selector").value == candidate.event_id
     finally:
         get_settings.cache_clear()

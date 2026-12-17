@@ -36,12 +36,24 @@ class Grant:
 _grants: dict[str, Grant] = {}
 
 
+def live_media_configuration_issue() -> str | None:
+    """Describe a configuration problem without disclosing connection details."""
+    settings = get_settings()
+    if settings.is_public_demo or not settings.dashboard_live_stream_enabled:
+        return "Live AI Camera is disabled in this environment."
+    missing = []
+    if not settings.live_stream_upstream_url:
+        missing.append("worker address")
+    if not settings.live_stream_upstream_token or not settings.live_stream_upstream_token.get_secret_value():
+        missing.append("worker credential")
+    if missing:
+        return f"Live AI Camera needs the configured {' and '.join(missing)}."
+    return None
+
+
 def issue_live_media(session_token: str) -> tuple[str, str] | None:
     settings = get_settings()
-    if (
-        not _enabled or settings.is_public_demo or not settings.dashboard_live_stream_enabled
-        or not settings.live_stream_upstream_url or settings.live_stream_upstream_token is None
-    ):
+    if not _enabled or live_media_configuration_issue():
         return None
     proof = hmac.digest(_PROOF_KEY, session_token.encode(), "sha256").hex()
     grant_id = hash_token(proof)
@@ -62,7 +74,7 @@ def _authorization(grant: Grant | None) -> int:
 async def serve_live_media(request: Request) -> Response:
     settings = get_settings()
     token = settings.live_stream_upstream_token
-    if settings.is_public_demo or not settings.dashboard_live_stream_enabled or token is None:
+    if live_media_configuration_issue() or token is None:
         return Response(status_code=404, headers=MEDIA_HEADERS)
     proof = read_media_proof(request, _COOKIE)
     if proof is None:

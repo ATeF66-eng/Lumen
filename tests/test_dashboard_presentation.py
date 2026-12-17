@@ -1,12 +1,16 @@
 """Keep recorded ML, replay scenarios, and QA runs distinct in dashboard views."""
 
+from base64 import b64encode
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from streamlit.testing.v1 import AppTest
 
-from lumen.config import get_settings
+from lumen.config import Settings, get_settings
+from lumen.dashboard import live_media
 from lumen.dashboard.data import (
     TIMESTAMP_SOURCE_LABELS,
     RunSource,
@@ -111,6 +115,7 @@ def test_page_selection_is_retained_and_operational_counts_stay_scoped(
         at.switch_page("app_pages/events_review.py").run()
         assert at.selectbox(key="run_selector").value == "recorded-new"
         assert any("No candidate observations were generated" in item.value for item in at.markdown)
+        assert any(item.label == "Annotated run video" for item in at.expander)
         at.selectbox(key="run_selector").select("illustrative").run()
         assert any("Illustrative workflow scenario" in item.value for item in at.warning)
         assert any("08:00:00 UTC" in item.value for item in at.markdown)
@@ -139,9 +144,12 @@ def test_page_selection_is_retained_and_operational_counts_stay_scoped(
 
         at.switch_page("app_pages/live_monitoring.py").run()
         assert any("Live feed unavailable" in item.value for item in at.info)
-        assert any("Recorded analysis available" in item.value for item in at.caption)
-        assert at.selectbox(key="live_monitoring_run_selector").value == "recorded-new"
+        assert any(item.value == "Live AI Camera" for item in at.subheader)
+        assert not at.selectbox
+        assert not at.get("video")
         assert not at.get("iframe")
+        assert all("<video" not in item.value and "data-evidence" not in item.value for item in at.html)
+        assert any(item.proto.label == "Review historical analyses" for item in at.get("page_link"))
 
         at.switch_page("app_pages/upload_run.py").run()
         assert not any("Latest run results" in item.value for item in at.subheader)
@@ -178,4 +186,82 @@ def test_browser_live_grant_with_unavailable_upstream_keeps_canvas_hidden():
         page.goto("http://lumen.test/")
         playwright.expect(page.get_by_role("status")).to_contain_text("Live feed unavailable")
         playwright.expect(page.locator("canvas")).to_be_hidden()
+        playwright.expect(page.locator("video")).to_have_count(0)
         assert requests == ["POST", "GET"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "url", "token", "message"),
+    [
+        (False, "", None, "disabled"),
+        (True, "", "test-token", "worker address"),
+        (True, "http://worker/video", None, "worker credential"),
+        (True, "", None, "worker address and worker credential"),
+    ],
+)
+def test_unconfigured_live_camera_has_an_explicit_status(monkeypatch, enabled, url, token, message):
+    settings = Settings(
+        demo_mode="normal", dashboard_live_stream_enabled=enabled,
+        live_stream_upstream_url=url, live_stream_upstream_token=token,
+    )
+    monkeypatch.setattr(live_media, "get_settings", lambda: settings)
+    dashboard = AppTest.from_string(
+        "from lumen.dashboard.app_pages.live_monitoring import render_live_feed\n"
+        "from lumen.dashboard.live_media import issue_live_media, live_media_configuration_issue\n"
+        'render_live_feed(issue_live_media("session"), configuration_issue=live_media_configuration_issue())'
+    ).run()
+    assert dashboard.info[0].value == "Live feed unavailable"
+    assert message in dashboard.caption[0].value
+    assert not dashboard.html
+
+
+def test_browser_decodes_frames_and_recovers_after_stall():
+    playwright = pytest.importorskip("playwright.sync_api")
+    dashboard = AppTest.from_string(
+        "from lumen.dashboard.app_pages.live_monitoring import render_live_feed\n"
+        'render_live_feed(("/_lumen/live/test-grant", "test-proof"))'
+    ).run()
+    image = BytesIO()
+    Image.new("RGB", (12, 8), "red").save(image, format="JPEG")
+    jpeg = image.getvalue()
+    frame = (
+        f"--lumen-frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n".encode()
+        + jpeg + b"\r\n"
+    )
+
+    with playwright.sync_playwright() as runner, runner.chromium.launch() as browser:
+        page = browser.new_page()
+        page.route("http://lumen.test/", lambda route: route.fulfill(
+            content_type="text/html", body=dashboard.html[0].value,
+        ))
+        page.add_init_script("""
+            window.streamCount = 0;
+            window.fetch = async (_url, options) => {
+              if (options.method === "POST") return new Response(null, {status: 204});
+              return new Response(new ReadableStream({
+                start(controller) {
+                  window.streamCount += 1;
+                  window.pushBytes = encoded => controller.enqueue(
+                    Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+                  options.signal.addEventListener("abort", () => controller.close(), {once: true});
+                }
+              }), {headers: {"Content-Type": "multipart/x-mixed-replace; boundary=lumen-frame"}});
+            };
+        """)
+        page.goto("http://lumen.test/")
+        status = page.get_by_role("status")
+        canvas = page.locator("canvas")
+        page.wait_for_function("window.streamCount === 1")
+        page.evaluate("data => window.pushBytes(data)", b64encode(frame[:30]).decode())
+        playwright.expect(canvas).to_be_hidden()
+        page.evaluate("data => window.pushBytes(data)", b64encode(frame[30:]).decode())
+        playwright.expect(status).to_have_text("Streaming")
+        playwright.expect(canvas).to_be_visible()
+        assert canvas.evaluate("canvas => [canvas.width, canvas.height]") == [12, 8]
+        assert canvas.evaluate("canvas => canvas.getContext('2d').getImageData(0, 0, 1, 1).data[0]") > 200
+        playwright.expect(status).to_have_text("Live feed unavailable", timeout=7000)
+        playwright.expect(canvas).to_be_hidden()
+        page.wait_for_function("window.streamCount === 2")
+        page.evaluate("data => window.pushBytes(data)", b64encode(frame).decode())
+        playwright.expect(status).to_have_text("Streaming")
+        playwright.expect(canvas).to_be_visible()

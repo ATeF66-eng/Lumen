@@ -7,6 +7,7 @@ import binascii
 import json
 import re
 import subprocess
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,12 +17,13 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from lumen.api.auth import require_permission
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
 from lumen.schemas import Event, ReviewStatus, RunManifest, RunStatus, TimestampSource
-from lumen.storage import DuplicateRunError
+from lumen.storage import DuplicateRunError, StorageError
 
 MAX_LIVE_BODY = 32 * 1024 * 1024
 MAX_MANIFEST_BODY = 2 * 1024 * 1024
@@ -40,11 +42,18 @@ class EvidenceUpload(BaseModel):
     files: dict[str, str]
 
 
-def _root(request: Request, run_id: str, actor: AuthContext) -> Path:
+def _worker(request: Request, actor: AuthContext) -> tuple[str, str]:
+    cameras = request.app.state.settings.live_worker_camera_keys or {}
+    key_id = actor.api_key_id
+    if (actor.auth_method != "api_key" or key_id is None or key_id not in cameras
+            or actor.permissions != {Permission.RUNS_WRITE}):
+        raise HTTPException(403, "a dedicated camera-scoped API key is required")
+    return key_id, cameras[key_id]
+
+
+def _root(request: Request, run_id: str) -> Path:
     if not request.app.state.settings.live_ingestion_enabled:
         raise HTTPException(404)
-    if actor.auth_method != "api_key" or actor.user_id is None:
-        raise HTTPException(403, "a dedicated user API key is required")
     if not _RUN_ID.fullmatch(run_id):
         raise HTTPException(422, "invalid live run ID")
     root = request.app.state.settings.output_dir.resolve()
@@ -67,13 +76,18 @@ async def _body(request: Request, limit: int) -> bytearray:
     return payload
 
 
-def _manifest(payload: bytearray, run_id: str) -> RunManifest:
+def _manifest(payload: bytearray, run_id: str, camera_id: str) -> RunManifest:
     try:
         manifest = RunManifest.model_validate_json(payload)
     except ValidationError:
         raise HTTPException(422, "invalid run manifest") from None
     if (
         manifest.run_id != run_id
+        or manifest.camera_id != camera_id
+        or manifest.timestamp_anchor is None
+        or (manifest.rule_coverage is not None
+            and manifest.rule_coverage.provenance is not None
+            and manifest.rule_coverage.provenance.input_kind == "synthetic")
         or manifest.video_path != _SOURCE + manifest.camera_id
         or manifest.timestamp_source != TimestampSource.CLI
         or manifest.outputs
@@ -94,18 +108,20 @@ def _audit(request: Request, actor: AuthContext, action: str, run_id: str) -> No
 
 @router.put("/runs/{run_id}/start", status_code=204)
 async def start_run(run_id: str, request: Request, actor: Writer) -> Response:
-    target = _root(request, run_id, actor)
-    manifest = _manifest(await _body(request, MAX_MANIFEST_BODY), run_id)
+    key_id, camera_id = _worker(request, actor)
+    target = _root(request, run_id)
+    manifest = _manifest(await _body(request, MAX_MANIFEST_BODY), run_id, camera_id)
     if manifest.status != RunStatus.RUNNING or manifest.processed_frames:
         raise HTTPException(422, "the initial live run must be empty and running")
     repository = request.app.state.repository
 
     def start() -> None:
         try:
-            repository.save_run(manifest, target)
+            repository.save_run(manifest, target, live_key_id=key_id)
         except DuplicateRunError:
             stored = repository.get_run(run_id)
-            if stored is None or stored.output_dir != target or stored.manifest != manifest:
+            if (stored is None or stored.output_dir != target or stored.manifest != manifest
+                    or repository.live_run_key(run_id) != key_id):
                 raise HTTPException(409, "live run ID is already in use") from None
         else:
             _audit(request, actor, "pipeline.live_started", run_id)
@@ -116,12 +132,13 @@ async def start_run(run_id: str, request: Request, actor: Writer) -> Response:
 
 @router.put("/runs/{run_id}/finish", status_code=204)
 async def finish_run(run_id: str, request: Request, actor: Writer) -> Response:
-    target = _root(request, run_id, actor)
-    manifest = _manifest(await _body(request, MAX_MANIFEST_BODY), run_id)
+    key_id, camera_id = _worker(request, actor)
+    target = _root(request, run_id)
+    manifest = _manifest(await _body(request, MAX_MANIFEST_BODY), run_id, camera_id)
     if manifest.status == RunStatus.RUNNING:
         raise HTTPException(422, "a terminal run state is required")
     if not await anyio.to_thread.run_sync(
-        request.app.state.repository.finish_live_run, manifest, target
+        request.app.state.repository.finish_live_run, manifest, target, key_id
     ):
         raise HTTPException(409, "live run does not match the registered run")
     _audit(request, actor, "pipeline.live_finished", run_id)
@@ -161,6 +178,10 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
     event_id = upload.event.event_id
     clip = f"clips/{event_id}.mp4"
     keyframes = set(evidence.keyframe_paths)
+    if evidence.clip_path is None and not keyframes and not upload.files:
+        if evidence.frame_count or evidence.start_frame is not None or evidence.end_frame is not None:
+            raise ValueError("invalid frame references without live evidence")
+        return {}
     if (
         evidence.clip_path != clip or not evidence.frame_count
         or len(keyframes) != len(evidence.keyframe_paths)
@@ -188,12 +209,16 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
     return files
 
 
-def _persist_event(request: Request, target: Path, payload: bytearray) -> None:
+def _persist_event(
+    request: Request, target: Path, payload: bytearray, key_id: str, camera_id: str,
+) -> None:
     try:
         upload = EvidenceUpload.model_validate_json(payload)
         event = upload.event
         if (
             event.run_id != target.name
+            or event.camera_id != camera_id
+            or not 0 <= event.start_video_time_s <= event.end_video_time_s <= 3600
             or not re.fullmatch(rf"evt_{target.name}_[0-9]{{4,10}}", event.event_id)
             or event.review_status != ReviewStatus.PENDING
             or event.review_note is not None or event.reviewed_at is not None
@@ -206,6 +231,10 @@ def _persist_event(request: Request, target: Path, payload: bytearray) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".live-", dir=target.parent) as dirname:
             files = _validated_files(upload, Path(dirname))
+            digest = sha256(event.model_dump_json().encode())
+            for relative in sorted(files):
+                digest.update(relative.encode())
+                digest.update(sha256(upload.files[relative].encode()).digest())
 
             def publish() -> None:
                 for relative, source in files.items():
@@ -215,7 +244,9 @@ def _persist_event(request: Request, target: Path, payload: bytearray) -> None:
                         raise ValueError("evidence directory contains a symlink")
                     source.replace(destination)
 
-            if not request.app.state.repository.append_live_event(event, target, publish):
+            if not request.app.state.repository.append_live_event(
+                event, target, key_id, digest.hexdigest(), publish,
+            ):
                 raise HTTPException(409, "event conflicts with the registered live run")
     except (ValidationError, ValueError, OSError, KeyError, binascii.Error,
             subprocess.SubprocessError, Image.DecompressionBombError):
@@ -224,14 +255,19 @@ def _persist_event(request: Request, target: Path, payload: bytearray) -> None:
 
 @router.put("/runs/{run_id}/events", status_code=204)
 async def append_event(run_id: str, request: Request, actor: Writer) -> Response:
-    target = _root(request, run_id, actor)
+    key_id, camera_id = _worker(request, actor)
+    target = _root(request, run_id)
+    if await anyio.to_thread.run_sync(request.app.state.repository.live_run_key, run_id) != key_id:
+        raise HTTPException(409, "event conflicts with the registered live run")
     try:
         _upload_slots.acquire_nowait()
     except anyio.WouldBlock:
         raise HTTPException(503, "live evidence validation is busy") from None
     try:
         payload = await _body(request, MAX_LIVE_BODY)
-        await anyio.to_thread.run_sync(_persist_event, request, target, payload)
+        await anyio.to_thread.run_sync(_persist_event, request, target, payload, key_id, camera_id)
+    except (SQLAlchemyError, StorageError):
+        raise HTTPException(503, "live event persistence unavailable") from None
     finally:
         _upload_slots.release()
     return Response(status_code=204)

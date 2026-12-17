@@ -48,6 +48,7 @@ services:
       <<: *lumen-env
       WEB_CONCURRENCY: "1"
       LUMEN_LIVE_INGESTION_ENABLED: "${LUMEN_LIVE_INGESTION_ENABLED:-false}"
+      LUMEN_LIVE_WORKER_CAMERA_KEYS: "${LUMEN_LIVE_WORKER_CAMERA_KEYS:-null}"
       # Uvicorn leaves the peer address intact, even on loopback.
       FORWARDED_ALLOW_IPS: ""
     healthcheck:

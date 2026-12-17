@@ -315,6 +315,7 @@ def run_ingestion(
         raise ValueError("pose_estimator requires perception.pose.enabled")
 
     source_is_uri = isinstance(video_path, str) and "://" in video_path
+    live_source = isinstance(video_path, str) and video_path.startswith("live://camera/")
     resolved_video: Path | str = (
         video_path if source_is_uri else Path(video_path).resolve()
     )
@@ -521,7 +522,7 @@ def run_ingestion(
                 raise RuleCoverageBlocked(run_id, coverage, scope.blocked_details)
             zone_index = scope.zones
             for detail in scope.skipped_details:
-                logger.info("safety target skipped", extra={"context": {"detail": detail}})
+                logger.info("safety target skipped: %s", detail)
             if not capabilities.pose:
                 pose_estimator = None
             coverage = scope.coverage(loaded_config, native_size)
@@ -602,6 +603,7 @@ def run_ingestion(
                     timestamp_mapper=mapper,
                     models=models,
                 )
+            if rules and (on_live_event is not None or not live_source):
                 (out_dir / "clips").mkdir(parents=True, exist_ok=True)
                 (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
                 outputs["clips"] = "clips"
@@ -626,6 +628,7 @@ def run_ingestion(
                     codec=config.output.codec,
                     crf=config.output.crf,
                     preset=config.output.preset,
+                    max_recorders=2 if on_live_event is not None else None,
                 )
                 logger.info(
                     "rules configured",
@@ -661,7 +664,11 @@ def run_ingestion(
                     motion_state = motion_monitor.summary()
                     logger.warning(
                         "camera motion exceeds the expected-static threshold; "
-                        "zone geometry may be invalid",
+                        "zone geometry may be invalid (threshold %.1f native px, "
+                        "%d/%d comparisons, median %.2f native px, frame %d)",
+                        config.camera.motion_threshold_px, motion_state.frames_with_motion,
+                        motion_state.frames_analyzed, motion_state.median_motion_px,
+                        sample.frame_index,
                         extra={
                             "context": {
                                 "threshold_px": config.camera.motion_threshold_px,
@@ -965,6 +972,9 @@ def run_ingestion(
                 closed_events.extend(remaining)
                 if on_live_event is not None:
                     pending_live_events.update((event.event_id, event) for event in remaining)
+                    if evidence_manager is not None:
+                        for event in remaining:
+                            evidence_manager.mark_closed(event)
             evaluating = False
             if evidence_manager is not None:
                 evidence_map = evidence_manager.finalize()
@@ -1083,6 +1093,15 @@ def run_ingestion(
                 reported_source_frames=reader.metadata.frame_count or None,
                 source_verified=reader_stop == "end_of_input",
             )
+
+        if coverage is not None and live_source:
+            for rule in coverage.rules:
+                if rule.readiness == "ready":
+                    logger.info(
+                        "live safety coverage %s on %s: %s (%s), candidates=%s, inputs=%s",
+                        rule.rule_id, camera_id, rule.evaluation, ", ".join(rule.reason_codes),
+                        rule.candidate_count, rule.runtime_counts,
+                    )
 
         manifest = build_manifest(
             run_id=run_id,

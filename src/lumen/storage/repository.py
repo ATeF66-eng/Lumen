@@ -44,6 +44,8 @@ from lumen.storage.models import (
     ClipRow,
     EventRow,
     EvidenceDeletionOutboxRow,
+    LiveEventReceiptRow,
+    LiveRunRow,
     MachineStateRow,
     RunRow,
 )
@@ -149,12 +151,30 @@ class RunArtifactPurgeResult:
     cutoff: datetime
 
 
+@dataclass(frozen=True)
+class WorkflowTestPurgeResult:
+    """The records and files targeted by an exact workflow test purge."""
+
+    events: int
+    clips: int
+    files: tuple[Path, ...]
+    shared_source: bool
+    reconciliation: EvidenceReconciliationResult | None
+
+
 _RUN_ARTIFACT_NAMES = {
     "annotated_video": "annotated.mp4",
     "detections": "detections.jsonl",
     "events": "events.jsonl",
     "features": "features.jsonl",
     "frames": "frames.jsonl",
+}
+_WORKFLOW_TEST_OUTPUTS = {
+    **_RUN_ARTIFACT_NAMES,
+    "config": "config.yaml",
+    "manifest": "manifest.json",
+    "clips": "clips",
+    "keyframes": "keyframes",
 }
 
 
@@ -480,6 +500,7 @@ class Repository:
         *,
         events: list[Event] | tuple[Event, ...] = (),
         replace: bool = False,
+        live_key_id: str | None = None,
     ) -> None:
         """Persist one run and its events. With ``replace``, old rows are removed first."""
         self._ensure_writable("save_run")
@@ -552,6 +573,9 @@ class Repository:
                         created_at=now,
                     )
                 )
+                if live_key_id is not None:
+                    session.flush()
+                    session.add(LiveRunRow(run_id=manifest.run_id, key_id=live_key_id))
                 for event in event_list:
                     session.add(_event_row(event))
                 for event in event_list:
@@ -562,12 +586,19 @@ class Repository:
         except SQLAlchemyError as exc:
             raise StorageError(f"cannot persist run {manifest.run_id}: {exc}") from exc
 
-    def finish_live_run(self, manifest: RunManifest, output_dir: Path) -> bool:
+    def live_run_key(self, run_id: str) -> str | None:
+        with self._database.session() as session:
+            live = session.get(LiveRunRow, run_id)
+            return live.key_id if live is not None else None
+
+    def finish_live_run(self, manifest: RunManifest, output_dir: Path, key_id: str) -> bool:
         """Finalize a live run in place, preserving its events, clips, and reviews."""
         self._ensure_writable("finish_live_run")
         with self._database.write_session() as session:
             row = session.get(RunRow, manifest.run_id)
-            if row is None or row.output_dir != output_dir.as_posix():
+            live = session.get(LiveRunRow, manifest.run_id)
+            if (row is None or live is None or live.key_id != key_id
+                    or row.output_dir != output_dir.as_posix()):
                 return False
             previous = RunManifest.model_validate_json(row.manifest_json)
             if previous.status != RunStatus.RUNNING:
@@ -590,32 +621,40 @@ class Repository:
         return True
 
     def append_live_event(
-        self, event: Event, output_dir: Path, publish_evidence: Callable[[], None]
+        self, event: Event, output_dir: Path, key_id: str, digest: str,
+        publish_evidence: Callable[[], None],
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
         with self._database.write_session() as session:
             run = session.get(RunRow, event.run_id)
-            if run is None or run.camera_id != event.camera_id:
+            live = session.get(LiveRunRow, event.run_id)
+            if (run is None or live is None or live.key_id != key_id
+                    or run.camera_id != event.camera_id):
                 return False
             if run.output_dir != output_dir.as_posix():
                 return False
             manifest = RunManifest.model_validate_json(run.manifest_json)
             if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:
                 return False
-            existing = session.get(EventRow, event.event_id)
-            if existing is not None:
-                previous = Event.model_validate_json(existing.event_json)
-                return previous.model_copy(update={
-                    "review_status": event.review_status,
-                    "review_note": event.review_note,
-                    "reviewed_at": event.reviewed_at,
-                }) == event
+            anchor = manifest.timestamp_anchor
+            if anchor is None or (
+                event.start_timestamp != anchor + timedelta(seconds=event.start_video_time_s)
+                or event.end_timestamp != anchor + timedelta(seconds=event.end_video_time_s)
+            ):
+                return False
+            receipt = session.get(LiveEventReceiptRow, event.event_id)
+            if receipt is not None:
+                return receipt.run_id == event.run_id and receipt.digest == digest
             if run.status != RunStatus.RUNNING.value:
                 return False
             publish_evidence()
             session.add(_event_row(event))
-            session.add(_clip_row(event, _iso(utcnow()) or ""))
+            if event.evidence.clip_path is not None:
+                session.add(_clip_row(event, _iso(utcnow()) or ""))
+            session.add(LiveEventReceiptRow(
+                event_id=event.event_id, run_id=event.run_id, digest=digest,
+            ))
         return True
 
     def get_run(self, run_id: str) -> StoredRun | None:
@@ -682,6 +721,17 @@ class Repository:
                 .offset(filters.offset)
             ).all()
             return [Event.model_validate_json(row.event_json) for row in rows], int(total or 0)
+
+    def recent_live_events(self, *, limit: int = 8) -> list[Event]:
+        """Read verified live arrivals, including their current review state."""
+        with self._database.session() as session:
+            rows = session.scalars(
+                select(EventRow)
+                .join(LiveEventReceiptRow, LiveEventReceiptRow.event_id == EventRow.event_id)
+                .order_by(EventRow.start_timestamp.desc(), EventRow.event_id)
+                .limit(limit)
+            )
+            return [Event.model_validate_json(row.event_json) for row in rows]
 
     def list_event_zones(self, run_id: str) -> list[str]:
         """Return all zone IDs represented in a run's candidate events."""
@@ -944,13 +994,149 @@ class Repository:
             cutoff=cutoff,
         )
 
-    def _referenced_evidence_paths(self, session: Session) -> set[Path]:
+    def purge_workflow_test(
+        self,
+        run_id: str,
+        *,
+        camera_id: str,
+        started_at: datetime,
+        output_dir: Path,
+        apply: bool = False,
+    ) -> WorkflowTestPurgeResult:
+        """Delete one verified fake-backend recording through the transactional outbox."""
+        if not started_at.tzinfo or started_at.microsecond:
+            raise ValueError("expected a timestamp with timezone and second precision")
+        if apply:
+            self._ensure_writable("purge workflow test")
+        open_session = self._database.write_session if apply else self._database.session
+        with open_session() as session:
+            row = session.get(RunRow, run_id)
+            if row is None:
+                raise ValueError(f"run not found: {run_id}")
+            manifest = RunManifest.model_validate_json(row.manifest_json)
+            if (
+                manifest.run_id != run_id
+                or manifest.camera_id != camera_id
+                or row.camera_id != camera_id
+                or manifest.started_at.replace(microsecond=0) != started_at
+                or _parse_iso(row.started_at) != manifest.started_at
+                or manifest.status != RunStatus.COMPLETED
+                or row.status != RunStatus.COMPLETED
+                or not manifest.models
+                or any(model.backend != "fake" for model in manifest.models)
+            ):
+                raise ValueError("registered run does not match the expected completed fake-backend recording")
+            root = _validate_unnormalized_root(row.output_dir)
+            base = _validate_unnormalized_root(str(_unnormalized_absolute(output_dir)))
+            if root != base / run_id or root.parent != base or root.name != run_id:
+                raise ValueError("run does not own a dedicated directory under the configured output root")
+            marker = _safe_canonical_evidence_target(str(root), "manifest.json")
+            if not S_ISREG(marker.lstat().st_mode):
+                raise ValueError("expected a regular run manifest")
+            if RunManifest.model_validate_json(marker.read_bytes()) != manifest:
+                raise ValueError("on-disk manifest differs from the registered run")
+            if any(_WORKFLOW_TEST_OUTPUTS.get(key) != name for key, name in manifest.outputs.items()):
+                raise ValueError("unexpected run output layout")
+
+            events = session.scalars(select(EventRow).where(EventRow.run_id == run_id)).all()
+            clips = session.scalars(select(ClipRow).where(ClipRow.run_id == run_id)).all()
+            targets = {"manifest.json": ""}
+            for key, name in manifest.outputs.items():
+                if key in {"clips", "keyframes"}:
+                    continue
+                targets[name] = ""
+            for event in events:
+                evidence = Event.model_validate_json(event.event_json).evidence
+                for name in (*evidence.keyframe_paths, evidence.clip_path):
+                    if name is not None:
+                        targets[name] = event.event_id
+            for clip in clips:
+                targets[clip.path] = clip.event_id
+            outbox = session.scalars(select(EvidenceDeletionOutboxRow).where(
+                EvidenceDeletionOutboxRow.run_id == run_id,
+                EvidenceDeletionOutboxRow.status.in_(("pending", "failed", "skipped_referenced")),
+            )).all()
+            for entry in outbox:
+                if entry.run_output_dir != str(root):
+                    raise ValueError("existing outbox work does not belong to the run directory")
+                targets.setdefault(entry.relative_path, entry.event_id)
+
+            scheduled = {}
+            for name, event_id in targets.items():
+                path = _safe_canonical_evidence_target(str(root), name)
+                if path.exists() and not S_ISREG(path.lstat().st_mode):
+                    raise ValueError("run artifact is not a regular file")
+                scheduled[path] = (str(root), name, event_id)
+            for path in root.rglob("*"):
+                if not stat.S_ISDIR(path.lstat().st_mode) and path not in scheduled:
+                    raise ValueError("run directory contains an artifact with unverified ownership")
+
+            others = session.scalars(select(RunRow).where(RunRow.run_id != run_id)).all()
+            for other in others:
+                other_root = Path(other.output_dir).resolve()
+                if other_root.is_relative_to(root) or root.is_relative_to(other_root):
+                    raise ValueError("run output directory overlaps another registered run")
+            referenced = self._referenced_run_paths(others) | self._referenced_evidence_paths(
+                session, exclude_run_id=run_id,
+            )
+            if referenced.intersection(scheduled):
+                raise ValueError("another run references an artifact in the target run directory")
+
+            upload = Path(manifest.video_path)
+            uploads = base / "uploads"
+            shared_source = upload.resolve() in referenced
+            if upload.parent == uploads and not shared_source:
+                source = _safe_canonical_evidence_target(str(uploads), upload.name)
+                if source.exists() and not S_ISREG(source.lstat().st_mode):
+                    raise ValueError("source upload is not a regular file")
+                scheduled[source] = (str(uploads), upload.name, "")
+
+            if apply:
+                now = _iso(utcnow()) or ""
+                already_queued = {entry.relative_path for entry in outbox}
+                for output_root, name, event_id in scheduled.values():
+                    if output_root == str(root) and name in already_queued:
+                        continue
+                    session.add(EvidenceDeletionOutboxRow(
+                        event_id=event_id, run_id=run_id, run_output_dir=output_root,
+                        relative_path=name, status="pending", created_at=now, updated_at=now,
+                    ))
+                session.delete(row)
+                session.add(AuditRow(
+                    action="purge", actor="local", created_at=now,
+                    note="Purged a verified fake-backend workflow test.",
+                    new_value=_json_dump({
+                        "run_id": run_id, "events": len(events), "clips": len(clips),
+                        "files": len(scheduled),
+                    }),
+                ))
+
+        reconciled = self.reconcile_evidence_deletions(run_id=run_id, limit=None) if apply else None
+        return WorkflowTestPurgeResult(len(events), len(clips), tuple(scheduled), shared_source, reconciled)
+
+    @staticmethod
+    def _referenced_run_paths(runs: list[RunRow]) -> set[Path]:
+        paths: set[Path] = set()
+        for row in runs:
+            manifest = RunManifest.model_validate_json(row.manifest_json)
+            if "://" not in manifest.video_path:
+                paths.add(Path(manifest.video_path).resolve())
+            root = Path(row.output_dir).resolve()
+            for name in manifest.outputs.values():
+                path = _safe_path(root, name)
+                if path is not None:
+                    paths.add(path)
+        return paths
+
+    def _referenced_evidence_paths(
+        self, session: Session, *, exclude_run_id: str | None = None,
+    ) -> set[Path]:
         """Collect all resolved evidence paths currently referenced by active events or clips."""
         referenced: set[Path] = set()
         event_rows = session.execute(
             select(EventRow.event_json, RunRow.output_dir).join(
                 RunRow, EventRow.run_id == RunRow.run_id
-            )
+            ).where(EventRow.run_id != exclude_run_id)
         ).all()
         for event_json, output_dir in event_rows:
             if not isinstance(output_dir, str) or "\x00" in output_dir:
@@ -969,7 +1155,7 @@ class Repository:
         clip_rows = session.execute(
             select(ClipRow.path, RunRow.output_dir).join(
                 RunRow, ClipRow.run_id == RunRow.run_id
-            )
+            ).where(ClipRow.run_id != exclude_run_id)
         ).all()
         for rel_path, output_dir in clip_rows:
             if not isinstance(output_dir, str) or "\x00" in output_dir:
@@ -1012,7 +1198,8 @@ class Repository:
         self,
         *,
         now: datetime | None = None,
-        limit: int = 500,
+        limit: int | None = 500,
+        run_id: str | None = None,
     ) -> EvidenceReconciliationResult:
         """Idempotently execute pending/failed/re-evaluatable evidence deletions from the outbox.
 
@@ -1027,13 +1214,15 @@ class Repository:
         now_iso = _iso(now_dt) or ""
 
         eligible_statuses = ("pending", "failed", "skipped_referenced")
+        statement = select(EvidenceDeletionOutboxRow.outbox_id).where(
+            EvidenceDeletionOutboxRow.status.in_(eligible_statuses),
+        )
+        if run_id is not None:
+            statement = statement.where(EvidenceDeletionOutboxRow.run_id == run_id)
         with self._database.session() as session:
             candidate_ids = list(
                 session.scalars(
-                    select(EvidenceDeletionOutboxRow.outbox_id)
-                    .where(EvidenceDeletionOutboxRow.status.in_(eligible_statuses))
-                    .order_by(EvidenceDeletionOutboxRow.outbox_id)
-                    .limit(limit)
+                    statement.order_by(EvidenceDeletionOutboxRow.outbox_id).limit(limit)
                 ).all()
             )
 
@@ -1065,11 +1254,12 @@ class Repository:
                     continue
 
                 referenced = self._referenced_evidence_paths(session)
+                referenced.update(self._referenced_run_paths(list(session.scalars(select(RunRow)))))
                 if canonical_target in referenced:
                     skipped_referenced += 1
                     row.status = "skipped_referenced"
                     row.attempts += 1
-                    row.last_error = "evidence path is still referenced by an active event"
+                    row.last_error = "file is still referenced by an active run or event"
                     row.updated_at = now_iso
                     row.completed_at = None
                     continue

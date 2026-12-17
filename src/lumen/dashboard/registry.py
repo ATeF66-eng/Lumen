@@ -56,7 +56,7 @@ PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="live_monitoring",
         title="Live Monitoring",
         icon=":material/live_tv:",
-        purpose="Live camera detection and recorded annotated playback.",
+        purpose="View live camera detections and tracking.",
         group="Operations",
     ),
     PageDefinition(

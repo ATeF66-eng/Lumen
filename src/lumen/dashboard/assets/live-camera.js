@@ -4,6 +4,7 @@
   root.dataset.started = "true";
 
   const status = root.querySelector("[role=status]");
+  const offline = root.querySelector("[data-offline]");
   const canvas = root.querySelector("canvas");
   const context = canvas.getContext("2d");
   const decoder = new TextDecoder();
@@ -16,8 +17,9 @@
   let stopped = false;
   let authorized = false;
 
-  function unavailable(message = "Live feed unavailable · Retrying automatically") {
+  function unavailable(message = "Live feed unavailable") {
     canvas.hidden = true;
+    offline.hidden = false;
     if (status.textContent !== message) status.textContent = message;
   }
 
@@ -63,9 +65,8 @@
           }
           context.drawImage(frame, 0, 0);
           canvas.hidden = false;
-          if (status.textContent !== "Live AI camera · Streaming") {
-            status.textContent = "Live AI camera · Streaming";
-          }
+          offline.hidden = true;
+          if (status.textContent !== "Streaming") status.textContent = "Streaming";
           extendDeadline();
         } finally {
           frame.close();

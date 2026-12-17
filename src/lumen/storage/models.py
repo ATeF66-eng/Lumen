@@ -39,6 +39,27 @@ class RunRow(Base):
     )
 
 
+class LiveRunRow(Base):
+    """Provenance for a run registered through the authenticated live API."""
+
+    __tablename__ = "live_runs"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.run_id", ondelete="CASCADE"),
+                                         primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(128))
+
+
+class LiveEventReceiptRow(Base):
+    """Keep idempotency receipts until the run is purged, including after evidence expiry."""
+
+    __tablename__ = "live_event_receipts"
+
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("live_runs.run_id", ondelete="CASCADE"),
+                                         index=True)
+    digest: Mapped[str] = mapped_column(String(64))
+
+
 class EventRow(Base):
     """A reviewable candidate event plus indexed filter columns."""
 

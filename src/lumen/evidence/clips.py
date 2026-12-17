@@ -73,6 +73,7 @@ class EvidenceManager:
         codec: str = "libx264",
         crf: int = 23,
         preset: str = "veryfast",
+        max_recorders: int | None = None,
     ) -> None:
         """Create a manager bound to one run directory and encoded frame size."""
         if size[0] <= 0 or size[1] <= 0:
@@ -91,6 +92,7 @@ class EvidenceManager:
         self._codec = codec
         self._crf = crf
         self._preset = preset
+        self._max_recorders = max_recorders
         max_frames = max(2, int(math.ceil(self._pre_roll_s * self._fps)) + 4)
         self._buffer: deque[_BufferedFrame] = deque(maxlen=max_frames)
         self._recorders: dict[str, _Recorder] = {}
@@ -122,7 +124,8 @@ class EvidenceManager:
         active_ids = set(active_event_ids)
 
         for event in opened_events:
-            self._start_recorder(event)
+            if self._max_recorders is None or len(self._recorders) < self._max_recorders:
+                self._start_recorder(event)
 
         for event_id, recorder in list(self._recorders.items()):
             if event_id in opened_ids:
@@ -139,6 +142,11 @@ class EvidenceManager:
         """Stop extending keyframes and schedule the post-roll for a closed event."""
         recorder = self._recorders.get(event.event_id)
         if recorder is None:
+            if self._max_recorders is not None:
+                self._evidence[event.event_id] = EventEvidence(
+                    notes=["Evidence capture was at capacity when this candidate opened."],
+                )
+                return
             logger.warning(
                 "event closed without an evidence recorder",
                 extra={"context": {"event_id": event.event_id}},

@@ -12,6 +12,7 @@ import logging
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -872,9 +873,14 @@ def purge(
             help="Retry pending or failed evidence deletions from the outbox without purging new events.",
         ),
     ] = False,
+    run_id: Annotated[str | None, typer.Option(help="Limit outbox reconciliation to this run.")] = None,
 ) -> None:
     """Delete old events and evidence files, and write an audit summary."""
     settings = _load_settings()
+    if run_id is not None and not reconcile_only:
+        _fail("--run-id requires --reconcile-only. To purge a fake run, use purge-workflow-test.")
+    if run_id is not None and dry_run:
+        _fail("Outbox reconciliation writes changes and cannot be run with --dry-run.")
     if settings.is_public_demo:
         _fail(
             "Repository purge is disabled in public demonstration mode. "
@@ -887,7 +893,11 @@ def purge(
     if reconcile_only:
         try:
             repository.initialize()
-            reconciled = repository.reconcile_evidence_deletions()
+            reconciled = (
+                repository.reconcile_evidence_deletions()
+                if run_id is None
+                else repository.reconcile_evidence_deletions(run_id=run_id, limit=None)
+            )
         except (StorageError, ValueError, OSError) as exc:
             _fail(str(exc))
         finally:
@@ -897,6 +907,10 @@ def purge(
             f"deleted={reconciled.deleted}, missing={reconciled.missing_files}, "
             f"failed={reconciled.failed}, skipped_referenced={reconciled.skipped_referenced}"
         )
+        if run_id is not None and (
+            reconciled.failed or reconciled.skipped_referenced or reconciled.skipped_unsafe
+        ):
+            raise typer.Exit(code=1)
         return
     try:
         repository.initialize()
@@ -919,6 +933,41 @@ def purge(
         typer.echo("Dry run only; no database rows or files were changed.")
     else:
         typer.echo("Audit summary written.")
+
+
+@app.command("purge-workflow-test")
+def purge_workflow_test(
+    run_id: Annotated[str, typer.Argument(help="Exact fake-backend run ID.")],
+    camera_id: Annotated[str, typer.Option(help="Expected camera ID.")],
+    started_at: Annotated[str, typer.Option(help="Expected ISO 8601 start time, to the second.")],
+    apply: Annotated[bool, typer.Option("--apply", help="Apply the verified purge. Defaults to preview.")] = False,
+) -> None:
+    """Purge one verified fake-backend recording and its exclusively owned files."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Repository purge is disabled in public demonstration mode.")
+    try:
+        repository = Repository.from_url(settings.effective_database_url, read_only=not apply)
+        try:
+            result = repository.purge_workflow_test(
+                run_id, camera_id=camera_id, started_at=datetime.fromisoformat(started_at),
+                output_dir=settings.output_dir, apply=apply,
+            )
+        finally:
+            repository.dispose()
+    except (StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    action = "Purged" if apply else "Would purge"
+    typer.echo(f"{action} {run_id}: {result.events} event(s), {result.clips} clip record(s).")
+    for path in result.files:
+        typer.echo(f"  {path}")
+    if result.shared_source:
+        typer.echo("Source retained because another run references it.")
+    if result.reconciliation is not None:
+        report = result.reconciliation
+        typer.echo(f"Outbox: {report.deleted} deleted, {report.missing_files} already absent.")
+        if report.failed or report.skipped_referenced or report.skipped_unsafe:
+            _fail(f"Outbox could not delete every file. Inspect entries for {run_id}.")
 
 
 @app.command("purge-run-artifacts")
