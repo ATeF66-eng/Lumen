@@ -1,0 +1,31 @@
+{
+  "clip_id": "wooden-box-03-noglove-panel-transfer",
+  "camera_id": "cam2",
+  "workstation_id": "wooden-box-bench",
+  "samples": [
+    {"video_time_s": 46.0, "component_region": "source", "hand_contact": false},
+    {"video_time_s": 46.2, "component_region": "source", "hand_contact": false},
+    {"video_time_s": 46.4, "component_region": "source", "hand_contact": false},
+    {"video_time_s": 46.6, "component_region": "source", "hand_contact": true},
+    {"video_time_s": 46.8, "component_region": "source", "hand_contact": true},
+    {"video_time_s": 47.0, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 47.2, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 47.4, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 47.6, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 47.8, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 48.0, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 48.2, "component_region": "transfer", "hand_contact": true},
+    {"video_time_s": 48.4, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 48.6, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 48.8, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 49.0, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 49.2, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 49.4, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 49.6, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 49.8, "component_region": "fixture", "hand_contact": true},
+    {"video_time_s": 50.0, "component_region": "fixture", "hand_contact": false},
+    {"video_time_s": 50.2, "component_region": "fixture", "hand_contact": false},
+    {"video_time_s": 50.4, "component_region": "fixture", "hand_contact": false},
+    {"video_time_s": 50.6, "component_region": "fixture", "hand_contact": false}
+  ]
+}

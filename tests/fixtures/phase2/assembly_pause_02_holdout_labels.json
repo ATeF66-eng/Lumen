@@ -1,0 +1,7 @@
+{
+  "workstation_id": "wooden-box-bench",
+  "source_video": "02_noglove_cam2_720.mp4",
+  "pauses": [
+    {"start_s": 661.85, "end_s": 667.25, "note": "Both hands leave the materials and hover or gesture over the bench while the box and tools stay still. Ends at the next reach."}
+  ]
+}

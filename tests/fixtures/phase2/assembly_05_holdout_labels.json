@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "clip_id": "wooden-box-05-glove-first-panel-transfer",
+  "camera_id": "cam2",
+  "workstation_id": "wooden-box-bench",
+  "activities": [
+    {"action": "pick", "start_video_time_s": 15.1, "end_video_time_s": 15.9},
+    {"action": "place", "start_video_time_s": 16.7, "end_video_time_s": 17.9}
+  ],
+  "unscored": []
+}

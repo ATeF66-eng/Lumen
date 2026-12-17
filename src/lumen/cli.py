@@ -45,12 +45,18 @@ from lumen.eval import (
     write_report,
 )
 from lumen.eval.bench import run_bench, write_bench_report
+from lumen.eval.component_tracking import track_component
+from lumen.eval.panel_detector import track_detected_panel
+from lumen.eval.pick_and_place import evaluate_component_track, evaluate_pick_and_place
+from lumen.eval.work_pause_review import save_work_pause_review
+from lumen.eval.work_pause_video import render_work_pause_replay
+from lumen.eval.work_pauses import BenchPauseConfig, BenchPauseLabels, replay_bench_pauses
 from lumen.ingestion.stream import run_stream
 from lumen.ingestion.video import VideoError
 from lumen.logging import configure_logging
 from lumen.perception.base import PerceptionError
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import ZoneKind, export_schemas
+from lumen.schemas import ZoneKind, export_schemas, utcnow
 from lumen.storage import Repository, StorageError
 from lumen.storage.db import Database
 
@@ -1157,6 +1163,176 @@ def eval_report(
     typer.echo(f"Events: {'evaluated' if result.events else 'not evaluated'}")
     typer.echo(f"Reviews: {'included' if result.reviews else 'not included'}")
     typer.echo(f"Report: {report_path}")
+
+
+@eval_app.command("pick-and-place")
+def eval_pick_and_place(
+    observations: Annotated[Path, typer.Option("--observations", exists=True, dir_okay=False)],
+    labels: Annotated[Path, typer.Option("--labels", exists=True, dir_okay=False)],
+    min_iou: Annotated[float, typer.Option("--min-iou", min=0.0, max=1.0)] = 0.30,
+) -> None:
+    """Score pick-and-place replay intervals from local observation and label files."""
+    try:
+        report = evaluate_pick_and_place(observations, labels, min_iou)
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
+    typer.echo(json.dumps(report, indent=2))
+
+
+@eval_app.command("track-component")
+def eval_track_component(
+    video: Annotated[Path, typer.Option("--video", exists=True, dir_okay=False)],
+    weights: Annotated[Path, typer.Option("--weights", exists=True, dir_okay=False)],
+    bbox: Annotated[tuple[int, int, int, int], typer.Option("--bbox", help="Native X1 Y1 X2 Y2.")],
+    start: Annotated[float, typer.Option("--start", min=0)],
+    end: Annotated[float, typer.Option("--end", min=0)],
+    fps: Annotated[float, typer.Option("--fps", min=0)] = 10.0,
+    device: Annotated[
+        str, typer.Option("--device", help="Inference device, such as 0 or cpu.")
+    ] = "",
+    pose_weights: Annotated[
+        Path | None, typer.Option("--pose-weights", exists=True, dir_okay=False)
+    ] = None,
+    outline: Annotated[
+        bool, typer.Option("--outline", help="Include each tracked mask outline.")
+    ] = False,
+    foreground: Annotated[
+        tuple[int, int] | None, typer.Option("--foreground", help="Native X Y inside the part.")
+    ] = None,
+    background: Annotated[
+        tuple[int, int] | None, typer.Option("--background", help="Native X Y outside the part.")
+    ] = None,
+) -> None:
+    """Track one component from a box prompt using a local SAM 2 checkpoint."""
+    try:
+        frames = track_component(
+            video,
+            weights,
+            bbox,
+            start_s=start,
+            end_s=end,
+            fps=fps,
+            device=device,
+            pose_weights=pose_weights,
+            include_outline=outline,
+            foreground=foreground,
+            background=background,
+        )
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        _fail(str(exc))
+    typer.echo(json.dumps(frames, indent=2))
+
+
+@eval_app.command("track-panel")
+def eval_track_panel(
+    video: Annotated[Path, typer.Option("--video", exists=True, dir_okay=False)],
+    weights: Annotated[Path, typer.Option("--weights", exists=True, dir_okay=False)],
+    pose_weights: Annotated[Path, typer.Option("--pose-weights", exists=True, dir_okay=False)],
+    source: Annotated[
+        tuple[int, int, int, int],
+        typer.Option("--source", help="Native source region X1 Y1 X2 Y2."),
+    ],
+    start: Annotated[float, typer.Option("--start", min=0)],
+    end: Annotated[float, typer.Option("--end", min=0)],
+    fps: Annotated[float, typer.Option("--fps", min=0)] = 10.0,
+    device: Annotated[str, typer.Option("--device")] = "",
+    confidence: Annotated[float, typer.Option("--confidence", min=0, max=1)] = 0.25,
+    outline: Annotated[
+        bool, typer.Option("--outline", help="Include detected panel outlines.")
+    ] = False,
+) -> None:
+    """Track one detected panel from a workstation source region without a box prompt."""
+    try:
+        frames = track_detected_panel(
+            video,
+            weights,
+            pose_weights,
+            source,
+            start_s=start,
+            end_s=end,
+            fps=fps,
+            device=device,
+            confidence=confidence,
+            include_outline=outline,
+        )
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        _fail(str(exc))
+    typer.echo(json.dumps(frames, indent=2))
+
+
+@eval_app.command("detect-pick-and-place")
+def eval_detect_pick_and_place(
+    track: Annotated[Path, typer.Option("--track", exists=True, dir_okay=False)],
+    destination: Annotated[
+        tuple[int, int, int, int], typer.Option("--destination", help="Native X1 Y1 X2 Y2.")
+    ],
+    labels: Annotated[Path | None, typer.Option("--labels", exists=True, dir_okay=False)] = None,
+    min_iou: Annotated[float, typer.Option("--min-iou", min=0.0, max=1.0)] = 0.30,
+    absolute_release: Annotated[
+        bool,
+        typer.Option("--absolute-release", help="Use the original fixed wrist-distance cutoff."),
+    ] = False,
+) -> None:
+    """Detect one transfer from a component track with wrist distances."""
+    try:
+        report = evaluate_component_track(
+            track,
+            destination,
+            labels,
+            min_iou,
+            absolute_release=absolute_release,
+        )
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
+    typer.echo(json.dumps(report, indent=2))
+
+
+@eval_app.command("work-pauses")
+def eval_work_pauses(
+    video: Annotated[Path, typer.Option("--video", exists=True, dir_okay=False)],
+    config: Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)],
+    pose_weights: Annotated[Path, typer.Option("--pose-weights", exists=True, dir_okay=False)],
+    start: Annotated[float, typer.Option("--start", min=0)],
+    end: Annotated[float, typer.Option("--end", min=0)],
+    fps: Annotated[float, typer.Option("--fps", min=4)] = 6.0,
+    device: Annotated[str, typer.Option("--device")] = "",
+    labels: Annotated[Path | None, typer.Option("--labels", exists=True, dir_okay=False)] = None,
+    report_path: Annotated[Path | None, typer.Option("--report", dir_okay=False)] = None,
+    review_video: Annotated[Path | None, typer.Option("--review-video", dir_okay=False)] = None,
+    review_dir: Annotated[Path | None, typer.Option("--review-dir", file_okay=False)] = None,
+) -> None:
+    """Detect and review visible work pauses at one fixed assembly workstation."""
+    try:
+        if review_video is not None and review_video.suffix.lower() != ".mp4":
+            raise ValueError("the review video path must end in .mp4")
+        outputs = [path.resolve() for path in (report_path, review_video) if path is not None]
+        inputs = [path.resolve() for path in (video, config, pose_weights, labels) if path is not None]
+        if len(set(outputs)) != len(outputs) or set(outputs).intersection(inputs):
+            raise ValueError("output paths must be distinct from each other and all inputs")
+        settings = BenchPauseConfig.model_validate_json(config.read_text(encoding="utf-8-sig"))
+        reference = (
+            BenchPauseLabels.model_validate_json(labels.read_text(encoding="utf-8-sig"))
+            if labels is not None
+            else None
+        )
+        started_at = utcnow()
+        report = replay_bench_pauses(
+            video, settings, pose_weights,
+            start_s=start, end_s=end, fps=fps, device=device, labels=reference,
+        )
+        if review_video is not None:
+            render_work_pause_replay(video, report, review_video)
+        if review_dir is not None:
+            report["review"] = save_work_pause_review(
+                video, config, report, review_dir,
+                pose_weights=pose_weights, device=device, started_at=started_at,
+            )
+        if report_path is not None:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    except (ImportError, OSError, RuntimeError, StorageError, ValueError) as exc:
+        _fail(str(exc))
+    typer.echo(json.dumps({key: value for key, value in report.items() if key != "samples"}, indent=2))
 
 
 @eval_app.command("reviews")

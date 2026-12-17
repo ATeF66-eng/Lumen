@@ -117,3 +117,17 @@ def test_start_time_requires_timezone() -> None:
         parse_iso_datetime("2026-01-01T08:00:00")
     parsed = parse_iso_datetime("2026-01-01T08:00:00Z")
     assert parsed.tzinfo is UTC
+
+
+def test_window_seek_preserves_source_sampling(synthetic_video: Path) -> None:
+    import numpy as np
+
+    with VideoReader(synthetic_video) as reader:
+        full = list(reader.iter_sampled(target_fps=4, max_inference_width=0))
+    with VideoReader(synthetic_video) as reader:
+        window = list(reader.iter_sampled(target_fps=4, max_inference_width=0, start_s=1.07))
+    expected = [sample for sample in full if sample.video_time_s >= 1.07]
+
+    assert [sample.frame_index for sample in window] == [sample.frame_index for sample in expected]
+    for actual, reference in zip(window, expected, strict=True):
+        np.testing.assert_array_equal(actual.original, reference.original)

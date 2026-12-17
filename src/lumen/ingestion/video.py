@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,6 +164,8 @@ class VideoReader:
         target_fps: float,
         max_inference_width: int = 1280,
         max_frames: int | None = None,
+        *,
+        start_s: float = 0.0,
     ) -> Iterator[FrameSample]:
         """Yield sampled frames at ``target_fps``.
 
@@ -171,6 +174,7 @@ class VideoReader:
                 the source and produce a warning.
             max_inference_width: Resize width for inference; ``0`` keeps native size.
             max_frames: Optional limit on the number of *processed* frames.
+            start_s: Optional lower bound on video time for offline window analysis.
 
         Yields:
             :class:`FrameSample` records with video-relative timestamps.
@@ -183,6 +187,8 @@ class VideoReader:
             raise ValueError("max_frames must be at least 1")
         if max_inference_width < 0:
             raise ValueError("max_inference_width must be non-negative")
+        if not math.isfinite(start_s) or start_s < 0:
+            raise ValueError("start_s must be finite and non-negative")
         self._iterated = True
 
         if target_fps > self.metadata.fps:
@@ -198,9 +204,18 @@ class VideoReader:
 
         schedule = SamplingSchedule(self.metadata.fps, target_fps)
         frame_index = 0
+        if start_s:
+            # Retain the source-aligned sampling grid after seeking into a recorded window.
+            seek_frame = max(0, math.floor((start_s - schedule.interval_s) * self.metadata.fps))
+            if self.metadata.frame_count and seek_frame >= self.metadata.frame_count:
+                self.termination_reason = "processing_limit"
+                return
+            if seek_frame and self._capture.set(cv2.CAP_PROP_POS_FRAMES, seek_frame):
+                frame_index = seek_frame
+                self._first_frame = None
         emitted = 0
         while True:
-            if frame_index == 0:
+            if frame_index == 0 and self._first_frame is not None:
                 frame = self._first_frame
                 self._first_frame = None
                 assert frame is not None
@@ -212,9 +227,9 @@ class VideoReader:
                     raise
                 if not ok or frame is None or frame.size == 0:
                     declared = self.metadata.frame_count
-                    if not declared or self.decoded_frames > declared:
+                    if not declared or frame_index > declared:
                         self.termination_reason = "unknown"
-                    elif self.decoded_frames < declared or ok:
+                    elif frame_index < declared or ok:
                         self.termination_reason = "premature_decode_failure"
                     else:
                         self.termination_reason = "end_of_input"
@@ -222,7 +237,7 @@ class VideoReader:
                 self._record_decoded()
             video_time_s = frame_index / self.metadata.fps
             frame_index += 1
-            if not schedule.accept(video_time_s):
+            if not schedule.accept(video_time_s) or video_time_s < start_s:
                 continue
             image, scale_x, scale_y = resize_for_inference(frame, max_inference_width)
             yield FrameSample(

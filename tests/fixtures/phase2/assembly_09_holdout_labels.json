@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "clip_id": "wooden-box-09-noglove-first-panel-transfer",
+  "camera_id": "cam2",
+  "workstation_id": "wooden-box-bench",
+  "activities": [
+    {"action": "pick", "start_video_time_s": 10.2, "end_video_time_s": 10.8},
+    {"action": "place", "start_video_time_s": 11.7, "end_video_time_s": 12.9}
+  ],
+  "unscored": []
+}

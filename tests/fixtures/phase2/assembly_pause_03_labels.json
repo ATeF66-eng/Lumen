@@ -1,0 +1,9 @@
+{
+  "workstation_id": "wooden-box-bench",
+  "source_video": "03_noglove_cam2_720.mp4",
+  "pauses": [
+    {"start_s": 93.55, "end_s": 96.35, "note": "Keeps the part still and looks away from the bench before handling it again."},
+    {"start_s": 114.55, "end_s": 117.35, "note": "Holds the piece steady and turns toward the other person before turning the piece."},
+    {"start_s": 121.70, "end_s": 123.95, "note": "Stops changing the part position while looking to the side, then resumes handling it."}
+  ]
+}

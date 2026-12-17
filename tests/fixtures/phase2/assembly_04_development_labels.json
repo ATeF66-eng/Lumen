@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "clip_id": "wooden-box-04-glove-panel-transfer",
+  "camera_id": "cam2",
+  "workstation_id": "wooden-box-bench",
+  "activities": [
+    {"action": "place", "start_video_time_s": 69.3, "end_video_time_s": 70.0}
+  ],
+  "unscored": [
+    {"start_video_time_s": 67.5, "end_video_time_s": 68.3, "reason": "The panel and grip are blurred around lift-off."}
+  ]
+}

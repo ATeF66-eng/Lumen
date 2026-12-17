@@ -852,3 +852,10 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - free public demo and container deployment on Render/Fly/Railway
 - [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample
+
+### Offline assembly experiments
+
+The pick-and-place and work-pause commands under `lumen eval` analyze recorded inputs. See
+[work-pause replay](docs/ASSEMBLY_WORK_PAUSES.md) and
+[pick-and-place annotation](docs/PICK_AND_PLACE_ANNOTATION.md). Assembly observations remain
+outside the live safety event contract.

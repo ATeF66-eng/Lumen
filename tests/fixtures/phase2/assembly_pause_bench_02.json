@@ -1,0 +1,10 @@
+{
+  "workstation_id": "wooden-box-bench",
+  "camera_id": "cam2",
+  "operator_region_xyxy": [515, 240, 885, 480],
+  "work_surface_xy": [[430, 665], [645, 581], [900, 463], [1080, 535], [1120, 632], [1000, 719], [446, 719]],
+  "minimum_pause_s": 2.0,
+  "wrist_confidence": 0.40,
+  "wrist_motion_px": 22.0,
+  "surface_motion_fraction": 0.06
+}
