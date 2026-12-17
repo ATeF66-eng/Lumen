@@ -36,8 +36,10 @@ from lumen.events.factory import construct_rules
 from lumen.events.rules import AbsenceRule, InactivityRule, MissingPpeRule
 from lumen.events.runtime_coverage import RuntimeCoverage
 from lumen.evidence import EvidenceManager
+from lumen.evidence.writer import LiveRecordingTimeline
 from lumen.features import FeatureExtractor
 from lumen.ingestion.camera import TimestampAnchor, TimestampMapper, resolve_timestamp_anchor
+from lumen.ingestion.live import LiveReader
 from lumen.ingestion.sampling import SamplingSchedule
 from lumen.ingestion.video import FrameSample, VideoError, VideoReader, resize_for_inference
 from lumen.live_metrics import LiveMetrics
@@ -648,6 +650,10 @@ def run_ingestion(
                     device=device, models=models,
                 ))
 
+            live_recording = (
+                LiveRecordingTimeline(effective_fps, annotation_writer.write)
+                if isinstance(reader, LiveReader) and annotation_writer is not None else None
+            )
             for sample in reader.iter_sampled(
                 target_fps=config.ingestion.target_fps,
                 max_inference_width=config.ingestion.max_inference_width,
@@ -930,10 +936,15 @@ def run_ingestion(
                     )
                     if live_metrics is not None:
                         live_metrics.observe("annotation", (perf_counter() - annotation_started) * 1000)
-                    if annotation_writer is not None:
-                        annotation_writer.write(annotated)
-                    if on_frame is not None:
-                        on_frame(annotated, frame_result)
+                    if live_recording is not None:
+                        if on_frame is not None:
+                            on_frame(annotated, frame_result)
+                        live_recording.write(annotated, sample.video_time_s)
+                    else:
+                        if annotation_writer is not None:
+                            annotation_writer.write(annotated)
+                        if on_frame is not None:
+                            on_frame(annotated, frame_result)
 
                 processed_frames += 1
                 if on_progress is not None:

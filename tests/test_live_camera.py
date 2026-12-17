@@ -283,6 +283,16 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
     assert not clip.exists()
 
 
+def test_recorded_live_frames_keep_capture_time_when_inference_skips():
+    from lumen.evidence.writer import LiveRecordingTimeline
+
+    recorded = []
+    timeline = LiveRecordingTimeline(10, recorded.append)
+    for stamp, value in ((0.0, 1), (0.1, 2), (0.3, 3), (0.31, 4), (0.5, 5)):
+        timeline.write(np.full((1, 1, 3), value, np.uint8), stamp)
+    assert [int(frame[0, 0, 0]) for frame in recorded] == [1, 2, 2, 3, 3, 5]
+
+
 def test_delivery_replays_journal_after_restart(tmp_path):
     segment = tmp_path / "run-recovery"
     segment.mkdir()

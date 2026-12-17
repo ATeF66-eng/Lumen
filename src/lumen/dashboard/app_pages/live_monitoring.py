@@ -19,9 +19,12 @@ from lumen.dashboard.components import panel, render_page_header
 from lumen.dashboard.data import (
     OVERVIEW_REVIEW_TARGET_KEY,
     REVIEW_STATUS_LABELS,
+    artifact_path,
     event_display_title,
     format_wall_clock,
+    run_label,
 )
+from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.live_media import (
     issue_live_media,
     live_delivery_health,
@@ -58,6 +61,28 @@ def render_live_feed(
         f"</div><script>{script}</script>",
         unsafe_allow_javascript=True,
     )
+
+
+def render_recorded_playback(repository: Repository) -> None:
+    runs = {
+        run.manifest.run_id: run for run in repository.list_runs(limit=200)
+        if run.manifest.outputs.get("annotated_video")
+    }
+    if not runs:
+        return
+    with st.expander("Recorded playback"):
+        selected = st.selectbox(
+            "Recording", list(runs), format_func=lambda run_id: run_label(runs[run_id]),
+        )
+        run = runs[selected]
+        artifact = artifact_path(run, run.manifest.outputs.get("annotated_video"))
+        if artifact:
+            render_evidence_media(
+                artifact, alt=f"Annotated run {selected}", permission=Permission.RUNS_READ,
+                camera_id=run.manifest.camera_id,
+            )
+        else:
+            st.caption("This recording is no longer available.")
 
 
 @st.fragment(run_every=10)
@@ -112,7 +137,9 @@ def render() -> None:
     if context.can(Permission.EVENTS_READ):
         st.page_link("app_pages/events_review.py", label="Review historical analyses")
     if context.is_authenticated and not get_settings().is_public_demo:
-        render_live_alerts(load_repository())
+        repository = load_repository()
+        render_live_alerts(repository)
+        render_recorded_playback(repository)
 
 
 if __name__ == "__main__":

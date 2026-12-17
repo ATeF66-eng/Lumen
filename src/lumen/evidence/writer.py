@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -10,6 +11,30 @@ import imageio_ffmpeg
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+class LiveRecordingTimeline:
+    """Keep a constant-rate file aligned to the live capture clock during skipped inference."""
+
+    def __init__(self, fps: float, write: Callable[[np.ndarray], None]) -> None:
+        self._fps = fps
+        self._write = write
+        self._origin: float | None = None
+        self._last: np.ndarray | None = None
+        self._next_index = 0
+
+    def write(self, image: np.ndarray, time_s: float) -> None:
+        if self._origin is None:
+            self._origin = time_s
+        index = round((time_s - self._origin) * self._fps)
+        if index < self._next_index:
+            return
+        if self._last is not None:
+            for _ in range(index - self._next_index):
+                self._write(self._last)
+        self._write(image)
+        self._last = image
+        self._next_index = index + 1
 
 
 class AnnotationWriter:

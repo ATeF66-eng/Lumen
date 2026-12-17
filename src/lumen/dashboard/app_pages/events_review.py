@@ -463,6 +463,7 @@ def render() -> None:
         )
         return
 
+    linked_event = None
     target = st.session_state.pop(OVERVIEW_REVIEW_TARGET_KEY, None)
     if target is not None:
         run_id, event_id = target
@@ -571,6 +572,13 @@ def render() -> None:
         page = repository.event_page(filters, cursors[offset])
     st.session_state[_OFFSET_KEY] = offset
     events, total = page.events, page.total
+    if linked_event is not None and linked_event.run_id == selected_run_id and not any(
+        item.event_id == linked_event.event_id for item in events
+    ):
+        # A direct link may point past the first page. Keep it selectable without
+        # relaxing camera scope or walking the whole queue.
+        events = [linked_event, *events]
+
     if page.next_cursor is not None:
         cursors[offset + _PAGE_SIZE] = page.next_cursor
 
