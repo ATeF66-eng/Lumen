@@ -62,6 +62,7 @@ TIMESTAMP_SOURCE_LABELS = {
 
 class RunSource(StrEnum):
     RECORDED_ML = "Recorded ML analysis"
+    RECORDED_REHEARSAL = "Recorded ML rehearsal"
     ILLUSTRATIVE = "Illustrative workflow scenario"
     WORKFLOW_TEST = "Fake-backend workflow test"
     LIVE = "Live session history"
@@ -81,17 +82,22 @@ def run_source(run: StoredRun) -> RunSource:
     manifest = run.manifest
     coverage = manifest.rule_coverage
     provenance = coverage.provenance if coverage else None
-    if manifest.timestamp_source is TimestampSource.SYNTHETIC or (
-        provenance and provenance.input_kind == "synthetic"
-    ):
+    real_perception = (provenance and provenance.perception == "real_model") or any(
+        model.backend == "ultralytics" and model.device for model in manifest.models
+    )
+    if provenance and provenance.input_kind == "synthetic":
         return RunSource.ILLUSTRATIVE
+    if manifest.timestamp_source is TimestampSource.SYNTHETIC:
+        return (
+            RunSource.RECORDED_REHEARSAL
+            if real_perception and not _uses_fake_perception(run)
+            else RunSource.ILLUSTRATIVE
+        )
     if _uses_fake_perception(run):
         return RunSource.WORKFLOW_TEST
     if manifest.video_path.startswith("live://"):
         return RunSource.LIVE
-    if (provenance and provenance.perception == "real_model") or any(
-        model.backend == "ultralytics" and model.device for model in manifest.models
-    ):
+    if real_perception:
         return RunSource.RECORDED_ML
     return RunSource.UNKNOWN
 
@@ -112,6 +118,8 @@ def recorded_ml_runs(runs: Sequence[StoredRun]) -> list[StoredRun]:
 
 def run_source_notice(run: StoredRun) -> str:
     source = run_source(run)
+    if source is RunSource.RECORDED_REHEARSAL:
+        return "Real footage and model detections. The clock and occupancy schedule are for rehearsal."
     if source is RunSource.ILLUSTRATIVE:
         if _uses_fake_perception(run):
             return "Illustrative workflow scenario. Its observations come from a fake-backend demonstration."
@@ -297,8 +305,14 @@ def event_label(event: Event) -> str:
 def run_label(run: StoredRun) -> str:
     """Compact label for the run selector."""
     manifest = run.manifest
+    source = run_source(run)
+    filename = (
+        f" · {Path(manifest.video_path).name}"
+        if source in {RunSource.RECORDED_ML, RunSource.RECORDED_REHEARSAL}
+        else ""
+    )
     return (
-        f"{run_source(run)} · {manifest.camera_id} · {format_wall_clock(manifest.started_at)}"
+        f"{source}{filename} · {manifest.camera_id} · {format_wall_clock(manifest.started_at)}"
         + (f" · {manifest.status.value.title()}" if manifest.status is not RunStatus.COMPLETED else "")
     )
 

@@ -23,6 +23,7 @@ _ZONE_FILL_ALPHA = 0.08
 _PPE_POSITIVE_CLASSES = frozenset({"helmet", "vest"})
 _PPE_NEGATIVE_CLASSES = frozenset({"no_helmet", "no_vest"})
 _PPE_ALL_CLASSES = _PPE_POSITIVE_CLASSES | _PPE_NEGATIVE_CLASSES
+_PHONE_CLASSES = frozenset({"cell phone", "phone"})
 
 __all__ = ["AnnotationWriter", "annotate_frame", "blur_heads"]
 
@@ -41,8 +42,10 @@ def _label(detection: Detection, ppe_tag: str = "", *, compact: bool = False) ->
     return f"{base} [{ppe_tag}]" if ppe_tag else base
 
 
-def _ppe_tags_by_track(detections: list[Detection]) -> dict[int, str]:
-    """Summarize helmet/vest presence per tracked person as e.g. 'H:OK V:NO'."""
+def _ppe_tags_by_track(
+    detections: list[Detection], *, missing_only: bool = False,
+) -> dict[int, str]:
+    """Summarize observed helmet and vest status per tracked person."""
     per_track: dict[int, dict[str, Detection]] = {}
     for det in detections:
         if det.track_id is None or det.class_name not in _PPE_ALL_CLASSES:
@@ -57,12 +60,12 @@ def _ppe_tags_by_track(detections: list[Detection]) -> dict[int, str]:
         for short, item in (("H", "helmet"), ("V", "vest")):
             pos = by_cls.get(item)
             neg = by_cls.get(f"no_{item}")
-            if pos is not None and (neg is None or pos.confidence > neg.confidence):
+            if neg is not None and (pos is None or neg.confidence >= pos.confidence):
+                parts.append(f"No {item}" if missing_only else f"{short}:NO")
+            elif not missing_only and pos is not None:
                 parts.append(f"{short}:OK")
-            elif neg is not None:
-                parts.append(f"{short}:NO")
         if parts:
-            tags[tid] = " ".join(parts)
+            tags[tid] = (" | " if missing_only else " ").join(parts)
     return tags
 
 
@@ -102,6 +105,18 @@ def _draw_label(
         thickness,
         cv2.LINE_AA,
     )
+
+
+def _draw_person_label(frame: np.ndarray, text: str, x: int, y: int, scale: float) -> None:
+    """Draw legible text above the box, moving it inside at the top edge."""
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    thickness = max(1, int(round(scale * 2)))
+    (width, height), baseline = cv2.getTextSize(text, font, scale, thickness + 2)
+    x = max(2, min(x, frame.shape[1] - width - 2))
+    y = y - baseline - 3 if y >= height + baseline + 5 else y + height + 3
+    y = min(y, frame.shape[0] - baseline - 1)
+    cv2.putText(frame, text, (x, y), font, scale, (15, 15, 15), thickness + 2, cv2.LINE_AA)
+    cv2.putText(frame, text, (x, y), font, scale, (245, 245, 245), thickness, cv2.LINE_AA)
 
 
 def _person_count(frame: FrameResult) -> int:
@@ -230,12 +245,14 @@ def annotate_frame(
     draw_ppe_boxes: bool = True,
     draw_pose_keypoints: bool = False,
     compact_overlay: bool = False,
+    person_only_overlay: bool = False,
 ) -> np.ndarray:
     """Render boxes, ids, confidence, zones, and time onto a native frame.
 
     ``apply_blur`` overrides the config's annotated-video switch. Evidence clips pass their own
     ``apply_to_evidence`` setting through this argument. When ``zones`` has enabled polygons, each
     zone and person box renders green while a person foot point is inside a zone and red otherwise.
+    Person-only overlays attach missing PPE and confirmed phones to each person's label.
     """
     should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
     rendered = (
@@ -262,11 +279,18 @@ def annotate_frame(
                 occupied_zone_ids.add(zone.id)
         _draw_zones(rendered, zones, occupied_zone_ids, scale)
 
-    if draw_pose_keypoints:
+    if draw_pose_keypoints and not person_only_overlay:
         _draw_pose(rendered, frame_result.keypoints)
-    ppe_tags = _ppe_tags_by_track(list(frame_result.detections))
+    ppe_tags = _ppe_tags_by_track(frame_result.detections, missing_only=person_only_overlay)
+    phone_tracks = {
+        det.phone_confirmation.person_track_id
+        for det in frame_result.detections
+        if det.class_name in _PHONE_CLASSES and det.phone_confirmation is not None
+    } if person_only_overlay else set()
     label_scale = scale * 0.85 if compact_overlay else scale
     for index, detection in enumerate(frame_result.detections):
+        if person_only_overlay and detection.class_name != "person":
+            continue
         box = clip_bbox(detection.bbox, width, height)
         if box is None:
             continue
@@ -281,7 +305,7 @@ def annotate_frame(
                 color = _PERSON_COLOR
             if detection.track_id is not None:
                 ppe_tag = ppe_tags.get(detection.track_id, "")
-        elif detection.class_name in {"cell phone", "phone"}:
+        elif detection.class_name in _PHONE_CLASSES:
             if not draw_unconfirmed_phones and detection.phone_confirmation is None:
                 continue
             color = _PHONE_COLOR
@@ -296,6 +320,15 @@ def annotate_frame(
         else:
             color = _OTHER_COLOR
         cv2.rectangle(rendered, (x1, y1), (x2, y2), color, max(1, int(round(scale * 2))))
+        if person_only_overlay:
+            track_id = detection.track_id
+            label = f"#{track_id}" if track_id is not None else "Person"
+            if ppe_tag:
+                label += f" | {ppe_tag}"
+            if track_id in phone_tracks:
+                label += " | Phone"
+            _draw_person_label(rendered, label, x1, y1, scale)
+            continue
         _draw_label(
             rendered,
             _label(detection, ppe_tag, compact=compact_overlay),

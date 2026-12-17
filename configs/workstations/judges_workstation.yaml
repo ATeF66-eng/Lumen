@@ -1,0 +1,12 @@
+id: judges_demo_shift
+name: Demo workstation with replay schedule
+camera_id: cam01
+zone_ids: [zone_1]
+expected_occupancy:
+  - days: [thu]
+    start_time: "08:00"
+    end_time: "08:01"
+    timezone: UTC
+stationary_task: false
+allowed_wait: true
+notes: This schedule uses a synthetic replay clock. The recording has no verified shift roster.

@@ -72,7 +72,8 @@ def test_simultaneous_identical_name_and_size_uploads_preserve_both_payloads(
     for item in results:
         expected = payload_a if item.sha256 == upload_content_signature("x.mp4", payload_a).split(":")[2] else payload_b
         assert item.path.read_bytes() == expected
-        assert stat.S_IMODE(item.path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(item.path.stat().st_mode) == 0o600
 
 
 def test_upload_content_signature_distinguishes_same_name_and_size_different_content() -> None:
@@ -240,24 +241,37 @@ def test_persist_uploaded_file_detects_directory_replacement_between_validation_
     victim.mkdir()
 
     real_os_open = os.open
-    replaced = {"done": False}
+    attempted = False
+    blocked = False
 
     def swap_dir_on_file_create(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        nonlocal attempted, blocked
         if (
-            not replaced["done"]
+            not attempted
             and isinstance(path, str)
             and path.endswith("_clip.mp4")
             and "dir_fd" in kwargs
         ):
-            replaced["done"] = True
+            attempted = True
             backup_dir = tmp_path / "uploads_backup"
-            uploads_dir.rename(backup_dir)
-            uploads_dir.symlink_to(victim)
+            try:
+                uploads_dir.rename(backup_dir)
+            except PermissionError:
+                if os.name != "nt":
+                    raise
+                blocked = True
+            else:
+                uploads_dir.symlink_to(victim, target_is_directory=True)
         return real_os_open(path, flags, mode, **kwargs)
 
     monkeypatch.setattr(os, "open", swap_dir_on_file_create)
-    with pytest.raises(ValueError, match="replaced|symlink"):
-        persist_uploaded_file("clip.mp4", b"payload", uploads_dir=uploads_dir)
+    if os.name == "nt":
+        uploaded = persist_uploaded_file("clip.mp4", b"payload", uploads_dir=uploads_dir)
+        assert blocked
+        assert uploaded.path.read_bytes() == b"payload"
+    else:
+        with pytest.raises(ValueError, match="replaced|symlink"):
+            persist_uploaded_file("clip.mp4", b"payload", uploads_dir=uploads_dir)
 
     assert list(victim.iterdir()) == []
 
@@ -293,7 +307,9 @@ def test_concurrent_uploads_creating_nested_dir_simultaneously(tmp_path: Path) -
     assert errors == []
     assert len(results) == 4
     assert len({r.upload_id for r in results}) == 4
-    assert all(r.path.is_file() and stat.S_IMODE(r.path.stat().st_mode) == 0o600 for r in results)
+    assert all(r.path.is_file() for r in results)
+    if os.name != "nt":
+        assert all(stat.S_IMODE(r.path.stat().st_mode) == 0o600 for r in results)
 
 
 def test_session_state_committed_only_after_video_validation_and_safe_cleanup(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from lumen.dashboard.upload_runner import (
     find_repo_root,
     sanitize_upload_filename,
 )
+from lumen.ingestion.usb_camera import CameraDevice
 from lumen.ingestion.video import VideoReader
 from lumen.schemas import Zone, ZoneKind, ZonesFile
 
@@ -30,15 +32,30 @@ _KIND_BGR_COLORS: dict[ZoneKind, tuple[int, int, int]] = {
 _VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".webm")
 
 
+@dataclass(frozen=True)
+class CameraSnapshot:
+    """Keep the same snapshot type when Streamlit re-executes a drawing page."""
+
+    device: CameraDevice
+    user_id: str | None
+    capture_id: str
+    image: tuple[str, int, int]
+
+
 def extract_first_frame_png_b64(video_path: Path) -> tuple[str, int, int]:
     """Read frame 0 from ``video_path`` and return ``(png_base64, width, height)``."""
     with VideoReader(video_path) as reader:
         sample = next(reader.iter_sampled(target_fps=reader.metadata.fps, max_inference_width=0, max_frames=1))
-        ok, encoded = cv2.imencode(".png", sample.original)
-        if not ok:
-            raise ValueError(f"failed to encode first frame of {video_path} as PNG")
-        b64 = base64.b64encode(encoded.tobytes()).decode("ascii")
-        return b64, reader.metadata.width, reader.metadata.height
+        return encode_zone_frame(sample.original)
+
+
+def encode_zone_frame(frame: np.ndarray) -> tuple[str, int, int]:
+    """Encode a camera frame at full resolution for the polygon canvas."""
+    ok, encoded = cv2.imencode(".png", frame)
+    if not ok:
+        raise ValueError("Could not encode the calibration frame.")
+    height, width = frame.shape[:2]
+    return base64.b64encode(encoded.tobytes()).decode("ascii"), width, height
 
 
 def next_zone_id_and_name(existing: Sequence[Zone], kind: ZoneKind) -> tuple[str, str]:

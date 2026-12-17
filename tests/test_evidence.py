@@ -172,6 +172,32 @@ def test_zero_rolls_keep_only_the_opening_frame(tmp_path: Path) -> None:
     assert evidence.keyframe_paths == []
 
 
+def test_local_live_evidence_keeps_capture_time_when_inference_skips_frames(tmp_path: Path) -> None:
+    manager = EvidenceManager(
+        output_dir=tmp_path,
+        size=(320, 240),
+        fps=5.0,
+        pre_roll_s=0.0,
+        post_roll_s=0.0,
+        keyframes=False,
+        render=render,
+        preserve_capture_timing=True,
+    )
+    manager.observe(image(), frame_result(0.6), opened=(opened_event(),))
+    manager.observe(image(), frame_result(1.4), active_event_ids=("evt-1",))
+    manager.mark_closed(make_event(end_video_time_s=1.4))
+    evidence = manager.finalize()["evt-1"]
+
+    assert evidence.frame_count == 5
+    assert evidence.start_frame == 6
+    assert evidence.end_frame == 14
+    capture = cv2.VideoCapture(str(tmp_path / evidence.clip_path))
+    try:
+        assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) == evidence.frame_count
+    finally:
+        capture.release()
+
+
 def test_finalize_closes_an_event_still_open_at_end(tmp_path: Path) -> None:
     manager = EvidenceManager(
         output_dir=tmp_path,

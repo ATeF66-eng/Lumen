@@ -18,7 +18,9 @@ from lumen.pipeline.run import run_ingestion
 from lumen.schemas import ZonesFile
 
 
-def test_metrics_report_window_and_bounded_percentiles(caplog):
+def test_metrics_report_window_and_bounded_percentiles(caplog, monkeypatch):
+    ticks = iter((10.0, 10.125, 10.25))
+    monkeypatch.setattr("lumen.live_metrics.monotonic", lambda: next(ticks))
     metrics = LiveMetrics()
     for value in range(MAX_SAMPLES + 2):
         metrics.observe("tracking", float(value))
@@ -30,7 +32,7 @@ def test_metrics_report_window_and_bounded_percentiles(caplog):
     prefix, payload = caplog.records[-1].getMessage().split(" ", 1)
     assert prefix == "live_metrics"
     report = json.loads(payload)
-    assert report["window_s"] > 0
+    assert report["window_s"] == 0.125
     assert report["counts"]["sampled_frames"] == MAX_SAMPLES + 2
     assert report["timings_ms"]["tracking"] == {
         "samples": MAX_SAMPLES,
@@ -88,9 +90,10 @@ def test_capture_counts_only_actual_reads(monkeypatch, tmp_path, enabled):
             pass
 
     monkeypatch.setattr(live.cv2, "VideoCapture", Capture)
-    camera = live.CameraCapture(Path("/dev/video-test"), stop, tmp_path, metrics=metrics)
+    device = Path("/dev/video-test")
+    camera = live.CameraCapture(device, stop, tmp_path, metrics=metrics)
     camera._capture()
-    assert opened == [("/dev/video-test", live.cv2.CAP_V4L2)]
+    assert opened == [(str(device), live.cv2.CAP_V4L2)]
     assert camera.frames.closed
     if metrics is not None:
         counts = metrics.snapshot()["counts"]

@@ -17,7 +17,7 @@ import numpy as np
 
 from lumen.events.lifecycle import OpenedEvent
 from lumen.evidence.keyframes import write_keyframe
-from lumen.evidence.writer import AnnotationWriter
+from lumen.evidence.writer import AnnotationWriter, LiveRecordingTimeline
 from lumen.schemas import Detection, Event, EventEvidence, FrameResult
 
 logger = logging.getLogger(__name__)
@@ -44,6 +44,7 @@ class _Recorder:
     bbox: tuple[float, float, float, float] | None
     clip_rel_path: str
     writer: AnnotationWriter
+    timeline: LiveRecordingTimeline | None = None
     active: bool = True
     post_roll_until_s: float | None = None
     first_frame_index: int | None = None
@@ -74,6 +75,7 @@ class EvidenceManager:
         crf: int = 23,
         preset: str = "veryfast",
         max_recorders: int | None = None,
+        preserve_capture_timing: bool = False,
     ) -> None:
         """Create a manager bound to one run directory and encoded frame size."""
         if size[0] <= 0 or size[1] <= 0:
@@ -93,6 +95,7 @@ class EvidenceManager:
         self._crf = crf
         self._preset = preset
         self._max_recorders = max_recorders
+        self._preserve_capture_timing = preserve_capture_timing
         max_frames = max(2, int(math.ceil(self._pre_roll_s * self._fps)) + 4)
         self._buffer: deque[_BufferedFrame] = deque(maxlen=max_frames)
         self._recorders: dict[str, _Recorder] = {}
@@ -188,6 +191,10 @@ class EvidenceManager:
             bbox=event.bbox,
             clip_rel_path=clip_rel.as_posix(),
             writer=writer,
+            timeline=(
+                LiveRecordingTimeline(self._fps, writer.write)
+                if self._preserve_capture_timing else None
+            ),
         )
         self._recorders[event.event_id] = recorder
 
@@ -210,14 +217,18 @@ class EvidenceManager:
             entry.rendered = self._render(entry.image, entry.result)
         rendered = entry.rendered
         frame_result = entry.result
-        recorder.writer.write(rendered)
+        if recorder.timeline is not None:
+            recorder.timeline.write(rendered, frame_result.video_time_s)
+            recorder.frame_count = recorder.timeline.frame_count
+        else:
+            recorder.writer.write(rendered)
+            recorder.frame_count += 1
 
         if recorder.first_frame_index is None:
             recorder.first_frame_index = frame_result.frame_index
             recorder.first_video_time_s = frame_result.video_time_s
         recorder.last_frame_index = frame_result.frame_index
         recorder.last_video_time_s = frame_result.video_time_s
-        recorder.frame_count += 1
 
         if not active:
             return

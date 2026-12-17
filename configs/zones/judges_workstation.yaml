@@ -1,0 +1,10 @@
+camera_id: cam01
+resolution: [1280, 720]
+zones:
+  - id: zone_1
+    name: Demo workstation
+    camera_id: cam01
+    resolution: [1280, 720]
+    kind: station
+    polygon: [[1077.8, 553.3], [537.9, 347.0], [192.8, 435.5], [548.3, 688.7]]
+    notes: Calibrated for workingzone/full.mp4 only.

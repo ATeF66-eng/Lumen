@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import stat
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 
@@ -21,6 +24,50 @@ def handle_matches_path(handle: int, path: Path) -> bool:
     else:
         expected = chr(92) * 2 + "?" + chr(92) + value
     return 0 < size < len(name) and os.path.normcase(name.value) == os.path.normcase(expected)
+
+
+@contextmanager
+def pin_directory_tree(path: Path, *, create: bool) -> Iterator[None]:
+    """Keep Windows directory components open without delete sharing during an upload."""
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = api.CreateFileW
+    open_file.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    )
+    open_file.restype = wintypes.HANDLE
+    close = api.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    list_directory_and_read_attributes = 0x01 | 0x80
+    share_read_write = 3
+    open_existing = 3
+    backup_semantics = 0x02000000
+    open_reparse_point = 0x00200000
+
+    with ExitStack() as handles:
+        for directory in (*reversed(path.parents), path):
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                if not create or directory.parent == directory:
+                    raise
+                with suppress(FileExistsError):
+                    directory.mkdir(mode=0o700)
+                info = directory.lstat()
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("uploads directory or ancestor must not be a symlink or reparse point")
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("uploads path component is not a directory")
+            handle = open_file(
+                str(directory), list_directory_and_read_attributes, share_read_write, None, open_existing,
+                backup_semantics | open_reparse_point, None,
+            )
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            handles.callback(close, handle)
+            if not handle_matches_path(handle, directory):
+                raise ValueError("uploads directory or ancestor was replaced")
+        yield
 
 
 def unlink_regular_file(path: Path) -> None:

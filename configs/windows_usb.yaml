@@ -1,29 +1,27 @@
-# Offline replay with dedicated phone and PPE checkpoints. Supply camera-specific zones separately.
+# Full safety pipeline for uploaded video and Windows USB capture.
+# Set LUMEN_USB_MODEL_ROOT to the directory containing the four checkpoints below.
 schema_version: '1.0'
 seed: 42
 camera:
   id: cam01
-  name: Factory replay
+  name: Safety camera
   location: null
-  resolution:
-  - 1920
-  - 1080
+  resolution: null
   timezone: UTC
   fps: null
 ingestion:
-  target_fps: 10.0
+  target_fps: 5.0
   max_inference_width: 1280
 perception:
   detector:
     backend: yolo
-    model: yolo11s.pt
+    model: models/crowdhuman_person_yolo11s.pt
     classes:
     - person
     confidence: 0.25
-    person_confidence: 0.45
-    min_box_height_px: 80.0
+    person_confidence: 0.20
     iou: 0.5
-    imgsz: 960
+    imgsz: 1024
     device: auto
     half: auto
     max_det: 100
@@ -31,8 +29,8 @@ perception:
     edge_margin_px: 8
     phone_confidence: 0.35
   tracker:
-    backend: botsort
-    tracker_yaml: configs/trackers/botsort_lumen.yaml
+    backend: bytetrack
+    tracker_yaml: bytetrack.yaml
     persist: false
   pose:
     enabled: true
@@ -69,10 +67,16 @@ perception:
     - no_vest
     every_n_frames: 1
 events:
+  required_rules: [possible_phone_use, possible_missing_ppe]
   zone_entry:
     enabled: true
     debounce_frames: 3
     hysteresis_frames: 3
+    cooldown_s: 10.0
+  restricted_zone_entry:
+    enabled: true
+    debounce_frames: 2
+    hysteresis_frames: 2
     cooldown_s: 10.0
   possible_phone_use:
     enabled: true
@@ -87,7 +91,8 @@ events:
     enabled: true
     threshold_s: 30.0
   inactivity_candidate:
-    enabled: false
+    # Applies only to eligible workstations. Stationary tasks and allowed waits are excluded.
+    enabled: true
     threshold_s: 60.0
     movement_threshold: 0.01
     cooldown_s: 60.0
@@ -108,8 +113,14 @@ evidence:
   pre_roll_s: 5.0
   post_roll_s: 8.0
   keyframes: true
+  head_blur:
+    enabled: false
+    apply_to_annotated_video: false
+    apply_to_evidence: false
 output:
   annotated_video: true
+  person_only_overlay: true
+  compact_overlay: true
   write_jsonl: true
   write_db: true
   codec: libx264
@@ -119,5 +130,6 @@ logging:
   level: INFO
   format: json
 context:
+  # Use polygons and workstation profiles for the actual camera and resolution.
   zones_file: null
   workstation_files: []

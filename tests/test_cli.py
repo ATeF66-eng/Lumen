@@ -154,7 +154,10 @@ def test_export_schemas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     finally:
         get_settings.cache_clear()
     assert result.exit_code == 0, result.output
-    assert len(list((tmp_path / "schemas").glob("*.json"))) == 16
+    checked_in = Path(__file__).resolve().parents[1] / "schemas"
+    assert {file.name for file in (tmp_path / "schemas").glob("*.json")} == {
+        file.name for file in checked_in.glob("*.json")
+    }
 
 
 def test_validate_config(config_path: Path) -> None:

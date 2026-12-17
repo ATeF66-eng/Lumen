@@ -1,41 +1,8 @@
 # Assembly workstation pause pilot
 
-## Run all visible person tracks with Phase 1
-
-In **Upload & Run**, choose the Phase 1 YAML and set **Worker activity** to **Enabled**.
-For `gm3.mp4`, use `configs/gm3_combined.yaml` and keep its zones and workstation.
-**Latest Run Results** and **Detection & Tracking** show the sampled motion states of every
-track. In **Events & Review**, select **Work pause** to inspect the candidate intervals and
-evidence clips from the same run.
-
-Enable `events.work_pause` with pose and a target sampling rate of at least 4 FPS. The same
-`lumen run` invocation detects people and phones. It checks every temporary person track from
-Phase 1 with motion cues from the body, both wrists, and the image around each wrist. The combined
-mode uses a local hand area for each person, so it can run without a shared work-surface polygon.
-Phone candidates use Phase 1's existing confirmation independently of the pause rule.
-
-On the annotated video, amber marks low motion and shows its duration. A pause candidate is
-labeled when the track reaches the configured threshold. Blue marks a phone associated by Phase
-1, and raw detections are labeled “Possible phone.” Motion can be unknown when the tracking or
-wrist evidence is insufficient, or when the fixed-camera check fails. Known allowed waits in
-configured workstations suppress pause candidates.
-
-```powershell
-$out = Join-Path $PWD outputs/gm3-all-features
-$env:LUMEN_DATABASE_URL = "sqlite:///$($out.Replace('\', '/'))/lumen.db"
-.venv\Scripts\lumen.exe run --video data/workers/gm3.mp4 --camera-id gm3 `
-  --config configs/gm3_combined.yaml --output-dir $out
-```
-
-Review the candidates in **Events & Review** using the run's local database. The run
-directory contains `annotated.mp4`, `events.jsonl`, and `work_pauses.jsonl`. The latter records
-motion and pause status for each observed track, including tracks with zero candidates.
-
-The GM3 configuration also enables helmet and vest detection, normal and restricted zones,
-workstation monitoring, and the original prolonged-inactivity rule. The two GM3 polygons are
-image-space estimates for recorded-video review. Set a verified site occupancy schedule and
-recording clock before evaluating unexpected absence. Use a longer clip with an eligible
-60-second low-movement interval to verify a positive prolonged-inactivity event.
+Run this offline prototype with `lumen eval work-pauses`. The command can write a replay,
+an evaluation report, and a separate review database. Its workstation pause candidates use
+the inactivity category in **Events & Review** and retain the `assembly_work_pause` rule ID.
 
 ## Single-workstation replay
 

@@ -608,7 +608,7 @@ def run_ingestion(
                     timestamp_mapper=mapper,
                     models=models,
                 )
-            if rules and (on_live_event is not None or not live_source):
+            if rules and (on_live_event is not None or config.output.write_db or not live_source):
                 (out_dir / "clips").mkdir(parents=True, exist_ok=True)
                 (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
                 outputs["clips"] = "clips"
@@ -630,11 +630,13 @@ def run_ingestion(
                         draw_ppe_boxes=config.output.draw_ppe_boxes,
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
+                        person_only_overlay=config.output.person_only_overlay,
                     ),
                     codec=config.output.codec,
                     crf=config.output.crf,
                     preset=config.output.preset,
-                    max_recorders=2 if on_live_event is not None else None,
+                    max_recorders=2 if live_source else None,
+                    preserve_capture_timing=live_source and on_live_event is None,
                 )
                 logger.info(
                     "rules configured",
@@ -933,6 +935,7 @@ def run_ingestion(
                         draw_ppe_boxes=config.output.draw_ppe_boxes,
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
+                        person_only_overlay=config.output.person_only_overlay,
                     )
                     if live_metrics is not None:
                         live_metrics.observe("annotation", (perf_counter() - annotation_started) * 1000)
@@ -993,9 +996,9 @@ def run_ingestion(
                 closed_events.extend(remaining)
                 if on_live_event is not None:
                     pending_live_events.update((event.event_id, event) for event in remaining)
-                    if evidence_manager is not None:
-                        for event in remaining:
-                            evidence_manager.mark_closed(event)
+                if evidence_manager is not None:
+                    for event in remaining:
+                        evidence_manager.mark_closed(event)
             evaluating = False
             if evidence_manager is not None:
                 evidence_map = evidence_manager.finalize()

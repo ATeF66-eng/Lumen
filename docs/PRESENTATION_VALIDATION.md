@@ -1,5 +1,31 @@
 # Recorded safety-rule validation
 
+## Judges rehearsal on recorded footage
+
+With the pilot database and output environment configured, run
+`python scripts/run_judges_rehearsal.py --footage-root D:\lumen`. Open the two resulting runs in
+**Events & Review** and use the event-type filter to choose an evidence clip.
+
+- `data/workingzone/full.mp4` demonstrates normal entry and a visible vacancy. The source has no
+  verified recording clock, so the replay uses an illustrative 60-second shift schedule and a
+  five-second absence threshold. Present the vacancy under that configured schedule.
+- `data/raw/mendeley/safe/4_tr6.mp4` demonstrates entry into a polygon designated as restricted
+  for the rehearsal and low movement at the seated operator's workstation. The four-second
+  motion window uses a threshold of 0.03 person-heights per second for this demonstration.
+  Show the event as a low-movement observation for human review.
+
+## Four-model Windows check
+
+The full safety configuration processed the 40-second `data/workingzone/full.mp4` recording on
+CUDA using the existing `cam01` polygon and the two intervals in
+`data/annotations/cam01_workingzone_events.json`. Both zone-entry candidates matched their labels
+at a minimum temporal intersection over union of 0.30. Both had evidence references. This
+recording supplies one camera and two positive zone-entry labels. Site-wide precision, missed
+events, false alerts per camera-hour, and sustained multi-camera throughput require separate
+measurements from representative labeled shifts.
+
+## Shared-platform review catalog
+
 The authenticated review catalog inspected on December 17, 2026 contained five completed runs.
 
 | Run | Provenance | Candidates |

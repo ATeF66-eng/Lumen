@@ -14,6 +14,7 @@ from lumen.cli import app
 from lumen.config import get_settings
 from lumen.schemas import ReviewStatus
 from lumen.storage import Repository
+from lumen.storage import repository as repository_module
 from tests.helpers import make_event, seed_run
 
 
@@ -37,19 +38,16 @@ def test_purge_commits_event_deletion_and_audit_when_second_file_unlink_fails(
     kf1_file = (run_dir / "keyframes" / "kf1.jpg").resolve()
     kf2_file = (run_dir / "keyframes" / "kf2.jpg").resolve()
 
-    real_os_unlink = os.unlink
+    unlink_evidence = repository_module._safe_unlink_evidence
     fail_once = {"triggered": False}
 
-    def fault_os_unlink(path: Any, *, dir_fd: int | None = None) -> None:
-        if os.fspath(path) == "kf1.jpg" and not fail_once["triggered"]:
+    def fault_unlink(run_output_dir: str, relative_path: str) -> str:
+        if relative_path == "keyframes/kf1.jpg" and not fail_once["triggered"]:
             fail_once["triggered"] = True
             raise PermissionError("injected fault deleting second file")
-        if dir_fd is not None:
-            real_os_unlink(path, dir_fd=dir_fd)
-        else:
-            real_os_unlink(path)
+        return unlink_evidence(run_output_dir, relative_path)
 
-    monkeypatch.setattr(os, "unlink", fault_os_unlink)
+    monkeypatch.setattr(repository_module, "_safe_unlink_evidence", fault_unlink)
 
     result = repository.purge(30, dry_run=False, now=now, actor="admin")
     assert result.events == 1
@@ -176,6 +174,7 @@ def test_reconciliation_handles_missing_files_idempotently(
     assert entries[0].status == "completed"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX directory permissions")
 def test_reconciliation_preserves_failed_permission_errors_and_retries_via_cli(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -480,7 +479,7 @@ def test_crash_after_unlink_before_outbox_commit_prevents_dangling_save_and_reco
     orig_commit = Session.commit
     crash_next = {"armed": False}
 
-    orig_unlink = os.unlink
+    unlink_evidence = repository_module._safe_unlink_evidence
 
     def crash_on_outbox_commit(self: Session) -> None:
         if crash_next["armed"]:
@@ -488,15 +487,13 @@ def test_crash_after_unlink_before_outbox_commit_prevents_dangling_save_and_reco
             raise SimulatedCrash("crash after unlink before outbox commit")
         orig_commit(self)
 
-    def arm_crash_on_unlink(path: Any, *, dir_fd: int | None = None) -> None:
-        if os.fspath(path) == "shared.mp4":
+    def arm_crash_on_unlink(run_output_dir: str, relative_path: str) -> str:
+        outcome = unlink_evidence(run_output_dir, relative_path)
+        if relative_path == shared_clip and outcome == "deleted":
             crash_next["armed"] = True
-        if dir_fd is not None:
-            orig_unlink(path, dir_fd=dir_fd)
-        else:
-            orig_unlink(path)
+        return outcome
 
-    monkeypatch.setattr(os, "unlink", arm_crash_on_unlink)
+    monkeypatch.setattr(repository_module, "_safe_unlink_evidence", arm_crash_on_unlink)
     monkeypatch.setattr(Session, "commit", crash_on_outbox_commit)
 
     with pytest.raises(SimulatedCrash):

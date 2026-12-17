@@ -1,0 +1,7 @@
+id: judges_low_movement
+name: Seated operator low-movement demo
+camera_id: cam01
+zone_ids: [chair_station]
+stationary_task: false
+allowed_wait: false
+notes: Enables the low-movement rule for the demonstration. It does not classify work or waiting.

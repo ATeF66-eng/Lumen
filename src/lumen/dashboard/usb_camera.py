@@ -15,11 +15,19 @@ import numpy as np
 
 from lumen.config import (
     AppConfig,
+    ConfigError,
+    ContextConfig,
+    HeadBlurConfig,
     LoadedConfig,
     get_settings,
     load_config,
-    load_preset,
+    load_config_context,
     with_config,
+)
+from lumen.dashboard.pipeline_config import (
+    WINDOWS_SAFETY_CONFIG,
+    head_blur_toggle_allowed,
+    resolve_local_checkpoints,
 )
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import wait_for_live_reader
@@ -35,30 +43,48 @@ from lumen.perception.factory import (
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import Detection, FrameResult, TimestampSource
 
-RUN_SECONDS = 60
-CUDA_TARGET_FPS = 15.0
+RUN_SECONDS = 90
 _CONFIGS = Path(__file__).resolve().parents[3] / "configs"
 logger = logging.getLogger(__name__)
 
 
 def _live_config() -> LoadedConfig:
-    loaded = load_config(
-        _CONFIGS / "windows_usb.yaml",
-        preset=load_preset(_CONFIGS / "presets" / "fast.yaml"),
+    settings = get_settings()
+    loaded = resolve_local_checkpoints(
+        load_config(_CONFIGS / WINDOWS_SAFETY_CONFIG),
+        (settings.usb_model_root, _CONFIGS.parent),
     )
-    config = loaded.config
-    model_root = get_settings().usb_model_root
-    for stage in (
-        config.perception.detector, config.perception.pose, config.perception.phone_detection,
-        config.perception.ppe,
-    ):
-        if stage.model:
-            stage.model = str((model_root / stage.model).resolve())
-    config.perception.detector.min_box_height_px = 40
-    config.output.draw_unconfirmed_phones = True
-    config.output.draw_ppe_boxes = True
-    config.output.draw_pose_keypoints = True
-    return with_config(loaded, config)
+    if settings.deployment_profile != "local" or not head_blur_toggle_allowed():
+        config = loaded.config.model_copy(deep=True)
+        config.evidence.head_blur = HeadBlurConfig()
+        loaded = with_config(loaded, config)
+    return loaded
+
+
+def _bind_usb_camera(
+    loaded: LoadedConfig, device: CameraDevice, resolution: tuple[int, int],
+) -> LoadedConfig:
+    """Attach context for this device without transferring another camera's geometry."""
+    config = loaded.config.model_copy(deep=True)
+    camera_id = device.camera_id
+    if camera_id != config.camera.id:
+        config.context = ContextConfig()
+    config.camera.id = camera_id
+    config.camera.name = device.label
+
+    for directory, field in (("zones", "zones_file"), ("workstations", "workstation_files")):
+        if getattr(config.context, field):
+            continue
+        path = loaded.path.parent / directory / f"{camera_id}.yaml"
+        if path.is_file():
+            setattr(config.context, field, path if field == "zones_file" else [path])
+
+    # The run's coverage check compares the configured polygons to the capture size.
+    config.camera.resolution = None
+    bound = load_config_context(config, loaded.path)
+    config = bound.config.model_copy(deep=True)
+    config.camera.resolution = resolution
+    return with_config(bound, config)
 
 
 @dataclass(frozen=True)
@@ -82,7 +108,7 @@ class CameraRun:
     def __init__(self, notify: Callable[[], None]) -> None:
         self._lock = Lock()
         self._notify = notify
-        self._warm_models: Future[_LiveModels] = Future()
+        self._warm_models: Future[tuple[LoadedConfig, _LiveModels]] = Future()
         self.model_status = "Model ready to load"
         self._stop = Event()
         self._worker: Thread | None = None
@@ -93,7 +119,11 @@ class CameraRun:
 
     def _warm(self) -> None:
         try:
-            self._warm_models.set_result(self._models(_live_config().config))
+            loaded = _live_config()
+            self._warm_models.set_result((loaded, self._models(loaded.config)))
+        except (ConfigError, VideoError) as exc:
+            self.model_status = str(exc)
+            self._warm_models.set_exception(exc)
         except Exception as exc:
             self.model_status = "Model loading failed"
             self._warm_models.set_exception(exc)
@@ -191,11 +221,9 @@ class CameraRun:
 
     def _run(self, device: CameraDevice) -> None:
         try:
-            loaded = _live_config()
-            config = loaded.config.model_copy(deep=True)
             with UsbCapture(device, self._stop) as capture:
                 self.status = "Opening camera and preparing protected preview…"
-                models = self._warm_models.result()
+                loaded, models = self._warm_models.result()
                 if self._stop.is_set():
                     self.status = "Camera stopped."
                     return
@@ -207,14 +235,12 @@ class CameraRun:
                         return
                     raise VideoError("No frames arrived from the selected Windows camera.")
                 reader.max_duration_s = RUN_SECONDS
-                config.camera.id = device.camera_id
-                config.camera.name = device.label
-                config.camera.resolution = (reader.metadata.width, reader.metadata.height)
-                if (models.person.model_info.device or "").startswith("cuda"):
-                    config.ingestion.target_fps = max(config.ingestion.target_fps, CUDA_TARGET_FPS)
+                loaded = _bind_usb_camera(
+                    loaded, device, (reader.metadata.width, reader.metadata.height),
+                )
                 result = run_ingestion(
                     video_path=source, reader=reader, camera_id=device.camera_id,
-                    loaded_config=with_config(loaded, config), probe_container=False,
+                    loaded_config=loaded, probe_container=False,
                     timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
                     detector=models.person, pose_estimator=models.pose, phone_detector=models.phone,
                     ppe_detector=models.ppe, on_frame=self._publish_detection,
@@ -222,7 +248,7 @@ class CameraRun:
                 self.status = (
                     f"Test saved · {result.processed_frames} samples · {result.event_count} alerts"
                 )
-        except VideoError as exc:
+        except (ConfigError, VideoError) as exc:
             self.status = str(exc)
         except Exception:
             logger.exception("USB camera run failed")

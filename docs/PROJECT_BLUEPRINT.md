@@ -44,7 +44,7 @@ The original 7-dataset shortlist focuses on multi-camera tracking, 3D pose, and 
 | **FPI-Det + Site Validation** | Fine-tuned upper-body/hand phone detector (`fpi_phone_yolo11s_v2.pt` in `person_upper` mode) | `person_upper` torso/arm crops preserve head gaze + hands context while keeping shop-floor FPs low |
 | **Ultralytics Construction-PPE** | Person-crop 4-class PPE (`helmet`, `no_helmet`, `vest`, `no_vest`, `ppe_yolo11s.pt`) | `CC BY 4.0` — compatible with commercial pilots (subject to YOLO runtime licensing) |
 | **Empty Factory Background Negatives** | False-positive suppression on machinery, panels, cables, and aisles | Essential per-site negative sampling before enabling unattended alerts |
-| **CrowdHuman** *(optional dense-crowd baseline only)* | `crowdhuman_person_yolo11s.pt` local test benchmark | **`CC-BY-NC-4.0` (Non-Commercial)** — keep out of commercial pilot/production deployments |
+| **CrowdHuman** | `crowdhuman_person_yolo11s.pt` local demo and occlusion benchmark | The dataset publisher limits data use to noncommercial research and education. Record checkpoint provenance and complete deployment clearance before choosing commercial weights. [CrowdHuman terms](https://www.crowdhuman.org/download.html) |
 
 ### Tier 2 — Post-Pilot Roadmap Datasets (Phases 2–4 Only)
 

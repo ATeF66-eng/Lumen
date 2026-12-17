@@ -23,6 +23,10 @@ class LiveRecordingTimeline:
         self._last: np.ndarray | None = None
         self._next_index = 0
 
+    @property
+    def frame_count(self) -> int:
+        return self._next_index
+
     def write(self, image: np.ndarray, time_s: float) -> None:
         if self._origin is None:
             self._origin = time_s

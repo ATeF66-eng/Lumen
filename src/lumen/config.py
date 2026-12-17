@@ -554,6 +554,7 @@ class OutputConfig(_ConfigModel):
     draw_ppe_boxes: bool = False
     draw_pose_keypoints: bool = False
     compact_overlay: bool = True
+    person_only_overlay: bool = False
     write_jsonl: bool = True
     write_db: bool = True
     codec: str = "libx264"
@@ -1738,9 +1739,11 @@ def apply_preset(config: AppConfig, preset: PresetConfig) -> AppConfig:
 
 def _config_payload(config: AppConfig) -> dict[str, Any]:
     payload = config.model_dump(mode="json")
-    # Preserve existing config hashes and YAML snapshots when coverage is not configured.
+    # Preserve existing config hashes and YAML snapshots for unused optional settings.
     if not payload["events"]["required_rules"]:
         del payload["events"]["required_rules"]
+    if not config.output.person_only_overlay:
+        del payload["output"]["person_only_overlay"]
     return payload
 
 
@@ -1868,6 +1871,17 @@ def load_config(
 
     payload = _read_yaml(config_path)
     config = _load_model(AppConfig, payload, config_path)
+    return load_config_context(config, config_path, check_files=check_files, preset=preset)
+
+
+def load_config_context(
+    config: AppConfig,
+    config_path: Path,
+    *,
+    check_files: bool = True,
+    preset: PresetConfig | None = None,
+) -> LoadedConfig:
+    """Validate and bind the context files for an already parsed configuration."""
     base_dir = config_path.parent
 
     zones_path = _resolve_path(base_dir, config.context.zones_file)

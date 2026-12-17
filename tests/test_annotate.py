@@ -267,6 +267,46 @@ def test_annotate_frame_hides_unconfirmed_phones_when_disabled() -> None:
     assert shown[80, 195].tolist() == [0, 165, 255]
 
 
+def test_person_only_overlay_keeps_outer_boxes_and_short_status_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    first = person((40, 80, 125, 220))
+    second = person((180, 80, 270, 220)).model_copy(update={"track_id": 2})
+    missing_helmet = Detection(
+        class_name="no_helmet", bbox=(70, 95, 100, 115), confidence=0.85, track_id=1, model=MODEL,
+    )
+    detected_vest = Detection(
+        class_name="vest", bbox=(205, 120, 240, 170), confidence=0.9, track_id=2, model=MODEL,
+    )
+    phone = Detection(
+        class_name="phone", bbox=(90, 140, 110, 165), confidence=0.8, model=MODEL,
+        phone_confirmation=PhoneConfirmation(
+            mode="person_upper", person_track_id=1, wrist="right", hits=3, window=5,
+        ),
+    )
+    raw_phone = phone.model_copy(update={"bbox": (205, 180, 225, 200), "phone_confirmation": None})
+    result = frame_result([first, second, missing_helmet, detected_vest, phone, raw_phone])
+    result.keypoints = [fake_keypoints(first.bbox, track_id=1)]
+    labels = []
+    original = cv2.putText
+
+    def capture_label(image, text, origin, *style):
+        labels.append((text, origin))
+        return original(image, text, origin, *style)
+
+    monkeypatch.setattr(cv2, "putText", capture_label)
+    rendered = annotate_frame(
+        frame, result, HeadBlurConfig(enabled=False),
+        draw_pose_keypoints=True, person_only_overlay=True, compact_overlay=True,
+    )
+
+    assert rendered[80, 85].tolist() == rendered[80, 225].tolist() == [0, 200, 0]
+    assert not rendered[90:210, 41:124].any()
+    assert not rendered[90:210, 181:269].any()
+    assert {text for text, (_, y) in labels if 40 < y < 80} == {"#1 | No helmet | Phone", "#2"}
+
+
 def test_annotate_frame_highlights_restricted_zones_distinctly() -> None:
     zones = ZoneIndex(
         ZonesFile(

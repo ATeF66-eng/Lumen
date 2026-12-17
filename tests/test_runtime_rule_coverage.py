@@ -17,6 +17,7 @@ from lumen.cli import app as cli_app
 from lumen.config import ConfigError, get_settings, load_config, with_config
 from lumen.dashboard.upload_runner import execute_uploaded_run, prepare_uploaded_config
 from lumen.events.coverage import RuleCoverageBlocked
+from lumen.ingestion.video import VideoReader
 from lumen.perception.base import PerceptionError
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.pipeline.run import run_ingestion
@@ -152,24 +153,27 @@ def _blocked(
     return manifest
 
 
+@pytest.mark.parametrize("local_live", [False, True])
 def test_required_restricted_zone_drives_real_construction_at_native_size(
-    synthetic_video, tmp_path, config_path, config_payload, repository
+    synthetic_video, tmp_path, config_path, config_payload, repository, local_live
 ):
     zones = _zones(tmp_path / "zones.yaml", [_zone("north")])
     loaded = load_config(_profile(config_path, config_payload, zones_path=zones))
     detector = CountingDetector()
 
-    result = run_ingestion(
-        video_path=synthetic_video,
-        camera_id="cam01",
-        loaded_config=loaded,
-        output_dir=tmp_path / "run",
-        max_frames=4,
-        probe_container=False,
-        detector=detector,
-        tracker=FakeTracker(),
-        repository=repository,
-    )
+    with VideoReader(synthetic_video) as reader:
+        result = run_ingestion(
+            video_path="live://camera/cam01" if local_live else synthetic_video,
+            camera_id="cam01",
+            loaded_config=loaded,
+            output_dir=tmp_path / "run",
+            max_frames=4,
+            probe_container=False,
+            detector=detector,
+            tracker=FakeTracker(),
+            repository=repository,
+            reader=reader,
+        )
 
     assert detector.calls == result.processed_frames == 4
     manifest = RunManifest.model_validate_json(result.manifest_path.read_text())
@@ -204,6 +208,14 @@ def test_required_restricted_zone_drives_real_construction_at_native_size(
     assert [(event.rule_id, event.zone_id) for event in events] == [
         ("restricted_zone_entry", "north")
     ]
+    evidence = events[0].evidence
+    assert evidence.clip_path is not None
+    assert (result.output_dir / evidence.clip_path).is_file()
+    assert evidence.keyframe_paths
+    assert all((result.output_dir / keyframe).is_file() for keyframe in evidence.keyframe_paths)
+    viewer = repository.scoped_to({"cam01"})
+    assert viewer.get_clip(events[0].event_id) is not None
+    assert repository.scoped_to({"other-camera"}).get_clip(events[0].event_id) is None
 
 
 @pytest.mark.parametrize("case", ["missing", "empty", "disabled"])

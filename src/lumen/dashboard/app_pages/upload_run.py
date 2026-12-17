@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import monotonic
 
 import pandas as pd
 import streamlit as st
@@ -41,17 +42,19 @@ from lumen.dashboard.data import (
     run_source_notice,
 )
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.upload_runner import (
+    AUTO_UPLOAD_PRESET,
     commit_validated_upload,
     default_uploads_dir,
     discover_presets,
     discover_run_configs,
     discover_zone_catalog,
+    estimated_upload_samples,
     execute_uploaded_run,
     find_repo_root,
-    head_blur_toggle_allowed,
     persist_uploaded_file,
     prepare_uploaded_config,
     probe_uploaded_video,
@@ -327,10 +330,10 @@ def render() -> None:
                     persist_fn=persist_uploaded_file,
                     validator=probe_uploaded_video,
                 )
-            except (VideoError, ValueError, OSError) as exc:
+            except VideoError as exc:
                 st.error(f"Could not decode uploaded video: {exc}")
-                video_path = None
-                video_meta = None
+            except (ValueError, OSError) as exc:
+                st.error(f"Could not save uploaded video: {exc}")
             else:
                 kpi_row(
                     (
@@ -356,7 +359,7 @@ def render() -> None:
     with panel(
         "2. Configure & run pipeline",
         eyebrow="Detection, tracking & rules",
-        description="Select a YAML pipeline configuration, optional zones file, and privacy defaults.",
+        description="Select a pipeline configuration and optional zones.",
         key="upload_config_panel",
     ):
         configs = discover_run_configs(repo_root)
@@ -374,6 +377,9 @@ def render() -> None:
             else str(path)
             for path in configs
         }
+        safety_config = str(repo_root / "configs" / WINDOWS_SAFETY_CONFIG)
+        if safety_config in config_labels:
+            config_labels[safety_config] = "Full safety pipeline (person, pose, phone, PPE)"
         presets = discover_presets(repo_root)
         zones_catalog = discover_zone_catalog(repo_root)
         zone_labels: dict[str, str] = {
@@ -394,7 +400,10 @@ def render() -> None:
                 format_func=lambda key: config_labels[key],
                 key="upload_config_select",
             )
-            camera_id = st.text_input("Camera ID", value="cam01", key="upload_camera_id")
+            safety_pipeline = selected_cfg == safety_config
+            camera_id = st.text_input(
+                "Camera ID", placeholder="Use the camera ID from YAML", key="upload_camera_id",
+            )
             zones_choice = st.selectbox(
                 "Zones YAML override",
                 options=list(zone_labels.keys()),
@@ -402,12 +411,18 @@ def render() -> None:
                 key="upload_zones_select",
             )
         with cfg_cols[1]:
-            preset_choice = st.selectbox(
-                "Optional preset",
-                options=["", *presets],
-                format_func=lambda val: "None (use config as-is)" if val == "" else val,
-                key="upload_preset_select",
-            )
+            preset_choice = None
+            if not safety_pipeline:
+                preset_choice = st.selectbox(
+                    "Pipeline preset",
+                    options=[AUTO_UPLOAD_PRESET, "", *presets],
+                    format_func=lambda val: {
+                        AUTO_UPLOAD_PRESET: "Automatic",
+                        "": "None (use config as-is)",
+                        "occluded_people": "Occluded people",
+                    }.get(val, val),
+                    key="upload_preset_select",
+                )
             max_frames_val = st.number_input(
                 "Max sampled frames (0 = entire clip)",
                 min_value=0,
@@ -422,35 +437,22 @@ def render() -> None:
                 key="upload_start_time",
             )
 
-        opt_cols = st.columns(3)
-        allow_blur_toggle = head_blur_toggle_allowed()
+        opt_cols = st.columns(2)
         with opt_cols[0]:
-            head_blur = st.checkbox(
-                "Privacy head blur ON",
-                value=True,
-                disabled=not allow_blur_toggle,
-                help=(
-                    "Head blur is enforced by this deployment."
-                    if not allow_blur_toggle
-                    else "Blur faces and heads in annotated video and evidence clips."
-                ),
-                key="upload_head_blur",
-            )
-            if not allow_blur_toggle:
-                head_blur = True
-        with opt_cols[1]:
             auto_res = st.checkbox(
                 "Auto-fit resolution / skip mismatched zones",
                 value=True,
                 key="upload_auto_res",
             )
-        with opt_cols[2]:
-            use_fake = st.checkbox(
-                "Use fake backends for workflow testing",
-                help="Runs the workflow with test outputs in place of model inference.",
-                value=False,
-                key="upload_use_fake",
-            )
+        use_fake = False
+        if not safety_pipeline:
+            with opt_cols[1]:
+                use_fake = st.checkbox(
+                    "Use fake backends for workflow testing",
+                    help="Runs the workflow with test outputs in place of model inference.",
+                    value=False,
+                    key="upload_use_fake",
+                )
 
         run_disabled = video_path is None
         if st.button(
@@ -465,6 +467,7 @@ def render() -> None:
             st.session_state.pop(_BLOCKED_MESSAGE_KEY, None)
             assert video_path is not None
             assert video_meta is not None
+            progress = st.progress(0, text="Preparing pipeline…")
             try:
                 loaded_cfg, adj_notes = prepare_uploaded_config(
                     Path(selected_cfg),
@@ -473,34 +476,50 @@ def render() -> None:
                     zones_choice=zones_choice,
                     video_resolution=(video_meta.width, video_meta.height),
                     auto_match_resolution=auto_res,
-                    head_blur=head_blur,
                     use_fake_backend=use_fake,
                     repo_root=repo_root,
                 )
                 for note in adj_notes:
                     st.info(note)
-                progress = st.empty()
+                frame_limit = int(max_frames_val) if max_frames_val > 0 else None
+                expected = estimated_upload_samples(
+                    video_meta, loaded_cfg.config.ingestion.target_fps, frame_limit,
+                )
+                last_update = monotonic()
 
                 def update_progress(count: int, video_time_s: float) -> None:
-                    if count == 1 or count % 10 == 0:
-                        progress.caption(f"Processed {count:,} samples · video time {video_time_s:.1f}s")
+                    nonlocal last_update
+                    now = monotonic()
+                    if count == 1 or count == expected or now - last_update >= 0.15:
+                        if expected is None:
+                            percent = 0
+                            label = f"Processed {count:,} samples · {video_time_s:.1f}s of video"
+                        else:
+                            percent = min(99, count * 100 // expected)
+                            label = f"Processed {count:,} of ~{expected:,} samples"
+                            if count >= expected:
+                                label = f"Finalizing results · {count:,} samples processed"
+                        progress.progress(percent, text=label)
+                        last_update = now
 
-                with st.spinner("Running detection, tracking, pose, rules, and rendering overlays..."):
-                    result = execute_uploaded_run(
-                        video_path=video_path,
-                        loaded_config=loaded_cfg,
-                        repository=repository,
-                        start_time=start_time_str.strip() or None,
-                        max_frames=int(max_frames_val) if max_frames_val > 0 else None,
-                        use_fake_backend=use_fake,
-                        on_progress=update_progress,
-                    )
+                result = execute_uploaded_run(
+                    video_path=video_path,
+                    loaded_config=loaded_cfg,
+                    repository=repository,
+                    start_time=start_time_str.strip() or None,
+                    max_frames=frame_limit,
+                    use_fake_backend=use_fake,
+                    on_progress=update_progress,
+                )
             except RuleCoverageBlocked as exc:
+                progress.empty()
                 st.session_state[_LAST_RUN_ID_KEY] = exc.run_id
                 st.session_state[_BLOCKED_MESSAGE_KEY] = str(exc)
             except (ConfigError, ZoneError, VideoError, PerceptionError, StorageError, ValueError, OSError) as exc:
+                progress.empty()
                 st.error(f"Pipeline run failed: {exc}")
             else:
+                progress.progress(100, text=f"Complete · {result.processed_frames:,} samples processed")
                 if auth_ctx.is_authenticated:
                     auth_service = get_dashboard_auth_service()
                     if auth_service is not None and not auth_service.read_only:

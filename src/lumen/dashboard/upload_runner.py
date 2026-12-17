@@ -5,11 +5,12 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import math
 import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,12 @@ from lumen.config import (
     with_config,
 )
 from lumen.context.zones import ZoneError, read_zones_file
+from lumen.dashboard.pipeline_config import (
+    WINDOWS_SAFETY_CONFIG,
+    find_local_checkpoint,
+    head_blur_toggle_allowed,
+    resolve_local_checkpoints,
+)
 from lumen.demo.synthetic import DEMO_START_TIME
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.video import VideoMetadata, VideoReader
@@ -46,21 +53,14 @@ _ALLOWED_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 #: Legacy cwd-relative upload directory used by the Draw Zones tool.
 #: New code should call :func:`default_uploads_dir` so ``LUMEN_OUTPUT_DIR`` is honored.
 DEFAULT_UPLOADS_DIR = Path("outputs/uploads")
+AUTO_UPLOAD_PRESET = "__auto__"
+_OCCLUDED_PEOPLE_PRESET = "occluded_people"
+_OCCLUDED_PERSON_MODEL = "models/crowdhuman_person_yolo11s.pt"
 
 
 def default_uploads_dir() -> Path:
     """Return the configured artifact root's ``uploads`` subdirectory."""
     return Path(get_settings().output_dir) / "uploads"
-
-
-def head_blur_toggle_allowed() -> bool:
-    """Return whether operators may disable privacy head blur.
-
-    Hosted deployments set ``LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`` so blur stays on
-    for uploaded footage regardless of the selected YAML.
-    """
-    raw = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
 
 
 def find_repo_root(start: Path | None = None) -> Path:
@@ -113,8 +113,7 @@ def upload_content_signature(
     return ":".join(parts)
 
 
-def _open_uploads_dir_fd(target_dir: Path, *, create: bool = True) -> tuple[int, Path]:
-    """Open ``target_dir`` component-by-component without following any user symlinks."""
+def _checked_uploads_path(target_dir: Path) -> Path:
     raw_str = str(target_dir)
     if "\x00" in raw_str:
         raise ValueError("uploads directory path must not contain null bytes")
@@ -126,7 +125,11 @@ def _open_uploads_dir_fd(target_dir: Path, *, create: bool = True) -> tuple[int,
         raise ValueError(str(exc)) from exc
     if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
         raise ValueError("uploads directory and its ancestors must not be symlinks")
+    return unnormalized
 
+
+def _open_uploads_dir_fd(unnormalized: Path, *, create: bool) -> int:
+    """Pin a POSIX upload directory without following user symlinks."""
     stop_dirs = {
         *_SYSTEM_SYMLINK_STOP_PARENTS,
         Path(tempfile.gettempdir()),
@@ -180,10 +183,35 @@ def _open_uploads_dir_fd(target_dir: Path, *, create: bool = True) -> tuple[int,
                 raise ValueError(f"cannot open uploads directory component: {exc}") from exc
             os.close(cur_fd)
             cur_fd = child_fd
-        return cur_fd, unnormalized
+        return cur_fd
     except Exception:
         os.close(cur_fd)
         raise
+
+
+@contextlib.contextmanager
+def _uploads_directory(target_dir: Path, *, create: bool) -> Iterator[tuple[int | None, Path]]:
+    path = _checked_uploads_path(target_dir)
+    if os.name == "nt":
+        from lumen.storage.windows_paths import pin_directory_tree
+
+        with pin_directory_tree(path, create=create):
+            yield None, path
+    else:
+        fd = _open_uploads_dir_fd(path, create=create)
+        try:
+            yield fd, path
+        finally:
+            os.close(fd)
+
+
+def _unlink_upload(path: Path, dir_fd: int | None) -> None:
+    if dir_fd is None:
+        from lumen.storage.windows_paths import unlink_regular_file
+
+        unlink_regular_file(path)
+    else:
+        os.unlink(path.name, dir_fd=dir_fd)
 
 
 def persist_uploaded_file(
@@ -192,11 +220,10 @@ def persist_uploaded_file(
     *,
     uploads_dir: Path | None = None,
 ) -> PersistedUpload:
-    """Persist uploaded video bytes exclusively with a unique upload id and mode 0600."""
+    """Persist uploaded video bytes exclusively with a unique upload ID."""
     target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
-    dir_fd, unnormalized_dir = _open_uploads_dir_fd(target_dir, create=True)
-    try:
-        dir_stat = os.fstat(dir_fd)
+    with _uploads_directory(target_dir, create=True) as (dir_fd, unnormalized_dir):
+        dir_stat = os.fstat(dir_fd) if dir_fd is not None else unnormalized_dir.lstat()
         if not stat.S_ISDIR(dir_stat.st_mode):
             raise ValueError("uploads path is not a directory")
         dir_identity = (dir_stat.st_dev, dir_stat.st_ino)
@@ -207,7 +234,10 @@ def persist_uploaded_file(
         safe_name = sanitize_upload_filename(name)
         digest = hashlib.sha256(data).hexdigest()
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        )
 
         for _ in range(16):
             try:
@@ -222,26 +252,37 @@ def persist_uploaded_file(
             candidate = resolved_dir / filename
             if candidate.parent != resolved_dir or not candidate.is_relative_to(resolved_dir):
                 raise ValueError("unsafe upload destination path")
+            upload_name = filename if dir_fd is not None else str(candidate)
             try:
-                fd = os.open(filename, flags, 0o600, dir_fd=dir_fd)
+                fd = os.open(upload_name, flags, 0o600, dir_fd=dir_fd)
             except FileExistsError:
                 continue
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
                     raise ValueError("upload destination must not be a symlink") from exc
                 raise
+            verified = dir_fd is not None
             try:
-                if hasattr(os, "fchmod"):
-                    os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "wb") as handle:
+                    if dir_fd is None:
+                        import msvcrt
+
+                        from lumen.storage.windows_paths import handle_matches_path
+
+                        if not handle_matches_path(msvcrt.get_osfhandle(handle.fileno()), candidate):
+                            raise ValueError("upload destination was replaced before writing")
+                        verified = True
+                    elif hasattr(os, "fchmod"):
+                        os.fchmod(handle.fileno(), 0o600)
                     handle.write(data)
                     handle.flush()
                 post_lstat = os.lstat(unnormalized_dir)
                 if stat.S_ISLNK(post_lstat.st_mode) or (post_lstat.st_dev, post_lstat.st_ino) != dir_identity:
                     raise ValueError("uploads directory was replaced during upload")
             except Exception:
-                with contextlib.suppress(OSError):
-                    os.unlink(filename, dir_fd=dir_fd)
+                if verified:
+                    with contextlib.suppress(OSError, ValueError):
+                        _unlink_upload(candidate, dir_fd)
                 raise
             return PersistedUpload(
                 upload_id=upload_id,
@@ -253,8 +294,6 @@ def persist_uploaded_file(
             )
 
         raise RuntimeError("could not allocate a unique upload filename after repeated collisions")
-    finally:
-        os.close(dir_fd)
 
 
 def cleanup_uploaded_file(
@@ -271,33 +310,25 @@ def cleanup_uploaded_file(
 
     target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
     try:
-        dir_fd, _unnormalized = _open_uploads_dir_fd(target_dir, create=False)
+        with _uploads_directory(target_dir, create=False) as (dir_fd, path):
+            dir_stat = os.fstat(dir_fd) if dir_fd is not None else path.lstat()
+            parent_lstat = os.lstat(upload_path.parent)
+            if stat.S_ISLNK(parent_lstat.st_mode) or (parent_lstat.st_dev, parent_lstat.st_ino) != (
+                dir_stat.st_dev,
+                dir_stat.st_ino,
+            ):
+                raise ValueError("upload file is outside the verified uploads directory")
+
+            confined = path / upload_path.name
+            file_lstat = os.lstat(upload_path.name if dir_fd is not None else confined, dir_fd=dir_fd)
+            if stat.S_ISLNK(file_lstat.st_mode):
+                raise ValueError("refusing to clean up symlinked upload file")
+            if not stat.S_ISREG(file_lstat.st_mode):
+                raise ValueError("refusing to clean up non-regular upload path")
+            _unlink_upload(confined, dir_fd)
+            return True
     except FileNotFoundError:
         return False
-    try:
-        dir_stat = os.fstat(dir_fd)
-        try:
-            parent_lstat = os.lstat(upload_path.parent)
-        except FileNotFoundError:
-            return False
-        if stat.S_ISLNK(parent_lstat.st_mode) or (parent_lstat.st_dev, parent_lstat.st_ino) != (
-            dir_stat.st_dev,
-            dir_stat.st_ino,
-        ):
-            raise ValueError("upload file is outside the verified uploads directory")
-
-        try:
-            file_lstat = os.lstat(upload_path.name, dir_fd=dir_fd)
-        except FileNotFoundError:
-            return False
-        if stat.S_ISLNK(file_lstat.st_mode):
-            raise ValueError("refusing to clean up symlinked upload file")
-        if not stat.S_ISREG(file_lstat.st_mode):
-            raise ValueError("refusing to clean up non-regular upload path")
-        os.unlink(upload_path.name, dir_fd=dir_fd)
-        return True
-    finally:
-        os.close(dir_fd)
 
 
 def commit_validated_upload(
@@ -368,6 +399,9 @@ def discover_run_configs(repo_root: Path | None = None) -> list[Path]:
             candidates.append(path)
 
     priority = {"combined_test.yaml": 0, "default.yaml": 1, "demo.yaml": 2}
+    settings = get_settings()
+    if settings.dashboard_usb_camera and settings.deployment_profile == "local":
+        priority[WINDOWS_SAFETY_CONFIG] = -1
     candidates.sort(key=lambda p: (priority.get(p.name, 10), p.as_posix()))
     return candidates
 
@@ -403,6 +437,18 @@ def probe_uploaded_video(video_path: Path) -> VideoMetadata:
         return reader.metadata
 
 
+def estimated_upload_samples(
+    metadata: VideoMetadata, target_fps: float, max_frames: int | None,
+) -> int | None:
+    """Estimate the frame budget from the same nominal sampling grid as VideoReader."""
+    if metadata.frame_count <= 0 or metadata.fps <= 0:
+        return max_frames
+    last_frame_s = (metadata.frame_count - 1) / metadata.fps
+    effective_fps = min(target_fps, metadata.fps)
+    count = min(metadata.frame_count, math.floor((last_frame_s + 1e-6) * effective_fps) + 1)
+    return min(count, max_frames) if max_frames is not None else count
+
+
 def _rebind_zones(zones: ZonesFile, camera_id: str) -> ZonesFile:
     return zones.model_copy(
         update={
@@ -426,12 +472,30 @@ def prepare_uploaded_config(
 ) -> tuple[LoadedConfig, list[str]]:
     """Load, override, and validate a dashboard-runnable ``LoadedConfig`` with notes."""
     root = repo_root or find_repo_root()
+    settings = get_settings()
+    model_roots = (settings.usb_model_root, root)
+    safety_pipeline = config_path.resolve() == (root / "configs" / WINDOWS_SAFETY_CONFIG).resolve()
+    if safety_pipeline and use_fake_backend:
+        raise ConfigError(
+            "Select a test config to use fake backends. The full pipeline uses four checkpoints."
+        )
+    if preset_name == AUTO_UPLOAD_PRESET:
+        preset_name = (
+            _OCCLUDED_PEOPLE_PRESET
+            if not use_fake_backend
+            and settings.deployment_profile == "local"
+            and config_path.resolve() == (root / "configs" / "default.yaml").resolve()
+            and find_local_checkpoint(_OCCLUDED_PERSON_MODEL, model_roots) is not None
+            else None
+        )
     preset = (
         load_preset(root / "configs" / "presets" / f"{preset_name}.yaml")
         if preset_name
         else None
     )
     loaded = load_config(config_path, preset=preset)
+    if not use_fake_backend and (safety_pipeline or preset_name == _OCCLUDED_PEOPLE_PRESET):
+        loaded = resolve_local_checkpoints(loaded, model_roots)
     notes: list[str] = []
 
     resolved_cam_id = (camera_id or loaded.config.camera.id).strip() or loaded.config.camera.id
@@ -441,10 +505,14 @@ def prepare_uploaded_config(
     data["output"]["write_jsonl"] = True
     data["output"]["annotated_video"] = True
 
-    if head_blur is not None:
-        data["evidence"]["head_blur"]["enabled"] = head_blur
-        data["evidence"]["head_blur"]["apply_to_annotated_video"] = head_blur
-        data["evidence"]["head_blur"]["apply_to_evidence"] = head_blur
+    blur = (
+        head_blur is True
+        or settings.deployment_profile != "local"
+        or not head_blur_toggle_allowed()
+    )
+    data["evidence"]["head_blur"].update(
+        enabled=blur, apply_to_annotated_video=blur, apply_to_evidence=blur,
+    )
 
     if use_fake_backend:
         data["perception"]["detector"]["backend"] = "fake"
@@ -459,6 +527,8 @@ def prepare_uploaded_config(
         data["perception"]["phone_detection"]["mode"] = "full_frame"
         data["perception"]["phone_detection"]["model"] = None
         data["perception"]["ppe"]["enabled"] = False
+    elif preset_name == _OCCLUDED_PEOPLE_PRESET:
+        notes.append("Using the occluded people preset for seated and partially visible workers.")
 
     zones_override: ZonesFile | None = loaded.zones
     zones_path: Path | None = loaded.zones_path

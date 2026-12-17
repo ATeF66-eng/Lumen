@@ -353,7 +353,6 @@ def test_movement_features_keep_unknown_values_explicit() -> None:
 
 def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     first = export_schemas(tmp_path / "schemas")
-    assert len(first) == 16
     first_bytes = {path.name: path.read_bytes() for path in first}
 
     second = export_schemas(tmp_path / "schemas")
@@ -367,6 +366,7 @@ def test_export_schemas_is_deterministic(tmp_path: Path) -> None:
     assert schema_version["enum"] == ["1.0", "1.1", "1.2", "1.3"]
     assert "detection_record.json" in first_bytes
     assert "phone_confirmation.json" in first_bytes
+    assert "worker_alias_binding.json" in first_bytes
     detection_schema = json.loads(first_bytes["detection.json"])
     assert detection_schema["properties"]["stitched_from"]["default"] is None
     phone_schema = json.loads(first_bytes["phone_confirmation.json"])

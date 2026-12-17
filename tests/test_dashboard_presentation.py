@@ -33,6 +33,8 @@ FAKE_MODEL = ModelInfo(name="fake-detector", backend="fake", device="cpu")
         (TimestampSource.CLI, [], "media.mp4", RunSource.UNKNOWN),
         (TimestampSource.CLI, [FAKE_MODEL], "lumen-demo.mp4", RunSource.WORKFLOW_TEST),
         (TimestampSource.SYNTHETIC, [FAKE_MODEL], "media.mp4", RunSource.ILLUSTRATIVE),
+        (TimestampSource.SYNTHETIC, [ModelInfo(name="yolo11n.pt", backend="ultralytics", device="cpu")],
+         "media.mp4", RunSource.RECORDED_REHEARSAL),
         (TimestampSource.CLI, [ModelInfo(name="bytetrack", backend="ultralytics")],
          "media.mp4", RunSource.UNKNOWN),
         (TimestampSource.CLI, [], "live://camera/cam01", RunSource.LIVE),

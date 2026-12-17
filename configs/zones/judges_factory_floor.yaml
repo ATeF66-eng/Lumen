@@ -1,0 +1,19 @@
+camera_id: cam01
+resolution: [1920, 1080]
+zones:
+  - id: demo_restricted_lane
+    name: Demo restricted lane
+    camera_id: cam01
+    resolution: [1920, 1080]
+    kind: restricted
+    emit_entry: false
+    polygon: [[1600, 410], [1737, 410], [1888, 1075], [1710, 1075]]
+    notes: Demonstration boundary on 4_tr6.mp4. This does not designate a site restricted area.
+  - id: chair_station
+    name: Seated operator area
+    camera_id: cam01
+    resolution: [1920, 1080]
+    kind: station
+    emit_entry: false
+    polygon: [[700, 950], [927, 950], [927, 1080], [700, 1080]]
+    notes: Used for a low-movement demonstration on 4_tr6.mp4.

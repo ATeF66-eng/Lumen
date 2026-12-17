@@ -18,11 +18,11 @@ The host worker reads one V4L2 camera on CUDA and sends annotated MJPEG to the H
 
 For a controlled live rate trial, add `--live-target-fps 6`, `--live-target-fps 10`, or `--live-target-fps 12` to the worker command. Restart the worker without the flag to return to the rate in its YAML profile. Use the same camera profile and weights throughout a comparison.
 
-Engine candidates start pending human review. Camera context and rule settings determine which candidates can be emitted. Calibrate zone polygons at the native capture resolution before enabling zone rules. The worker removes its staging directory after trying to send the segment. An interrupted process can leave a scratch directory in the host cache's `spool` directory.
+Engine candidates start pending human review. Camera context and rule settings determine which candidates can be emitted. Calibrate zone polygons at the native capture resolution before enabling zone rules. The worker keeps pending deliveries in a per-device spool next to the configured weights directory and resumes them after a restart.
 
 Live Monitoring refreshes the latest eight persisted candidates every ten seconds and links each one to Events & Review. An alert appears after its rule closes and evidence finishes encoding, or when the worker finalizes the segment. Review updates appear in the same row. Live alerts are delivered in-app. Camera viewing and applicable rule evaluation can continue with persistence off.
 
-One background delivery thread retries transient API failures and registers a live segment when it first has a candidate to persist. The worker reserves at most two pending segments and four candidate uploads, and limits concurrent clip recording to two. Candidates can arrive without clips if all recorders were occupied. If delivery falls behind or exhausts its retries, the worker logs the affected candidate or segment and continues the camera feed.
+One background delivery thread retries failed uploads with backoff and removes a segment after the API acknowledges its final manifest. Keep the spool on persistent, access-controlled storage with enough capacity for an outage. The live pipeline limits concurrent clip recording to two. A candidate can arrive without a clip when both recorders are occupied.
 
 ## Live metrics
 

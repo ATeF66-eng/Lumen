@@ -165,7 +165,6 @@ def _render_evidence(
     with panel(
         "Evidence",
         eyebrow="Recorded media",
-        description="Head blur is applied by default.",
         key="evidence-card",
     ):
         if clip_path is not None:
@@ -176,7 +175,7 @@ def _render_evidence(
         else:
             empty_state(
                 "No evidence clip registered",
-                "No local video clip is linked to this event candidate in the repository.",
+                " ".join(event.evidence.notes) or "No video clip is linked to this candidate.",
                 tone="warning",
             )
 
@@ -225,7 +224,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
         if not auth_ctx.can(Permission.EVENTS_REVIEW):
             st.info(
                 f"Read-only access (role `{auth_ctx.role.value}`). "
-                "Recording review decisions requires Operator, Engineer, or Admin.",
+                "Recording review decisions requires Reviewer, Operator, Engineer, or Admin.",
                 icon=":material/lock:",
             )
             st.markdown("**Recorded review note**")
