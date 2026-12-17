@@ -9,7 +9,6 @@ from threading import Lock
 from time import monotonic
 
 import anyio
-import httpx2 as httpx
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
@@ -43,6 +42,8 @@ def live_delivery_health() -> str | None:
     token = settings.live_stream_upstream_token
     if live_media_configuration_issue() or token is None:
         return None
+    import httpx2 as httpx
+
     try:
         upstream = httpx.URL(settings.live_stream_upstream_url)
         if upstream.scheme not in {"http", "https"} or not upstream.host or upstream.userinfo:
@@ -119,6 +120,8 @@ async def serve_live_media(request: Request) -> Response:
 
     if request.method == "HEAD":
         return Response(status_code=204, headers=MEDIA_HEADERS)
+
+    import httpx2 as httpx
 
     try:
         url = httpx.URL(settings.live_stream_upstream_url)

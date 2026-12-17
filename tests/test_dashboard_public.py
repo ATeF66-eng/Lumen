@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -74,6 +77,39 @@ def test_public_navigation_hides_upload_group_but_keeps_safe_route() -> None:
     assert set(public_groups) == {"Core Operations", "Demo Mode (Replay)"}
     assert "Upload & Process" in normal_groups
     assert len(normal_groups["Upload & Process"]) >= 1
+
+
+def test_public_live_monitoring_works_without_the_upstream_http_client(tmp_path: Path) -> None:
+    script = """
+import sys
+from streamlit.testing.v1 import AppTest
+
+sys.modules["httpx2"] = None
+dashboard = AppTest.from_file("src/lumen/dashboard/app.py", default_timeout=60).run()
+dashboard.switch_page("app_pages/live_monitoring.py").run()
+assert not dashboard.exception, [item.message for item in dashboard.exception]
+assert not dashboard.error, [item.value for item in dashboard.error]
+assert any("Live feed unavailable" in item.value for item in dashboard.info)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "src"),
+            "LUMEN_DEMO_MODE": "public",
+            "LUMEN_DEMO_AUTO_SEED": "true",
+            "LUMEN_DEMO_OUTPUT_DIR": str(tmp_path / "public"),
+            "LUMEN_OUTPUT_DIR": str(tmp_path / "operations"),
+            "LUMEN_DATABASE_URL": f"sqlite:///{(tmp_path / 'operations.db').as_posix()}",
+        },
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "operations.db").exists()
 
 
 @pytest.mark.parametrize(

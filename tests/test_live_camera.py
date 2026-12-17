@@ -365,7 +365,7 @@ async def test_live_media_proof_default_off_reconnect_and_disconnect(monkeypatch
         connections.append(data)
         return httpx.Response(200, headers={"content-type": CONTENT_TYPE}, stream=Upstream(data))
 
-    monkeypatch.setattr(live_media.httpx, "AsyncClient", lambda **kw: real_client(
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
         transport=httpx.MockTransport(respond), **kw,
     ))
     async with real_client(
@@ -428,7 +428,7 @@ async def test_configured_live_media_reports_failed_upstream_with_ingestion_off(
         assert request.headers["Authorization"] == "Bearer test-token"
         raise httpx.ConnectError("worker is offline")
 
-    monkeypatch.setattr(live_media.httpx, "AsyncClient", lambda **kw: real_client(
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
         transport=httpx.MockTransport(offline), **kw,
     ))
     async with real_client(
