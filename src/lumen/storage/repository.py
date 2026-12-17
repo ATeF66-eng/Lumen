@@ -253,7 +253,7 @@ class _UnsafeEvidencePathError(ValueError):
 def _safe_path(root: Path, relative: str) -> Path | None:
     if not isinstance(relative, str) or not relative or "\x00" in relative:
         return None
-    if "\x00" in str(root) or "\\" in relative:
+    if "\x00" in str(root) or "\\" in relative or ":" in relative:
         return None
     candidate = Path(relative)
     if candidate.is_absolute() or relative.startswith("/") or ".." in candidate.parts:
@@ -280,7 +280,7 @@ def _validate_unnormalized_root(raw_root_str: str) -> Path:
 def _validate_relative_evidence_path(relative_path: str) -> tuple[str, ...]:
     if not isinstance(relative_path, str) or not relative_path or "\x00" in relative_path:
         raise _UnsafeEvidencePathError("malformed or null-byte evidence path")
-    if relative_path.startswith(("/", "\\")) or "\\" in relative_path:
+    if relative_path.startswith(("/", "\\")) or "\\" in relative_path or ":" in relative_path:
         raise _UnsafeEvidencePathError("evidence path must be a relative POSIX path")
     candidate = Path(relative_path)
     if candidate.is_absolute():

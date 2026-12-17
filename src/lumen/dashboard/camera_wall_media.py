@@ -52,7 +52,7 @@ _route_enabled = False
 
 def _video_path(run: StoredRun, allowed_root: Path) -> Path | None:
     relative = run.manifest.outputs.get("annotated_video")
-    if not relative or "\x00" in relative or "\\" in relative:
+    if not relative or relative.startswith("/") or any(c in relative for c in ("\x00", "\\", ":")):
         return None
     filename = Path(relative)
     if filename.is_absolute() or ".." in filename.parts or filename.suffix.lower() != ".mp4":

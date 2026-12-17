@@ -305,10 +305,10 @@ def run_label(run: StoredRun) -> str:
 
 def safe_artifact(root: Path, relative: str | None) -> Path | None:
     """Resolve an artifact under a run root, rejecting absolute or traversal paths."""
-    if not relative:
+    if not relative or relative.startswith("/") or any(c in relative for c in ("\x00", "\\", ":")):
         return None
     candidate = Path(relative)
-    if candidate.is_absolute():
+    if candidate.is_absolute() or ".." in candidate.parts:
         return None
     resolved_root = root.resolve()
     resolved = (resolved_root / candidate).resolve()
