@@ -39,10 +39,10 @@ perception:
     min_frames: 3
   phone_detection:
     mode: person_upper
-    model: models/fpi_phone_yolo11s_v2.pt
+    model: models/fpi_phone_yolo11s_v7.pt
     imgsz: 512
     class_names: [phone]
-    hand_roi_confidence: 0.58
+    hand_roi_confidence: 0.48
   ppe:
     enabled: true
     model: models/ppe_yolo11s.pt
@@ -62,8 +62,7 @@ events:
     wrist_distance_person_heights: 0.35
     min_wrist_visibility: 0.5
     cooldown_s: 8.0
-    debounce_gap_frames: 2
-    hysteresis_frames: 2
+    gap_tolerance_s: 1.0
   possible_missing_ppe:
     enabled: true
     required_items: [helmet, vest]

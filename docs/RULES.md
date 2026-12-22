@@ -89,6 +89,7 @@ perception:
     hand_roi_confidence: 0.20
     confirmation_hits: 3
     confirmation_window: 5
+    owner_memory_frames: 30
     min_phone_height_ratio: 0.02
     max_phone_height_ratio: 0.40
     nms_iou: 0.5
@@ -141,7 +142,10 @@ belong to the same person track; elbows are additional distance anchors.
   `mean_min_person_phone_detection_confidence`.
 - Persistence: the condition must last `persistence_s`; the rule converts that to a frame streak.
 - Defaults: 3.0 s persistence, 0.35 person heights, 0.5 wrist visibility, 30 s cooldown,
-  `hysteresis_frames: 1`, `debounce_gap_frames: 0`, upper-body band `0.15`–`0.75`.
+  `gap_tolerance_s: 1.0`, upper-body band `0.15`–`0.75`.
+- Gaps: misses up to `gap_tolerance_s` neither restart the persistence timer nor close an open event.
+  Missed frames do not count toward persistence. An explicit `debounce_gap_frames` or
+  `hysteresis_frames` overrides the time-based value.
 - Prerequisites: pose keypoints and a phone class in the detector configuration.
 
 A phone is confirmed only when the same person track and wrist side produced a plausible phone in at
@@ -149,6 +153,11 @@ least N of the last M processed phone frames (`phone_detection.confirmation_hits
 `confirmation_window`, default 3 of 5). Confirmation is keyed by temporary track and wrist side;
 losing the track or wrist resets it. Raw phone boxes keep their class, bbox, and confidence; the
 confirmation is additional metadata. The rule ignores unconfirmed phones.
+
+When several people are within reach of one phone, the first owner is the person with the nearest
+wrist. The phone then stays with that person while it is within 0.15 person heights of their wrist
+(about a hand's length). Someone else takes over only when they are nearer and the phone has left the
+owner's hand for `confirmation_window` consecutive sightings. An undetected phone keeps its owner for `owner_memory_frames` processed phone frames; `0` turns this off.
 
 The phone pass is selected by `perception.phone_detection.mode`:
 

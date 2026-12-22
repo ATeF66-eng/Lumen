@@ -43,7 +43,7 @@ class PhoneUseRule:
     """Observe confirmed phones near visible wrist keypoints of tracked persons."""
 
     rule_id = "possible_phone_use"
-    rule_version = "2.0"
+    rule_version = "2.1"
 
     def __init__(
         self,
@@ -57,11 +57,18 @@ class PhoneUseRule:
             raise ValueError("fps must be positive")
         self._config = config
         self._phone_classes = tuple(phone_classes)
+        # A hand or a turn of the body often hides the phone briefly. Misses up to the tolerance
+        # neither restart the persistence timer nor close an open candidate. Explicit frame counts win.
+        gap_frames = math.floor(config.gap_tolerance_s * fps + 1e-9)
         self._policy = LifecyclePolicy(
             debounce_frames=debounce_frames_for_seconds(config.persistence_s, fps),
-            hysteresis_frames=config.hysteresis_frames,
+            hysteresis_frames=(
+                gap_frames + 1 if config.hysteresis_frames is None else config.hysteresis_frames
+            ),
             cooldown_s=config.cooldown_s,
-            debounce_gap_frames=config.debounce_gap_frames,
+            debounce_gap_frames=(
+                gap_frames if config.debounce_gap_frames is None else config.debounce_gap_frames
+            ),
         )
 
     def observe(
@@ -180,8 +187,9 @@ class PhoneUseRule:
             params={
                 "persistence_s": self._config.persistence_s,
                 "debounce_frames": self._policy.debounce_frames,
-                "debounce_gap_frames": self._config.debounce_gap_frames,
-                "hysteresis_frames": self._config.hysteresis_frames,
+                "gap_tolerance_s": self._config.gap_tolerance_s,
+                "debounce_gap_frames": self._policy.debounce_gap_frames,
+                "hysteresis_frames": self._policy.hysteresis_frames,
                 "upper_body_min_fraction": self._config.upper_body_min_fraction,
                 "upper_body_max_fraction": self._config.upper_body_max_fraction,
                 "wrist_distance_person_heights": self._config.wrist_distance_person_heights,

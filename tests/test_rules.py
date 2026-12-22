@@ -259,7 +259,9 @@ def test_phone_rule_needs_pose_keypoints() -> None:
 
 
 def test_phone_persistence_opens_and_closes_an_event() -> None:
-    rule = PhoneUseRule(PhoneUseConfig(persistence_s=1.0, cooldown_s=0.0), fps=5.0)
+    rule = PhoneUseRule(
+        PhoneUseConfig(persistence_s=1.0, cooldown_s=0.0, gap_tolerance_s=0.0), fps=5.0
+    )
     engine = make_engine()
     frame = make_frame(detections=[make_person(), make_phone()], keypoints=[make_pose()])
 
@@ -283,6 +285,36 @@ def test_phone_persistence_opens_and_closes_an_event() -> None:
     assert event.end_video_time_s == pytest.approx(1.2)
     assert event.confidence == pytest.approx(0.8)
     assert event.evidence.clip_path is None
+
+
+def test_phone_rule_bridges_gaps_up_to_the_default_tolerance() -> None:
+    rule = PhoneUseRule(PhoneUseConfig(persistence_s=1.0, cooldown_s=0.0), fps=5.0)
+    engine = make_engine()
+    frame = make_frame(detections=[make_person(), make_phone()], keypoints=[make_pose()])
+
+    # Five missed frames (1 s) neither restart persistence nor close the open event.
+    pattern = [True] * 3 + [False] * 5 + [True] * 3 + [False] * 5 + [True] + [False] * 5
+    opened, closed = [], []
+    for index, seen in enumerate(pattern):
+        update = engine.update(rule.observe(frame) if seen else [], index * 0.2)
+        opened.extend(update.opened)
+        closed.extend(update.closed)
+    assert len(opened) == 1
+    assert closed == []
+
+    closed = list(engine.update([], len(pattern) * 0.2).closed)
+    assert len(closed) == 1
+    assert closed[0].start_video_time_s == pytest.approx(0.0)
+    assert closed[0].end_video_time_s == pytest.approx(3.2)
+
+
+def test_phone_rule_restarts_persistence_after_a_longer_gap() -> None:
+    rule = PhoneUseRule(PhoneUseConfig(persistence_s=1.0, cooldown_s=0.0), fps=5.0)
+    engine = make_engine()
+    frame = make_frame(detections=[make_person(), make_phone()], keypoints=[make_pose()])
+
+    for index, seen in enumerate([True] * 4 + [False] * 6 + [True] * 4):
+        assert engine.update(rule.observe(frame) if seen else [], index * 0.2).opened == ()
 
 
 def test_phone_rule_supports_gap_tolerance_and_ear_level_band() -> None:

@@ -225,6 +225,7 @@ class PhoneDetectionConfig(_ConfigModel):
     hand_roi_confidence: float = Field(default=0.20, ge=0.0, le=1.0)
     confirmation_hits: int = Field(default=3, ge=1)
     confirmation_window: int = Field(default=5, ge=1)
+    owner_memory_frames: int = Field(default=30, ge=0)
     min_phone_height_ratio: float = Field(default=0.02, gt=0.0, le=1.0)
     max_phone_height_ratio: float = Field(default=0.40, gt=0.0, le=1.0)
     nms_iou: float = Field(default=0.5, ge=0.0, le=1.0)
@@ -429,8 +430,10 @@ class PhoneUseConfig(_ConfigModel):
     wrist_distance_person_heights: float = Field(default=0.35, gt=0.0)
     min_wrist_visibility: float = Field(default=0.5, ge=0.0, le=1.0)
     cooldown_s: float = Field(default=30.0, ge=0.0)
-    hysteresis_frames: int = Field(default=1, ge=1)
-    debounce_gap_frames: int = Field(default=0, ge=0)
+    gap_tolerance_s: float = Field(default=1.0, ge=0.0, allow_inf_nan=False)
+    # Explicit frame counts override the time-based tolerance.
+    hysteresis_frames: int | None = Field(default=None, ge=1)
+    debounce_gap_frames: int | None = Field(default=None, ge=0)
     upper_body_min_fraction: float = Field(default=0.15, ge=0.0, le=1.0)
     upper_body_max_fraction: float = Field(default=0.75, ge=0.0, le=1.0)
 

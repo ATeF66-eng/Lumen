@@ -160,7 +160,7 @@ def test_windows_upload_and_live_share_the_full_safety_pipeline(
     checkpoints = {
         "detector": "models/crowdhuman_person_yolo11s.pt",
         "pose": "yolo11n-pose.pt",
-        "phone_detection": "models/fpi_phone_yolo11s_v2.pt",
+        "phone_detection": "models/fpi_phone_yolo11s_v7.pt",
         "ppe": "models/ppe_yolo11s.pt",
     }
     (tmp_path / "models").mkdir()

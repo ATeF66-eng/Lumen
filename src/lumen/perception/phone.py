@@ -9,6 +9,9 @@ Confirmation is keyed by temporary person track and wrist side. A raw phone dete
 class name, bbox, and confidence; when it reaches the threshold, a ``PhoneConfirmation`` object is
 attached alongside those raw values. Unconfirmed phones remain raw and are ignored by the
 possible-phone-use rule.
+
+When several people stand around one phone, ownership is remembered across frames so that small
+wrist movements do not pass the phone back and forth between them.
 """
 
 from __future__ import annotations
@@ -303,6 +306,7 @@ class _Association:
     wrist: str
     distance_px: float
     normalized_distance: float
+    center_distance: float
 
 
 def _upper_body_lookalike(
@@ -339,17 +343,22 @@ def _upper_body_lookalike(
     )
 
 
-def nearest_wrist_association(
+def wrist_associations(
     phone_bbox: tuple[float, float, float, float],
     persons: Sequence[Detection],
     keypoints_by_track: Mapping[int, Keypoints],
     *,
     min_visibility: float,
     max_distance_person_heights: float,
-) -> _Association | None:
-    """Associate one phone box to the nearest visible wrist of a tracked person."""
-    best_rank: tuple[float, float, int, str] | None = None
-    best: _Association | None = None
+) -> list[_Association]:
+    """Return every tracked person with a wrist near one phone box, nearest first.
+
+    Wrists that touch the box all have distance zero, so ties are ordered by the distance from the
+    wrist to the center of the phone, never by track number alone.
+    """
+    center_x = (phone_bbox[0] + phone_bbox[2]) / 2.0
+    center_y = (phone_bbox[1] + phone_bbox[3]) / 2.0
+    associations: list[_Association] = []
     for person in persons:
         if person.class_name != PERSON_CLASS or person.track_id is None:
             continue
@@ -359,26 +368,153 @@ def nearest_wrist_association(
         keypoints = keypoints_by_track.get(person.track_id)
         if keypoints is None:
             continue
-        nearest = _nearest_person_wrist(
-            phone_bbox,
-            visible_wrists(keypoints, min_visibility=min_visibility),
-            height,
-        )
+        wrists = visible_wrists(keypoints, min_visibility=min_visibility)
+        nearest = _nearest_person_wrist(phone_bbox, wrists, height)
         if nearest is None:
             continue
         side, distance, normalized = nearest
         if normalized > max_distance_person_heights:
             continue
-        rank = (normalized, distance, person.track_id, side)
-        if best_rank is None or rank < best_rank:
-            best_rank = rank
-            best = _Association(
+        associations.append(
+            _Association(
                 person=person,
                 wrist=side,
                 distance_px=distance,
                 normalized_distance=normalized,
+                center_distance=min(
+                    math.hypot(wrist.x - center_x, wrist.y - center_y) / height
+                    for _, wrist in wrists
+                    if wrist.x is not None and wrist.y is not None
+                ),
             )
-    return best
+        )
+    return sorted(
+        associations,
+        key=lambda item: (item.normalized_distance, item.center_distance, item.person.track_id),
+    )
+
+
+def nearest_wrist_association(
+    phone_bbox: tuple[float, float, float, float],
+    persons: Sequence[Detection],
+    keypoints_by_track: Mapping[int, Keypoints],
+    *,
+    min_visibility: float,
+    max_distance_person_heights: float,
+) -> _Association | None:
+    """Associate one phone box to the nearest visible wrist of a tracked person."""
+    associations = wrist_associations(
+        phone_bbox,
+        persons,
+        keypoints_by_track,
+        min_visibility=min_visibility,
+        max_distance_person_heights=max_distance_person_heights,
+    )
+    return associations[0] if associations else None
+
+
+@dataclass
+class _OwnedPhone:
+    center: tuple[float, float]
+    owner: int
+    last_seen: int
+    challenger: int | None = None
+    challenger_frames: int = 0
+
+
+class PhoneOwnerTracker:
+    """Remember who holds each phone while several people are within reach of it.
+
+    A phone keeps its owner while it stays within a hand's length of that person's wrist, even when
+    a neighbor's hand comes closer. Someone else takes over only when they are nearer and the phone
+    has left the owner's hand for ``switch_frames`` consecutive sightings. ``memory_frames`` is the
+    number of processed phone frames a phone may go undetected before its owner is forgotten; zero
+    disables the memory.
+    """
+
+    _MAX_STEP_PERSON_HEIGHTS = 0.12
+    # Hand length (about 0.11 of body height) plus half a phone.
+    _IN_HAND_PERSON_HEIGHTS = 0.15
+
+    def __init__(self, *, memory_frames: int, switch_frames: int) -> None:
+        """Create an empty tracker for one camera run."""
+        if memory_frames < 0 or switch_frames < 1:
+            raise ValueError("memory_frames must be non-negative and switch_frames positive")
+        self._memory_frames = memory_frames
+        self._switch_frames = switch_frames
+        self._frame = 0
+        self._phones: list[_OwnedPhone] = []
+
+    def assign(
+        self,
+        boxes: Sequence[tuple[float, float, float, float]],
+        options: Sequence[Sequence[_Association]],
+    ) -> list[_Association | None]:
+        """Choose one owner per phone box from its nearest-first association options."""
+        self._frame += 1
+        self._phones = [
+            phone
+            for phone in self._phones
+            if self._frame - phone.last_seen <= self._memory_frames + 1
+        ]
+        centers = [((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0) for box in boxes]
+        pairs = []
+        for index, choices in enumerate(options):
+            if not choices:
+                continue
+            height = max(item.person.bbox[3] - item.person.bbox[1] for item in choices)
+            for number, phone in enumerate(self._phones):
+                step = math.dist(centers[index], phone.center) / height
+                if step <= self._MAX_STEP_PERSON_HEIGHTS:
+                    pairs.append((step, index, number))
+        matched: dict[int, _OwnedPhone] = {}
+        used: set[int] = set()
+        for _, index, number in sorted(pairs):
+            if index not in matched and number not in used:
+                matched[index] = self._phones[number]
+                used.add(number)
+
+        chosen: list[_Association | None] = []
+        for index, choices in enumerate(options):
+            if not choices:
+                chosen.append(None)
+                continue
+            phone = matched.get(index)
+            if phone is None:
+                selected = choices[0]
+                if self._memory_frames:
+                    self._phones.append(
+                        _OwnedPhone(centers[index], selected.person.track_id or 0, self._frame)
+                    )
+            else:
+                selected = self._keep_or_switch(phone, choices)
+                phone.center = centers[index]
+                phone.last_seen = self._frame
+            chosen.append(selected)
+        return chosen
+
+    def _keep_or_switch(
+        self, phone: _OwnedPhone, choices: Sequence[_Association]
+    ) -> _Association | None:
+        current = next((item for item in choices if item.person.track_id == phone.owner), None)
+        closest = min(choices, key=lambda item: (item.center_distance, item.person.track_id))
+        if current is not None and (
+            closest is current or current.center_distance <= self._IN_HAND_PERSON_HEIGHTS
+        ):
+            phone.challenger = None
+            phone.challenger_frames = 0
+            return current
+        if phone.challenger != closest.person.track_id:
+            phone.challenger = closest.person.track_id
+            phone.challenger_frames = 0
+        phone.challenger_frames += 1
+        if phone.challenger_frames < self._switch_frames:
+            # While the owner's wrist is hidden, the phone belongs to nobody, not to a neighbor.
+            return current
+        phone.owner = closest.person.track_id or 0
+        phone.challenger = None
+        phone.challenger_frames = 0
+        return closest
 
 
 class PhoneConfirmationTracker:
@@ -459,6 +595,10 @@ class PhoneDetectionStage:
         self._tracker = PhoneConfirmationTracker(
             hits=config.confirmation_hits,
             window=config.confirmation_window,
+        )
+        self._owners = PhoneOwnerTracker(
+            memory_frames=config.owner_memory_frames,
+            switch_frames=config.confirmation_window,
         )
         self._has_dedicated_detector = phone_detector is not None
         backend_source = phone_detector if phone_detector is not None else detector
@@ -794,49 +934,39 @@ class PhoneDetectionStage:
         enriched: list[_PhoneCandidate] = []
         best_by_key: dict[PhoneKey, _PhoneCandidate] = {}
 
-        for candidate in candidates:
-            person = candidate.person
-            wrist = candidate.wrist
-            distance = candidate.distance_px
-            normalized = candidate.normalized_distance
-            if person is None or wrist is None:
-                association = nearest_wrist_association(
+        options = [
+            [
+                item
+                for item in wrist_associations(
                     candidate.detection.bbox,
                     persons,
                     keypoints_by_track,
                     min_visibility=self._wrist_visibility,
                     max_distance_person_heights=self._wrist_distance,
                 )
-                if association is None:
-                    enriched.append(candidate)
-                    continue
-                person = association.person
-                wrist = association.wrist
-                distance = association.distance_px
-                normalized = association.normalized_distance
+                if phone_size_plausible(
+                    candidate.detection.bbox,
+                    item.person.bbox,
+                    min_height_ratio=self._config.min_phone_height_ratio,
+                    max_height_ratio=self._config.max_phone_height_ratio,
+                )
+            ]
+            for candidate in candidates
+        ]
+        owners = self._owners.assign([item.detection.bbox for item in candidates], options)
 
-            if person.track_id is None:  # pragma: no cover - filtered above
-                enriched.append(candidate)
+        for candidate, association in zip(candidates, owners, strict=True):
+            if association is None or association.person.track_id is None:
+                enriched.append(replace(candidate, person=None, wrist=None))
                 continue
-            key = (person.track_id, wrist)
-            if key not in active_keys:
-                enriched.append(candidate)
-                continue
-            if not phone_size_plausible(
-                candidate.detection.bbox,
-                person.bbox,
-                min_height_ratio=self._config.min_phone_height_ratio,
-                max_height_ratio=self._config.max_phone_height_ratio,
-            ):
-                enriched.append(candidate)
-                continue
-
+            person = association.person
+            key = (association.person.track_id, association.wrist)
             value = replace(
                 candidate,
                 person=person,
-                wrist=wrist,
-                distance_px=distance,
-                normalized_distance=normalized,
+                wrist=association.wrist,
+                distance_px=association.distance_px,
+                normalized_distance=association.normalized_distance,
             )
             enriched.append(value)
             tracker_key = (person.track_id, "track") if self._config.confirm_per_track else key
@@ -930,6 +1060,7 @@ class PhoneDetectionStage:
 __all__ = [
     "PhoneConfirmationTracker",
     "PhoneDetectionStage",
+    "PhoneOwnerTracker",
     "ResolvedPhoneMode",
     "hand_roi_region",
     "nearest_wrist_association",
@@ -941,4 +1072,5 @@ __all__ = [
     "tile_regions",
     "translate_detection",
     "visible_wrists",
+    "wrist_associations",
 ]

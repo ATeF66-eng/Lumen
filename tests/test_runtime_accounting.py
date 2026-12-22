@@ -660,5 +660,5 @@ def test_phone_association_confirmation_and_candidate(run_case, config_payload):
     assert target.runtime_counts["rule_matches"] == 2
     assert target.candidate_count == 1
     (candidate,) = manifest.rule_coverage.finalized_candidates
-    assert (candidate.rule_id, candidate.rule_version) == ("possible_phone_use", "2.0")
+    assert (candidate.rule_id, candidate.rule_version) == ("possible_phone_use", "2.1")
     assert [target.target_id for target in candidate.targets] == ["cam01"]

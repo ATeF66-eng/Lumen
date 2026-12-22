@@ -11,6 +11,8 @@ from lumen.perception.fake import FAKE_DETECTOR_MODEL, FakeDetector, fake_keypoi
 from lumen.perception.phone import (
     PhoneConfirmationTracker,
     PhoneDetectionStage,
+    PhoneOwnerTracker,
+    _Association,
     hand_roi_region,
     nearest_wrist_association,
     nms_detections,
@@ -20,8 +22,15 @@ from lumen.perception.phone import (
     tile_regions,
     translate_detection,
     visible_wrists,
+    wrist_associations,
 )
-from lumen.schemas import Detection, PhoneConfirmation
+from lumen.schemas import (
+    COCO_KEYPOINT_NAMES,
+    Detection,
+    Keypoint,
+    Keypoints,
+    PhoneConfirmation,
+)
 
 
 def phone(
@@ -557,3 +566,91 @@ def test_person_upper_stage_runs_one_crop_per_tracked_person_and_confirms() -> N
     assert confirmed.mode == "person_upper"
     assert confirmed.person_track_id == 1
     assert confirmed.hits == 3
+
+
+def _reach(track_id: int, center_distance: float) -> _Association:
+    return _Association(
+        person=Detection(
+            class_name="person",
+            class_id=0,
+            confidence=0.9,
+            bbox=(0.0, 0.0, 100.0, 200.0),
+            track_id=track_id,
+            model=FAKE_DETECTOR_MODEL,
+        ),
+        wrist="left",
+        distance_px=0.0,
+        normalized_distance=0.0,
+        center_distance=center_distance,
+    )
+
+
+def _owner(tracker: PhoneOwnerTracker, *options: _Association, x: float = 50.0) -> int | None:
+    selected = tracker.assign([(x, 50.0, x + 10.0, 60.0)], [list(options)])[0]
+    return None if selected is None else selected.person.track_id
+
+
+def test_touching_wrists_are_ranked_by_phone_center_not_track_number() -> None:
+    people = [_reach(track, 0.0).person for track in (1, 2)]
+    poses = {
+        track: Keypoints(
+            track_id=track,
+            points=[
+                Keypoint(name=name, x=x, y=55.0, visibility=0.9 if name == "left_wrist" else 0.0)
+                for name in COCO_KEYPOINT_NAMES
+            ],
+            model=FAKE_DETECTOR_MODEL,
+        )
+        for track, x in ((1, 59.0), (2, 54.0))
+    }
+    result = wrist_associations(
+        (50.0, 50.0, 60.0, 60.0),
+        people,
+        poses,
+        min_visibility=0.5,
+        max_distance_person_heights=0.35,
+    )
+    assert [item.person.track_id for item in result] == [2, 1]
+
+
+def test_phone_owner_survives_jitter_and_missed_detections() -> None:
+    tracker = PhoneOwnerTracker(memory_frames=3, switch_frames=3)
+    assert _owner(tracker, _reach(2, 0.02), _reach(1, 0.04)) == 2
+    assert _owner(tracker, _reach(1, 0.02), _reach(2, 0.05)) == 2
+    for _ in range(3):
+        tracker.assign([], [])
+    assert _owner(tracker, _reach(1, 0.02), _reach(2, 0.05)) == 2
+    for _ in range(4):
+        tracker.assign([], [])
+    assert _owner(tracker, _reach(1, 0.02), _reach(2, 0.05)) == 1
+
+
+def test_neighbor_hand_nearby_does_not_take_a_phone_still_in_the_owners_hand() -> None:
+    tracker = PhoneOwnerTracker(memory_frames=3, switch_frames=3)
+    assert _owner(tracker, _reach(2, 0.04), _reach(1, 0.06)) == 2
+    assert {_owner(tracker, _reach(1, 0.02), _reach(2, 0.12)) for _ in range(10)} == {2}
+
+
+def test_phone_owner_changes_only_after_a_sustained_handover() -> None:
+    tracker = PhoneOwnerTracker(memory_frames=3, switch_frames=3)
+    assert _owner(tracker, _reach(2, 0.02)) == 2
+    closer = (_reach(1, 0.01), _reach(2, 0.20))
+    assert [_owner(tracker, *closer) for _ in range(3)] == [2, 2, 1]
+
+
+def test_hidden_owner_wrist_does_not_give_the_phone_to_a_neighbor() -> None:
+    tracker = PhoneOwnerTracker(memory_frames=3, switch_frames=3)
+    assert _owner(tracker, _reach(2, 0.02)) == 2
+    assert _owner(tracker, _reach(1, 0.10)) is None
+    assert _owner(tracker, _reach(2, 0.02), _reach(1, 0.10)) == 2
+    assert [_owner(tracker, _reach(1, 0.10)) for _ in range(3)] == [None, None, 1]
+
+
+def test_two_phones_keep_separate_owners_and_a_distant_phone_is_new() -> None:
+    tracker = PhoneOwnerTracker(memory_frames=3, switch_frames=3)
+    boxes = [(50.0, 50.0, 60.0, 60.0), (150.0, 50.0, 160.0, 60.0)]
+    first = tracker.assign(boxes, [[_reach(1, 0.0)], [_reach(2, 0.0)]])
+    second = tracker.assign(boxes[::-1], [[_reach(2, 0.0)], [_reach(1, 0.0)]])
+    assert [item.person.track_id for item in first if item] == [1, 2]
+    assert [item.person.track_id for item in second if item] == [2, 1]
+    assert _owner(tracker, _reach(3, 0.0), x=400.0) == 3
