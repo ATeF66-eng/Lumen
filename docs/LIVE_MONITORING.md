@@ -2,6 +2,12 @@
 
 The host worker reads one V4L2 camera on CUDA and sends annotated MJPEG to the HTTPS Dashboard. Live Monitoring uses the same detector, tracker, pose pipeline, safety rules, and privacy settings as recorded ingestion. The worker keeps one capture frame and one rendered JPEG in memory for streaming. Live run segments cap the lifetime of rule, motion, and track state, and track IDs may change at a segment boundary.
 
+This guide covers the V4L2 worker. The [local Windows USB pilot](DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform)
+uses DirectShow, loads the dedicated phone and PPE models alongside people and pose, and shows
+unconfirmed phone detections as **Phone candidates**. Head blur is outside the MVP business
+requirements and is off in that local pilot. The V4L2 setup below uses the standard CLI profile,
+which enables head blur.
+
 ## Local setup
 
 1. Stage YOLO weights outside the checkout. For local review, copy `/app/yolo11n.pt` and `/app/yolo11n-pose.pt` from the Dashboard container with `docker cp` and compare the host and container SHA-256 hashes.
@@ -106,4 +112,8 @@ Visible-change interval P95 dropped from 167.1 to 100.5 ms. Median worker CPU ro
 
 The V4L2 capture thread already runs independently and owns one latest-frame slot. The live reader samples that slot and uses the host monotonic timestamp taken after each successful camera read. The renderer uses detections and head masks computed for that same frame, then publishes one JPEG to a separate latest-frame slot. This keeps the capture-to-annotation relationship intact even when viewers skip JPEGs.
 
-A camera-native preview would need a privacy decision for every frame it sends, including frames between full AI samples. A face can enter on an intermediate frame and move outside the previous mask. A bounded delay can make motion interpolation possible between known samples. New arrivals and occlusions still require current-frame redaction or conservative masking. A viable prototype would preserve capture sequence and generation in both paths and use a bounded deadline for overlays. For uncertain or late results it could repeat the last protected JPEG or show a protected placeholder. Repeating the last JPEG leaves the displayed image static. The current route continues to publish the same-frame privacy-processed output only.
+For a deployment that requires head blur, a camera-native preview would need a rendering decision
+for every frame it sends, including frames between full AI samples. A face can enter on an
+intermediate frame and move outside the previous mask. A bounded delay could allow interpolation
+between known samples. New arrivals and occlusions would still require current-frame redaction or
+conservative masking. The current route publishes the rendered output from the same AI sample.

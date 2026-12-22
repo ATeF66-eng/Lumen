@@ -29,6 +29,9 @@ Strategy remains **"Vision wide, MVP narrow"**: validate an explainable, privacy
 - **No safety-rated machine control:** Vision candidates never replace physical E-stops, light curtains, or PLC interlocks.
 - **Pixel polygons vs. ground-plane coordinates (§5 Clarification):** Phase 1 uses **static-camera native-pixel polygons** (`lumen zones draw`) rather than 3D world coordinates. Perspective/homography and multi-view fusion belong to **Phase 3** after camera mounts and calibration are standardized.
 - **Phase 1 non-claims:** No face recognition, no cross-camera re-identification, no audio capture, no automated productivity metrics, and no unvalidated 3D reconstruction.
+- **Evidence in the MVP:** Head blur is outside the business acceptance criteria. The authenticated
+  local Windows pilot uses clear preview and evidence. Hosted dashboard deployments retain their
+  rendering policy. Evidence access and retention follow site policy. See [Privacy and safety](PRIVACY.md#4-evidence-and-head-blur).
 
 ---
 

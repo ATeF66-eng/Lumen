@@ -62,7 +62,7 @@ downloaded automatically.
 ## D-006 - Head blur defaults on
 
 - Date: 2026-11-29
-- Status: accepted
+- Status: superseded by [D-051](#d-051---head-blur-is-deployment-specific)
 
 All rendered video and evidence clips blur heads by default. Pose head keypoints are used when
 visible; otherwise the top fraction of the person bbox is blurred. The blur is configurable but
@@ -229,8 +229,8 @@ updates keyframes on frames where the event is actually active.
 
 Each event gets one H.264 MP4 clip with the configured pre-roll and post-roll at the effective
 processing FPS, plus up to three JPEG keyframes: first active, peak-confidence active, and last
-active, deduplicated by time. Clips are rendered from a raw-frame ring buffer through the same
-blur/annotation policy as the annotated video, so pre-roll frames cannot leak unblurred heads.
+active, deduplicated by time. Clips are rendered from a raw-frame ring buffer using the configured
+evidence annotation policy. It applies to pre-roll, the active interval, and post-roll.
 Evidence paths are run-relative and validated without `..`. Evidence is written for human review;
 it is not a face or identity dataset, and no cross-camera linkage is stored.
 
@@ -729,3 +729,14 @@ write controls. Uploads, review decisions, database maintenance, and zone writes
 remain gated behind `LUMEN_DASHBOARD_PASSWORD` in the full container deployment
 (D-049). The Render service and disk were removed to stop charges; the checked-in
 `render.yaml` remains an optional full-dashboard template.
+
+## D-051 - Head blur is deployment-specific
+
+- Status: accepted
+
+Head blur was removed from the MVP business plan and acceptance criteria. The authenticated
+local Windows pilot leaves it off for preview, new recordings, clips, and keyframes. Local
+uploads offer it as an option and default to off. The standard CLI profile enables it, and
+hosted dashboard deployments enforce it on operational video produced by the dashboard.
+Evidence may show identifiable workers and remains subject to camera access and site retention
+rules. See [Privacy and safety](docs/PRIVACY.md#4-evidence-and-head-blur).

@@ -95,7 +95,7 @@ The rest of this guide deploys the full review dashboard in a container.
 | `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable without the required companions fails closed. |
 | `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. Remove it after the first successful start; existing users are never overwritten or reset. |
 | `LUMEN_DASHBOARD_PASSWORD` | unset | Legacy local-only shared password. Do not use in production/container profiles; it is rejected alongside RBAC there and provides no per-user identity or audit attribution. |
-| `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Keep head blur mandatory |
+| `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Lock head blur on for the hosted dashboard |
 | `MAX_UPLOAD_MB` | `200` | Streamlit upload limit |
 | `YOLO_CONFIG_DIR` | `/data/ultralytics` | Ultralytics settings |
 | `PORT` | set by the platform | HTTP port; the entrypoint honors it |
@@ -338,6 +338,8 @@ copy of the pilot database and a separate output directory when validating an up
 
 Live Monitoring and the **Full safety pipeline (person, pose, phone, PPE)** option in
 Upload & Run both load [`configs/windows_usb.yaml`](../configs/windows_usb.yaml).
+The overlay counts unconfirmed detections under **Phone candidates**. A tagged person can also
+show **Phone** after wrist confirmation. An alert requires the rule's persistence threshold.
 The pipeline records phone-use and missing-helmet or missing-vest candidates for review.
 For an uploaded clip, select its zone file under **Zones YAML override**. For a fixed USB
 camera, stop live detection, then open **Draw Zones → Live camera** as Admin. Select the device,
@@ -361,8 +363,9 @@ Windows device endpoint. Assign it using `lumen auth set-camera-grants <user> --
 A reviewer can view the assigned cameras, open their evidence, and record review decisions.
 The account has no camera access until a grant is assigned.
 
-The local Windows pilot displays annotated frames without head blur and saves new recordings
-and evidence with the same setting. Once the run saves, open its candidates in
+The MVP business plan no longer requires head blur. The local Windows pilot displays annotated frames
+without head blur and saves new recordings and evidence with the same setting. The hosted dashboard
+enforces its own rendering policy. Once the local run saves, open its candidates in
 **Events & Review** to see the evidence clips and keyframes. Two event clips can record at
 once. Candidates that open while both recorders are occupied include an evidence capacity note.
 Capture, playback, and database records use the selected camera ID.

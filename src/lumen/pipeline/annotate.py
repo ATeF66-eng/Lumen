@@ -145,16 +145,24 @@ def _hud_lines(frame: FrameResult, *, compact: bool = False) -> list[str]:
     ]
 
 
-def _draw_hud(frame: FrameResult, rendered: np.ndarray, *, compact: bool = False) -> None:
+def _draw_hud(
+    frame: FrameResult,
+    rendered: np.ndarray,
+    *,
+    compact: bool = False,
+    phone_candidates: int = 0,
+) -> None:
     width = rendered.shape[1]
     base_scale = 0.42 if compact else 0.45
     scale = max(base_scale, min(0.85 if compact else 1.0, width / 1280.0))
     font = cv2.FONT_HERSHEY_SIMPLEX
     thickness = max(1, int(round(scale * 1.8)))
     lines = _hud_lines(frame, compact=compact)
+    if phone_candidates:
+        lines.append(f"Phone candidates: {phone_candidates}")
     sizes = [cv2.getTextSize(line, font, scale, thickness)[0] for line in lines]
     box_width = max(size[0] for size in sizes) + 12
-    box_height = sum(size[1] for size in sizes) + (12 if compact else 18)
+    box_height = sum(size[1] for size in sizes) + 12 + 8 * (len(sizes) - 1)
     cv2.rectangle(rendered, (6, 6), (6 + box_width, 6 + box_height), (20, 20, 20), cv2.FILLED)
     y = 6 + sizes[0][1] + 6
     for line, size in zip(lines, sizes, strict=True):
@@ -253,6 +261,7 @@ def annotate_frame(
     ``apply_to_evidence`` setting through this argument. When ``zones`` has enabled polygons, each
     zone and person box renders green while a person foot point is inside a zone and red otherwise.
     Person-only overlays attach missing PPE and confirmed phones to each person's label.
+    When enabled, unconfirmed phones appear as a frame-wide count.
     """
     should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
     rendered = (
@@ -337,5 +346,11 @@ def annotate_frame(
             color,
             label_scale,
         )
-    _draw_hud(frame_result, rendered, compact=compact_overlay)
+    phone_candidates = 0
+    if person_only_overlay and draw_unconfirmed_phones:
+        phone_candidates = sum(
+            det.class_name in _PHONE_CLASSES and det.phone_confirmation is None
+            for det in frame_result.detections
+        )
+    _draw_hud(frame_result, rendered, compact=compact_overlay, phone_candidates=phone_candidates)
     return rendered

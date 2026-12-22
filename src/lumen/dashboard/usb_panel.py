@@ -107,6 +107,7 @@ def _admin_controls(account: AuthContext) -> None:
     st.caption(
         f"Live detections appear on the video. The test saves after {RUN_SECONDS} seconds or when stopped."
     )
+    st.caption("Phone candidates appear immediately. Phone-use alerts require a sustained match near a hand.")
 
 
 @st.fragment(run_every=0.5)

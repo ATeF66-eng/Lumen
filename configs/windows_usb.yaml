@@ -120,6 +120,7 @@ evidence:
 output:
   annotated_video: true
   person_only_overlay: true
+  draw_unconfirmed_phones: true
   compact_overlay: true
   write_jsonl: true
   write_db: true

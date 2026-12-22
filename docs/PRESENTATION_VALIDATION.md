@@ -43,7 +43,7 @@ All four `cam01` runs had zero candidates. Two used the real models. Their saved
 Use an approved recording in an isolated local workspace. This procedure processes the video and writes a new artifact directory. It was documented without executing a new analysis on the review data.
 
 1. Use the source for one of the real-model runs above. The shorter source is the original uploaded clip ending in `6921181-hd_1280_720_24fps.mp4`. Use its native 1280×720 frame. In Draw Zones, define an enabled zone for `cam01` where a visible, consistently tracked person actually crosses into the area and remains inside for at least three sampled frames. Enable entry observations for the zone. Save its validated YAML in the isolated workspace as `zones.yaml`. Do not use the repository's sample polygons as site geometry.
-2. Copy `configs/default.yaml` to `profile.yaml` in that workspace. For a controlled entry-rule check, retain real YOLO11 person detection, ByteTrack, YOLO11 pose, and video/evidence head blur. Apply the following settings to the copy. Keep the checked-in entry debounce and sampling rate. Resolve the detector and pose weights to the locally approved checkpoints.
+2. Copy `configs/default.yaml` to `profile.yaml` in that workspace. For this controlled entry-rule check, retain real YOLO11 person detection, ByteTrack, YOLO11 pose, and the profile's head blur to exercise the renderer. Head blur is outside the local Windows MVP acceptance criteria. Apply the following settings to the copy. Keep the checked-in entry debounce and sampling rate. Resolve the detector and pose weights to the locally approved checkpoints.
 
    ```yaml
    context:

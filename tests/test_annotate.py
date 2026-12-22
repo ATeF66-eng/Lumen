@@ -304,7 +304,20 @@ def test_person_only_overlay_keeps_outer_boxes_and_short_status_labels(
     assert rendered[80, 85].tolist() == rendered[80, 225].tolist() == [0, 200, 0]
     assert not rendered[90:210, 41:124].any()
     assert not rendered[90:210, 181:269].any()
-    assert {text for text, (_, y) in labels if 40 < y < 80} == {"#1 | No helmet | Phone", "#2"}
+    assert {text for text, (_, y) in labels if text.startswith("#") and 40 < y < 80} == {
+        "#1 | No helmet | Phone", "#2",
+    }
+    assert [text for text, _ in labels if text.startswith("Phone candidates")] == [
+        "Phone candidates: 1",
+    ]
+
+    labels.clear()
+    annotate_frame(
+        frame, result, HeadBlurConfig(enabled=False),
+        person_only_overlay=True, compact_overlay=True, draw_unconfirmed_phones=False,
+    )
+    assert not any(text.startswith("Phone candidates") for text, _ in labels)
+    assert any(text == "#1 | No helmet | Phone" for text, _ in labels)
 
 
 def test_annotate_frame_highlights_restricted_zones_distinctly() -> None:

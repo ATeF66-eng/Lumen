@@ -376,8 +376,8 @@ no key exists and phones stay unconfirmed.
 
 Input: native frame, `FrameResult`, head-blur config. Output: rendered native frame or H.264 MP4.
 
-Head blur uses visible face keypoints when pose is available and otherwise falls back to the top
-fraction of each person box. It runs before boxes and labels are drawn. Labels show temporary
+When enabled, head blur uses visible face keypoints when pose is available and otherwise falls
+back to the top fraction of each person box. It runs before boxes and labels are drawn. Labels show temporary
 track id, class, and detector confidence; the HUD shows camera, video time, the wall-clock
 timestamp or an explicit "unavailable" line, and `People in frame: N` from that frame's person
 detections. Annotated video is encoded at the effective processing FPS, so playback duration
@@ -544,7 +544,7 @@ Input: raw native frames, `FrameResult` records, opened/active event ids, and a 
 Output: H.264 clips, JPEG keyframes, and `EventEvidence` metadata.
 
 A ring buffer keeps the configured pre-roll. Clips are rendered through the supplied callback
-(head blur and boxes) and include post-roll after the event closes. Keyframes are the first,
+(configured head blur and boxes) and include post-roll after the event closes. Keyframes are the first,
 peak-confidence, and last active frames, deduplicated by time. `finalize()` and `close()` are
 idempotent; events still open at EOF still get a clip. Evidence paths are run-relative and reject
 `..`. The buffer covers only the configured pre-roll: when a rule's debounce is longer than the
@@ -735,9 +735,9 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 
 - No face recognition, face embeddings, face crops, audio, or cross-camera re-identification.
 - Track IDs are temporary, per-camera, and reset per run.
-- Head blur is on by default for all rendered video and evidence clips. It uses visible face
-  keypoints when available and runs before boxes, labels, or HUD text are drawn, so the underlying
-  head pixels are not recoverable from the rendered output.
+- Head blur follows the profile and deployment. The standard CLI profile enables it. The local
+  Windows pilot and local dashboard uploads default to clear footage. Hosted dashboard deployments
+  enforce head blur for operational video produced by the dashboard. See [Privacy and safety](PRIVACY.md#4-evidence-and-head-blur).
 - Movement features describe temporary tracks, not people; they are not worker scores,
   productivity metrics, or intent inference.
 - No worker scoring, productivity metrics, intent inference, or machine/safety integration.

@@ -178,6 +178,7 @@ def test_windows_upload_and_live_share_the_full_safety_pipeline(
         assert uploaded.config.events == live.config.events
         assert uploaded.config.output.person_only_overlay
         assert live.config.output.person_only_overlay
+        assert live.config.output.draw_unconfirmed_phones
         for name, weight in checkpoints.items():
             assert getattr(uploaded.config.perception, name).model == str(tmp_path / weight)
         assert uploaded.config.perception.detector.imgsz == 1024

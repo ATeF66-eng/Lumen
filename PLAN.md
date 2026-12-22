@@ -47,7 +47,7 @@ flowchart LR
     POSE --> CTX
     CTX --> RULES[Rules: zone, phone, absence, inactivity]
     RULES --> ENG[Event engine: debounce, hysteresis, cooldown]
-    ENG --> EVID[Evidence: ring buffer, blur, H.264 clips, keyframes]
+    ENG --> EVID[Evidence: ring buffer, H.264 clips, keyframes]
     ENG --> OUT[JSONL + annotated video + manifest]
     EVID --> STORE[(SQLite / PostgreSQL)]
     OUT --> STORE
@@ -109,8 +109,9 @@ nothing. File modification time and run start time are not used as wall-clock an
 
 - `track_id` is an integer assigned by the tracker, valid only inside one run/camera.
 - No face embeddings, no face crops, no cross-camera matching, no identity table.
-- Head blur is ON by default for annotated video and evidence clips. Pose head keypoints are
-  used when visible; otherwise the top fraction of the person bbox. Configurable, never silently off.
+- The MVP business plan does not require head blur. The local Windows pilot and local uploads
+  default to clear playback and evidence. Uploads can opt in. The standard CLI profile enables
+  head blur, and hosted dashboard deployments enforce it. See [D-051](DECISIONS.md#d-051---head-blur-is-deployment-specific).
 - Evidence clips are video-only. Audio is ignored.
 
 ### 4.5 Event semantics
@@ -179,7 +180,7 @@ implication and a TODO for a legal/license decision.
 | `ingestion.max_inference_width` | 1280 | Keep small-object recall reasonable |
 | `perception.detector` | `yolo11n.pt`, person + cell phone | Fast first backend |
 | `perception.tracker` | ByteTrack, `persist=false` | Built-in, per-run IDs |
-| `perception.pose` | `yolo11n-pose.pt`, enabled | Needed for phone rule and head blur |
+| `perception.pose` | `yolo11n-pose.pt`, enabled | Provides wrist cues for phone use and optional face keypoints for head blur |
 | `perception.features` | enabled, 2 s window, 1 s stride, min 3 frames, 0.5 visibility | Movement cues without guessing |
 | `perception.device` | `auto` -> CUDA if available else CPU | Graceful fallback |
 | `events.zone_entry` | enabled, debounce 3 frames, hysteresis 3, cooldown 10 s | Stable zone events |
@@ -187,7 +188,7 @@ implication and a TODO for a legal/license decision.
 | `events.unexpected_absence` | enabled only for profiles with trusted expected occupancy | No profile -> no event |
 | `events.inactivity_candidate` | disabled | Hard constraint |
 | `evidence.pre_roll` / `post_roll` | 5 s / 8 s | Review context |
-| `evidence.head_blur` | enabled | Privacy |
+| `evidence.head_blur` | enabled in `configs/default.yaml` | Rendering policy varies by deployment and profile |
 | `storage` | SQLite `lumen.db`; `DATABASE_URL` for PostgreSQL | Local-first |
 | `api.auth` | disabled if `LUMEN_API_KEY` unset; warn | Local MVP |
 | `logging` | JSON lines to stderr/file | Structured logs |
@@ -271,8 +272,8 @@ notes.
 
 M2 implementation notes: `frames.jsonl` keeps embedded detections; `detections.jsonl` adds flat
 `DetectionRecord` rows with frame/timestamp context. ByteTrack tracks persons only; cell phones
-remain untracked. The annotated H.264 video is written at the effective processing FPS and applies
-head blur before drawing boxes/labels. YOLO checkpoints report a content-hash version
+remain untracked. The annotated H.264 video is written at the effective processing FPS. When
+enabled, head blur runs before drawing boxes and labels. YOLO checkpoints report a content-hash version
 (`sha256:<12>`) because Ultralytics does not expose a semantic model version; ByteTrack reports
 `version: null`. Pose was added in M6 and appears in manifests only when enabled. The fake backend path is
 `configs/fake.yaml`; a real YOLO smoke run on the synthetic clip also completed, but detection
@@ -489,8 +490,8 @@ Baseline rules for this upgrade:
   explicit approval.
 - No appearance embeddings, face recognition, cross-camera matching, identity storage, audio, or
   worker scoring. Track stitching is motion/position/time only and stays inside one camera.
-- Hand/person crops used for inference are held in memory only. Only the existing head-blurred
-  annotated video and evidence clips may be written.
+- Hand/person crops used for inference are held in memory only. The saved annotated video and
+  evidence follow the profile's rendering policy.
 - Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
   dependency.
 - If a schema changes, bump `schema_version` additively (currently `1.3`) and regenerate
@@ -633,8 +634,8 @@ Acceptance criteria:
   geometry tests cover tile/ROI mapping and NMS merging.
 - Confirmation tests cover below/at N of M, missed frames, and reset on track loss; the rule never
   fires on unconfirmed phones.
-- No hand/person crop file is written in tests or runs; evidence remains the existing head-blurred
-  clips. The phone event explanation contains mode, hits, size, and wrist distance.
+- No hand/person crop file is written in tests or runs. The phone event explanation contains
+  mode, hits, size, and wrist distance.
 - Bench reports phone precision/recall by width bucket when labels exist; otherwise it explicitly
   says the phone labels are missing.
 - `pytest` and `ruff` pass; commit and push.
@@ -780,7 +781,8 @@ weakening privacy or reviewability constraints.
 | CPU throughput | Slow offline runs | 5 FPS sampling, small models, optional CUDA path, report latency |
 | Track ID switches | Fragmented events | Per-camera only, evidence shows IDs, hysteresis/cooldown, document limits |
 | Unknown wall-clock time | Wrong absence windows | Timestamp source on every record; absence requires trusted source |
-| Head blur removes review cues | Harder review | Configurable kernel/fallback; blur only heads; document trade-off |
+| Clear evidence shows identifiable workers | Wider exposure if footage is shared | Apply camera grants, authenticated review, and site retention rules |
+| Head blur obscures review cues | Harder review | Keep the local pilot clear and apply the hosted rendering policy where enforced |
 | YOLO AGPL | Distribution constraints | No LICENSE yet; README/DECISIONS TODO; do not distribute weights |
 | SQLite concurrency | API/dashboard contention | WAL, short transactions; PostgreSQL via DATABASE_URL |
 | Empty repo / push auth | No remote backup | Stop and report auth failure; never request tokens in chat |
@@ -794,7 +796,7 @@ weakening privacy or reviewability constraints.
 3. Classes are person and cell phone only; pose is COCO-17.
 4. Track IDs are temporary, per-camera, reset per run; no re-identification.
 5. Dashboard reads the shared database directly; the API is the integration surface.
-6. Head blur defaults ON for all rendered videos.
+6. Head blur is deployment-specific. See [D-051](DECISIONS.md#d-051---head-blur-is-deployment-specific).
 7. API auth is optional and disabled when `LUMEN_API_KEY` is unset; local use only.
 8. Target FPS defaults to 5; all thresholds are YAML-configurable.
 9. Timestamp anchor policy as in section 4.2.
@@ -942,7 +944,9 @@ Deliverables *(after D0-D4)*:
 
 Deliverables *(after D5)*:
 
-- `docs/REMOTE_ACCESS.md` (with Mermaid edge-vs-cloud diagram) detailing the privacy-preserving split: raw camera streams and full video remain on site (`on-prem edge node`), while only structured event records, head-blurred evidence clips, and blurred keyframes replicate remotely, protected by RBAC API keys / VPN/TLS.
+- `docs/REMOTE_ACCESS.md` (with Mermaid edge-vs-cloud diagram) showing the planned data flow.
+  Raw camera streams and full video stay on site. The remote path carries approved event records,
+  clips, and keyframes under the remote deployment's rendering policy and authenticated transport.
 
 ### D7 - Optional Floor Map Page
 

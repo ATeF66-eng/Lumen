@@ -51,23 +51,27 @@ No `.env`, API keys, tokens, or credentials are committed. The database URL and 
 environment variables. Model weights are never committed.
 
 Phone-only tiled and hand-ROI inference crops, including wrist crops, are created in memory and are
-never written to disk. Runs store only detections, confirmation metadata, events, and the existing
-head-blurred evidence. No appearance embedding, face crop, or identity template is produced by
+never written to disk. Runs store detections, confirmation metadata, events, and the rendered
+evidence. No appearance embedding, face crop, or identity template is produced by
 these passes.
 
 ## 4. Evidence and head blur
 
-Rendered annotated video and evidence clips apply head blur by default:
+The MVP no longer requires head blur. The local Windows pilot leaves it off for live preview,
+new recordings, clips, and keyframes. Local dashboard uploads leave it off by default and offer
+an opt-in. The standard CLI profile (`configs/default.yaml`) enables it for annotated video
+and evidence. Hosted dashboard deployments enforce it for operational video produced by the
+dashboard. See [deployment settings](DEPLOYMENT.md#authentication).
+
+When enabled, the renderer chooses and processes the head region as follows.
 
 - when pose is available, visible face keypoints define the head region;
 - otherwise, the top fraction of each person box (`bbox_top_fraction`, default 0.18) is blurred;
-- blur runs before boxes, labels, and HUD text are drawn, so the rendered output does not contain
-  the unblurred head pixels in that region.
+- blur runs before boxes, labels, and HUD text are drawn.
 
-Head blur reduces identifiability but is not anonymization. Clothing, gait, posture, workstation,
-and context can still identify someone to a viewer. Treat evidence clips as sensitive workplace
-data. Blur can be configured, but disabling it weakens privacy and should be a deliberate local
-decision.
+Evidence is sensitive workplace data. Faces may be visible in clear footage. Clothing, gait,
+posture, workstation, and context can still identify someone when blur is enabled. Existing
+recordings and clips retain the pixels saved when they were created.
 
 ## 5. Review access
 

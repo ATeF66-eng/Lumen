@@ -97,7 +97,7 @@ and pose backends, and prints the output paths. It produces three reviewable can
 is near the worker's visible wrist, and an `unexpected_absence` after the station stays empty. The
 workstation profile declares a stationary task, so the worker standing still never produces an
 `inactivity_candidate`. The demo also writes deterministic pose keypoints and movement feature
-windows. Evidence clips and keyframes are written with head blur applied. The demo run is also
+windows. This synthetic CLI demo writes evidence clips and keyframes with head blur. The demo run is also
 persisted to the database.
 
 Review the demo in a browser (`LUMEN_DEMO_MODE=normal` must remain set in the shell; for
@@ -170,10 +170,8 @@ frames.jsonl      one FrameResult per processed frame, with detections, keypoint
 detections.jsonl  one flat DetectionRecord per detection with frame/timestamp context
 features.jsonl    per-track movement windows (bounds, counts, keypoint metrics, posture)
 events.jsonl      candidate events with lifecycle, rule params, confidence, and evidence refs
-annotated.mp4     H.264 boxes, track IDs, time, and per-frame person count (head blur on by
-                  default; uses compact 1-line HUD and clean zone/person colors when configured:
-                  green inside zone, red outside; unconfirmed phone flickers and inner PPE sub-boxes
-                  are hidden by default via output.draw_unconfirmed_phones / output.draw_ppe_boxes)
+annotated.mp4     H.264 video with boxes, track IDs, time, and per-frame person count.
+                  The profile controls head blur and compact overlays.
 clips/            one H.264 evidence clip per event (pre-roll + event + post-roll;
                   uses the same box/zone overlays)
 keyframes/        first, peak-confidence, and last active frame per event
@@ -293,6 +291,12 @@ fragmentation before and after stitching. `configs/presets/fast.yaml` selects By
 `balanced` selects BoT-SORT, and `accurate` selects BoT-SORT with stitching enabled.
 
 ### Phone detection passes
+
+On Windows, Live Monitoring and Upload & Run's **Full safety pipeline** use the same four-model
+profile for people, pose, phones, and PPE. **Phone candidates** counts unconfirmed phone detections
+on the current frame without drawing extra boxes. A wrist-confirmed detection can add **Phone**
+to a person's label. A **Possible phone use** event also needs to meet the rule's persistence
+threshold. See the [Windows camera setup](docs/DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform).
 
 Phone detection defaults to the existing full-frame detector path. Tiled and hand-ROI modes add a
 phone-only pass after tracking (and after pose association for hand ROI). They target small or
@@ -808,8 +812,9 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 - Alerts are candidates, never conclusions. Event names use words such as
   `possible_phone_use` and `inactivity_candidate`.
 - No face recognition, no cross-camera re-identification, no audio, and no identity storage.
-- Head blur is on by default for rendered video and evidence clips, and uses visible face
-  keypoints when pose is available.
+- The MVP business plan no longer requires head blur. The local Windows pilot leaves it off for
+  live preview, new recordings, and evidence. Local uploads leave it off by default and offer an
+  opt-in. The standard CLI profile enables it, and hosted dashboard deployments enforce it.
 - Movement features are aggregate observations about temporary tracks, never worker scores or
   productivity measures.
 - Standing still is not treated as not working. Inactivity is disabled by default and requires a
