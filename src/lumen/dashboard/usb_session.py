@@ -16,6 +16,7 @@ import numpy as np
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Role
 from lumen.dashboard.usb_camera import LiveDetection
+from lumen.ingestion.latest_frame import LatestFrameBuffer
 from lumen.ingestion.usb_camera import CameraDevice, UsbCapture
 from lumen.ingestion.video import VideoError
 
@@ -38,6 +39,9 @@ class CameraSession:
         self._worker: subprocess.Popen[str] | None = None
         self._idle_timer: Timer | None = None
         self.preview = Preview()
+        # Base64 JPEGs of the current run. Each run gets its own buffer.
+        self.frames: LatestFrameBuffer[str] = LatestFrameBuffer()
+        self.has_video = False
         self.stopping = False
         self.running = False
 
@@ -125,6 +129,9 @@ class CameraSession:
                 self._idle_timer = None
             self.running = True
             self.stopping = False
+            self.frames.close()
+            self.frames = LatestFrameBuffer()
+            self.has_video = False
             self.preview = Preview("Opening camera…", self.preview.model_status, camera_id=device.camera_id)
 
     def _receive(self, worker: subprocess.Popen[str]) -> None:
@@ -141,6 +148,9 @@ class CameraSession:
                                 LiveDetection(**detection) if detection is not None else None,
                                 self.preview.camera_id,
                             )
+                            if detection is not None:
+                                self.frames.publish(detection["jpeg"])
+                                self.has_video = True
         except (OSError, ValueError, KeyError, TypeError):
             logger.exception("Camera preview connection failed")
             with self._lock:
@@ -152,6 +162,7 @@ class CameraSession:
                 if worker is self._worker:
                     self._worker = None
                     self.running = False
+                    self.frames.close()
                     if self._idle_timer is not None:
                         self._idle_timer.cancel()
                         self._idle_timer = None

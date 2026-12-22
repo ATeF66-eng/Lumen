@@ -140,7 +140,7 @@ class YoloDetector:
         # the pipeline then applies the exact per-class threshold before tracking.
         self._confidence = minimum_detection_confidence(config)
         self._iou = config.iou
-        self._imgsz = config.imgsz
+        self._imgsz: int | tuple[int, int] = config.imgsz
         self._max_det = config.max_det
         self.last_inference_pass = InferencePass(False, False)
         self._classes = list(config.classes)
@@ -156,6 +156,7 @@ class YoloDetector:
             self._model = YOLO(config.model)
         except Exception as exc:
             raise PerceptionError(f"could not load detector model {config.model!r}: {exc}") from exc
+        self._runtime: Any = self._model
 
         names = _class_map(self._model.names)
         # Classification checkpoints expose labels but cannot produce detection boxes.
@@ -176,6 +177,7 @@ class YoloDetector:
         self._name_to_class_id = {name: names[name] for name in self._classes}
         self._id_to_name = {index: name for name, index in names.items()}
         path = model_path(self._model, config.model)
+        self._checkpoint = path
         self._model_info = ModelInfo(
             name=path.name if path is not None else Path(config.model).name,
             version=model_content_version(path),
@@ -199,6 +201,29 @@ class YoloDetector:
     def model_info(self) -> ModelInfo:
         """Identity of the loaded YOLO checkpoint."""
         return self._model_info
+
+    @property
+    def checkpoint(self) -> Path | None:
+        """Local weight file, when Ultralytics loaded one."""
+        return self._checkpoint
+
+    @property
+    def device(self) -> str:
+        """Resolved inference device."""
+        return self._device
+
+    @property
+    def uses_cuda(self) -> bool:
+        """Whether half-precision CUDA inference is active, as TensorRT engines require."""
+        return self._half and self._device.startswith("cuda")
+
+    def bind_engine(self, engine: Any, shape: tuple[int, int]) -> None:
+        """Run inference through a compiled engine; class and keypoint metadata stay unchanged."""
+        self._runtime = engine
+        self._imgsz = shape
+        self._model_info = self._model_info.model_copy(
+            update={"device": f"{self._device} (TensorRT FP16)"}
+        )
 
     @property
     def classes(self) -> tuple[str, ...]:
@@ -256,7 +281,7 @@ class YoloDetector:
         *,
         confidence: float,
         class_ids: Sequence[int],
-        imgsz: int,
+        imgsz: int | tuple[int, int],
         max_det: int,
     ) -> list[Detection]:
         self.last_inference_pass = InferencePass(False, False)
@@ -278,7 +303,7 @@ class YoloDetector:
             use_quantize=self._use_quantize,
         )
         self.last_inference_pass = InferencePass(True, False)
-        results = self._model.predict(**predict_args)
+        results = self._runtime.predict(**predict_args)
         if not results:
             return []
         boxes = getattr(results[0], "boxes", None)

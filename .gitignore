@@ -61,3 +61,6 @@ reports/*.md
 Thumbs.db
 .idea/
 .vscode/
+
+# Machine-specific TensorRT engines
+*.engine

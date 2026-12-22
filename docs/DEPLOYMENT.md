@@ -356,8 +356,22 @@ existing users and historical audit records intact. A conflicting identity abort
 The schema migration preserves stored manual track aliases.
 
 Start with `lumen dashboard --port 8516`. The launcher binds to `127.0.0.1`. On Live Monitoring,
-Admin can select a device, read its Camera ID, and start or stop a 90-second run.
-The longer run accommodates the 60-second inactivity window for configured workstations.
+Admin can select a device, read its Camera ID, and start or stop live detection.
+Detection runs until Admin selects **Stop and save**, even if the browser tab is closed.
+Every five minutes the results are saved as a separate run and detection continues. Tracks and
+unfinished candidates restart at each save. If the camera disconnects, the current interval is lost.
+
+Live detection samples up to 15 frames per second and scales the frame-count settings in
+`configs/windows_usb.yaml` so rule timing stays the same in seconds. Uploaded videos keep the
+configured rate. TensorRT engines make the four models faster on the local GPU:
+
+```powershell
+.venv\Scripts\python.exe scripts\build_live_engines.py
+```
+
+Run it once per computer, and again after changing a live model, its input size, the GPU driver or
+TensorRT. Each engine takes about five minutes. A missing or unusable engine falls back to PyTorch,
+and Live Monitoring shows how many of the four engines are active.
 The device ID comes from the Windows capture endpoint. Recheck it after replacing a camera or moving it to a different
 Windows device endpoint. Assign it using `lumen auth set-camera-grants <user> --camera <id>`.
 A reviewer can view the assigned cameras, open their evidence, and record review decisions.

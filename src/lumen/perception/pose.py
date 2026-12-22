@@ -12,6 +12,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -107,7 +108,7 @@ class YoloPoseEstimator:
         self._half = resolve_half(config.half, self._device)
         self._use_quantize = supports_quantize_arg()
         self._confidence = config.confidence
-        self._imgsz = config.imgsz
+        self._imgsz: int | tuple[int, int] = config.imgsz
         self._match_iou = config.match_iou
         self._warned_missing_confidence = False
 
@@ -122,8 +123,10 @@ class YoloPoseEstimator:
             self._model = YOLO(config.model)
         except Exception as exc:
             raise PerceptionError(f"could not load pose model {config.model!r}: {exc}") from exc
+        self._runtime: Any = self._model
 
         path = model_path(self._model, config.model)
+        self._checkpoint = path
         self._model_info = ModelInfo(
             name=path.name if path is not None else Path(config.model).name,
             version=model_content_version(path),
@@ -146,6 +149,29 @@ class YoloPoseEstimator:
     def model_info(self) -> ModelInfo:
         """Identity of the loaded pose checkpoint."""
         return self._model_info
+
+    @property
+    def checkpoint(self) -> Path | None:
+        """Local weight file, when Ultralytics loaded one."""
+        return self._checkpoint
+
+    @property
+    def device(self) -> str:
+        """Resolved inference device."""
+        return self._device
+
+    @property
+    def uses_cuda(self) -> bool:
+        """Whether half-precision CUDA inference is active, as TensorRT engines require."""
+        return self._half and self._device.startswith("cuda")
+
+    def bind_engine(self, engine: Any, shape: tuple[int, int]) -> None:
+        """Run inference through a compiled engine; class and keypoint metadata stay unchanged."""
+        self._runtime = engine
+        self._imgsz = shape
+        self._model_info = self._model_info.model_copy(
+            update={"device": f"{self._device} (TensorRT FP16)"}
+        )
 
     @property
     def keypoint_visibilities(self) -> dict[str, float]:
@@ -186,7 +212,7 @@ class YoloPoseEstimator:
             use_quantize=self._use_quantize,
         )
         self.last_inference_pass = InferencePass(True, False)
-        results = self._model.predict(**predict_args)
+        results = self._runtime.predict(**predict_args)
         if not results:
             return []
         result = results[0]

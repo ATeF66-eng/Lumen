@@ -8,8 +8,9 @@ import streamlit as st
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission, Role
-from lumen.dashboard.auth import enforce_dashboard_auth
-from lumen.dashboard.usb_camera import RUN_SECONDS
+from lumen.dashboard.auth import current_dashboard_session_token, enforce_dashboard_auth
+from lumen.dashboard.usb_camera import SAVE_INTERVAL_SECONDS
+from lumen.dashboard.usb_media import issue_usb_media, render_live_player
 from lumen.dashboard.usb_session import CameraSession
 from lumen.dashboard.usb_worker import STALE_DETECTION_SECONDS
 from lumen.ingestion.usb_camera import list_cameras
@@ -26,7 +27,6 @@ _PREVIEW_STYLE = """
     background: #111b2a;
     color: #e3edf8;
 }
-.lumen-camera img { width: 100%; height: 100%; object-fit: contain; }
 </style>
 """
 
@@ -37,7 +37,7 @@ def _camera_run() -> CameraSession:
     return CameraSession()
 
 
-@st.fragment(run_every=1 / 24)
+@st.fragment(run_every=0.5)
 def _preview() -> None:
     account = enforce_dashboard_auth()
     run = _camera_run()
@@ -48,25 +48,24 @@ def _preview() -> None:
         st.caption("No assigned Windows camera is active.")
         return
     detection = preview.detection
-    source = ""
-    alt = "Live camera"
     if run.running and run.stopping:
         label = "Saving results…"
     elif detection is not None and monotonic() - detection.completed_at < STALE_DETECTION_SECONDS:
-        source = detection.jpeg
-        alt = "Live model detections on camera video"
         rate = f" · {detection.fps:.1f} FPS" if detection.fps else ""
         label = f"Live detection{rate} · {detection.detections} objects in view"
     elif run.running:
         label = preview.status
     else:
         label = preview.status
-    image_html = f'<img alt="{alt}" src="data:image/jpeg;base64,{source}">' if source else ""
     st.caption(label)
-    st.html(
-        f"{_PREVIEW_STYLE}<div class='lumen-camera'>"
-        f"{image_html or '<span>Camera preview</span>'}</div>"
-    )
+    token = current_dashboard_session_token()
+    if run.running and run.has_video and not run.stopping and token is not None:
+        # The browser streams frames itself. Reruns send the same player, which stays mounted.
+        grant = issue_usb_media(token, run)
+        if grant is not None:
+            render_live_player(grant)
+            return
+    st.html(f"{_PREVIEW_STYLE}<div class='lumen-camera'><span>Camera preview</span></div>")
 
 
 def _admin_controls(account: AuthContext) -> None:
@@ -105,7 +104,8 @@ def _admin_controls(account: AuthContext) -> None:
         run.stop(account)
     _model_status()
     st.caption(
-        f"Live detections appear on the video. The test saves after {RUN_SECONDS} seconds or when stopped."
+        "Live detections appear on the video. Detection runs until you select Stop and save. "
+        f"Results are saved every {SAVE_INTERVAL_SECONDS // 60} minutes."
     )
     st.caption("Phone candidates appear immediately. Phone-use alerts require a sustained match near a hand.")
 

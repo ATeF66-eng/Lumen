@@ -14,6 +14,7 @@ from lumen.dashboard.camera_wall_media import enable_wall_media_route
 from lumen.dashboard.evidence_media import RetiredEvidenceVideoMiddleware, evidence_media_routes
 from lumen.dashboard.live_media import enable_live_media_route
 from lumen.dashboard.registry import DEFAULT_PAGE_SLUG, DEMO_PAGES, PAGES, TOOL_PAGES
+from lumen.dashboard.usb_media import enable_usb_media_route
 
 _PAGE_PATHS = tuple(
     f"/{page.slug}" for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES)
@@ -46,6 +47,7 @@ app = st.App(
         *evidence_media_routes(),
         enable_wall_media_route(),
         enable_live_media_route(),
+        enable_usb_media_route(),
         *(Route(path, _serve_page_shell) for path in _PAGE_PATHS),
         *(
             Route(f"{path}/_stcore/{endpoint}", _redirect_bootstrap_probe)

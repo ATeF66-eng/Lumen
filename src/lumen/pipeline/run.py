@@ -607,6 +607,7 @@ def run_ingestion(
                     camera_id=camera_id,
                     timestamp_mapper=mapper,
                     models=models,
+                    live_fps=effective_fps if isinstance(reader, LiveReader) else None,
                 )
             if rules and (on_live_event is not None or config.output.write_db or not live_source):
                 (out_dir / "clips").mkdir(parents=True, exist_ok=True)

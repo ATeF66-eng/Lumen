@@ -21,6 +21,9 @@ from lumen.schemas import (
     utcnow,
 )
 
+# The longest time one live sample may stand for, so a camera stall is not counted as observed.
+_MAX_SAMPLE_S = 0.25
+
 
 @dataclass(frozen=True)
 class EventKey:
@@ -97,13 +100,14 @@ class _State:
     confidence_basis: str
     params: dict[str, Any]
     context_label: str
-    active_streak: int = 0
+    active_streak: float = 0
+    streak_frames: int = 0
     streak_start_video_time_s: float | None = None
     streak_confidence_sum: float = 0.0
     streak_confidence_count: int = 0
     streak_bbox: tuple[float, float, float, float] | None = None
-    streak_inactive_frames: int = 0
-    inactive_streak: int = 0
+    streak_inactive_frames: float = 0
+    inactive_streak: float = 0
     cooldown_until_s: float | None = None
     open_event: _OpenEvent | None = None
 
@@ -119,6 +123,7 @@ class _State:
     def reset_streak(self) -> None:
         """Clear an in-progress debounce streak."""
         self.active_streak = 0
+        self.streak_frames = 0
         self.streak_start_video_time_s = None
         self.streak_confidence_sum = 0.0
         self.streak_confidence_count = 0
@@ -136,8 +141,16 @@ class EventEngine:
         camera_id: str,
         timestamp_mapper: TimestampMapper,
         models: list[ModelInfo] | None = None,
+        live_fps: float | None = None,
     ) -> None:
-        """Create an engine bound to one run's provenance."""
+        """Create an engine bound to one run's provenance.
+
+        Policies count frames at the configured rate. Live sampling slows down under load, so
+        ``live_fps`` weighs each sample by the time since the previous one. At exactly the
+        configured rate every sample still counts as one frame.
+        """
+        self._live_fps = live_fps
+        self._last_update_s: float | None = None
         self._run_id = run_id
         self._camera_id = camera_id
         self._mapper = timestamp_mapper
@@ -147,6 +160,7 @@ class EventEngine:
 
     def update(self, observations: list[Observation], video_time_s: float) -> EngineUpdate:
         """Consume one frame of observations and return opened/closed events."""
+        step = self._frame_step(video_time_s)
         active = {observation.key: observation for observation in observations}
         opened: list[OpenedEvent] = []
         active_event_ids: list[str] = []
@@ -183,14 +197,16 @@ class EventEngine:
 
             if state.active_streak == 0:
                 state.streak_start_video_time_s = video_time_s
-            state.active_streak += 1
+            # The first sample of a streak covers no elapsed time yet.
+            state.active_streak += step if state.active_streak else 1
+            state.streak_frames += 1
             if observation.confidence is not None:
                 state.streak_confidence_sum += observation.confidence
                 state.streak_confidence_count += 1
             if observation.bbox is not None:
                 state.streak_bbox = observation.bbox
 
-            if state.active_streak >= state.policy.debounce_frames:
+            if state.active_streak + 1e-6 >= state.policy.debounce_frames:
                 start = state.streak_start_video_time_s
                 if start is None:
                     start = video_time_s
@@ -198,7 +214,7 @@ class EventEngine:
                     event_id=self._next_event_id(),
                     start_video_time_s=start,
                     last_active_video_time_s=video_time_s,
-                    active_frames=state.active_streak,
+                    active_frames=state.streak_frames,
                     confidence_sum=state.streak_confidence_sum,
                     confidence_count=state.streak_confidence_count,
                     bbox=state.streak_bbox,
@@ -220,8 +236,8 @@ class EventEngine:
             if key in active:
                 continue
             if state.open_event is not None:
-                state.inactive_streak += 1
-                if state.inactive_streak >= state.policy.hysteresis_frames:
+                state.inactive_streak += step
+                if state.inactive_streak + 1e-6 >= state.policy.hysteresis_frames:
                     closed.append(self._close(state, EventStatus.CLOSED))
                     state.open_event = None
                     state.inactive_streak = 0
@@ -231,9 +247,9 @@ class EventEngine:
 
             if (
                 state.active_streak > 0
-                and state.streak_inactive_frames < state.policy.debounce_gap_frames
+                and state.streak_inactive_frames + 1e-6 < state.policy.debounce_gap_frames
             ):
-                state.streak_inactive_frames += 1
+                state.streak_inactive_frames += step
             else:
                 state.reset_streak()
             if state.cooldown_until_s is not None and video_time_s >= state.cooldown_until_s:
@@ -250,6 +266,13 @@ class EventEngine:
             active=tuple(active_event_ids),
             closed=tuple(closed),
         )
+
+    def _frame_step(self, video_time_s: float) -> float:
+        """Return how many configured-rate frames this sample stands for."""
+        previous, self._last_update_s = self._last_update_s, video_time_s
+        if self._live_fps is None or previous is None:
+            return 1
+        return max(0.0, min(video_time_s - previous, _MAX_SAMPLE_S)) * self._live_fps
 
     def finalize(self) -> list[Event]:
         """Close all still-open events at end of video as ``open_at_end``."""

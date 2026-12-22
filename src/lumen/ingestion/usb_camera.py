@@ -19,7 +19,6 @@ from lumen.ingestion.live import CapturedFrame
 from lumen.ingestion.video import VideoError
 
 WIDTH, HEIGHT, CAPTURE_FPS = 960, 540, 30
-_PREVIEW_SIZE = (640, 360)
 _FRAME_BYTES = WIDTH * HEIGHT * 3
 _DEVICE = re.compile(r'"(.+)" \((video|audio|none)\)\s*$')
 _ALTERNATIVE = re.compile(r'Alternative name "(.+)"\s*$')
@@ -70,9 +69,8 @@ def list_cameras() -> tuple[CameraDevice, ...]:
 
 
 def encode_preview(image: np.ndarray) -> str:
-    """Encode a small preview that authenticated sessions can share."""
-    preview = cv2.resize(image, _PREVIEW_SIZE, interpolation=cv2.INTER_AREA)
-    ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 76])
+    """Encode a native-size preview that authenticated sessions can share."""
+    ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 76])
     return b64encode(jpeg).decode("ascii") if ok else ""
 
 

@@ -237,3 +237,29 @@ def test_debounce_gap_frames_tolerates_brief_flicker_before_resetting() -> None:
     assert event_engine.update([active], 1.6).opened == ()
     assert event_engine.update([active], 1.8).opened == ()
     assert len(event_engine.update([active], 2.0).opened) == 1
+
+
+def test_live_engine_measures_persistence_in_time_when_sampling_slows():
+    """At 15 FPS a 1.5-second rule needs 23 frames; slower samples cover the same time."""
+    policy = LifecyclePolicy(debounce_frames=23, hysteresis_frames=16, debounce_gap_frames=15)
+    observation = Observation(
+        key=EventKey(rule_id="possible_phone_use", track_id=1),
+        event_type=EventType.POSSIBLE_PHONE_USE, policy=policy,
+    )
+
+    def opened_at(rate, live_fps):
+        engine = EventEngine(
+            run_id="r", camera_id="c", live_fps=live_fps,
+            timestamp_mapper=TimestampMapper(
+                TimestampAnchor(None, TimestampSource.VIDEO_RELATIVE)
+            ),
+        )
+        for index in range(60):
+            if engine.update([observation], index / rate).opened:
+                return index / rate
+        return None
+
+    assert opened_at(15, 15) == opened_at(15, None) == pytest.approx(22 / 15)
+    assert opened_at(8, 15) == pytest.approx(1.5, abs=1 / 8)
+    assert opened_at(8, None) == pytest.approx(22 / 8)
+    assert opened_at(0.5, 15) > 5, "stalls are not counted as observed time"

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import sys
-from html import escape
-from pathlib import Path
 
 import streamlit as st
 
@@ -32,14 +30,12 @@ from lumen.dashboard.live_media import (
 )
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
+from lumen.dashboard.usb_media import render_live_player
 from lumen.dashboard.usb_panel import render_usb_panel
 from lumen.demo.templates import severity_for_event
 from lumen.storage import Repository
 
 PAGE = next(page for page in PAGES if page.slug == "live-monitoring")
-
-
-_LIVE_PLAYER = Path(__file__).resolve().parents[1] / "assets" / "live-camera.js"
 
 
 def render_live_feed(
@@ -50,17 +46,7 @@ def render_live_feed(
         st.info("Live feed unavailable", icon=":material/videocam_off:")
         st.caption(configuration_issue or "Live camera delivery is currently unavailable.")
         return
-    path, proof = map(escape, grant)
-    script = _LIVE_PLAYER.read_text(encoding="utf-8")
-    st.html(
-        f'<div id="lumen-live-camera" data-path="{path}" data-proof="{proof}">'
-        '<p role="status">Connecting to live camera…</p>'
-        '<p data-offline hidden>Live camera delivery is currently unavailable.</p>'
-        '<canvas hidden aria-label="Live camera with Lumen detections" role="img" '
-        'style="width:100%;max-height:600px;object-fit:contain;border-radius:12px"></canvas>'
-        f"</div><script>{script}</script>",
-        unsafe_allow_javascript=True,
-    )
+    render_live_player(grant)
 
 
 def render_recorded_playback(repository: Repository) -> None:

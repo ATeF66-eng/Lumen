@@ -18,7 +18,9 @@ STALE_DETECTION_SECONDS = 0.3
 
 def main() -> None:
     # Keep the transport separate from model and library diagnostics.
-    transport = sys.stdout
+    # TensorRT logs from native code, so the file descriptor must move too.
+    transport = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
     changed = Event()
     started_run = Event()
