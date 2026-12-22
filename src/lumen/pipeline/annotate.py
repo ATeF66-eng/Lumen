@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import cv2
 import numpy as np
 
@@ -9,7 +11,7 @@ from lumen.config import HeadBlurConfig
 from lumen.context.zones import ZoneIndex, foot_point
 from lumen.evidence.blur import blur_heads, clip_bbox
 from lumen.evidence.writer import AnnotationWriter
-from lumen.schemas import Detection, FrameResult, Keypoints, ZoneKind
+from lumen.schemas import Detection, EventType, FrameResult, Keypoints, ZoneKind
 
 _PERSON_COLOR = (0, 200, 0)
 _OUTSIDE_ZONE_COLOR = (0, 0, 220)
@@ -19,6 +21,15 @@ _PHONE_COLOR = (0, 165, 255)
 _PPE_PRESENT_COLOR = (0, 200, 120)
 _PPE_MISSING_COLOR = (0, 0, 220)
 _OTHER_COLOR = (255, 200, 0)
+_ALERT_COLOR = (0, 0, 220)
+_LABEL_COLOR = (45, 45, 45)
+_OUTSIDE_PERSON_COLOR = (190, 190, 190)
+_ALERT_LABELS = {
+    EventType.POSSIBLE_PHONE_USE: "PHONE USE",
+    EventType.POSSIBLE_MISSING_PPE: "MISSING PPE",
+    EventType.RESTRICTED_ZONE_ENTRY: "RESTRICTED AREA",
+    EventType.INACTIVITY_CANDIDATE: "INACTIVE",
+}
 _ZONE_FILL_ALPHA = 0.08
 _PPE_POSITIVE_CLASSES = frozenset({"helmet", "vest"})
 _PPE_NEGATIVE_CLASSES = frozenset({"no_helmet", "no_vest"})
@@ -107,16 +118,48 @@ def _draw_label(
     )
 
 
-def _draw_person_label(frame: np.ndarray, text: str, x: int, y: int, scale: float) -> None:
-    """Draw legible text above the box, moving it inside at the top edge."""
+def _draw_person_label(
+    frame: np.ndarray,
+    texts: list[str],
+    x: int,
+    y: int,
+    scale: float,
+    placed: list[tuple[int, int, int, int]],
+    *,
+    alert: bool = False,
+) -> None:
+    """Draw the first of ``texts`` that fits beside the box, clear of labels already ``placed``.
+
+    In a crowd a label that cannot stay near its box is left out, except for alerts.
+    """
     font = cv2.FONT_HERSHEY_SIMPLEX
     thickness = max(1, int(round(scale * 2)))
-    (width, height), baseline = cv2.getTextSize(text, font, scale, thickness + 2)
-    x = max(2, min(x, frame.shape[1] - width - 2))
-    y = y - baseline - 3 if y >= height + baseline + 5 else y + height + 3
-    y = min(y, frame.shape[0] - baseline - 1)
-    cv2.putText(frame, text, (x, y), font, scale, (15, 15, 15), thickness + 2, cv2.LINE_AA)
-    cv2.putText(frame, text, (x, y), font, scale, (245, 245, 245), thickness, cv2.LINE_AA)
+    for number, text in enumerate(texts):
+        (width, height), baseline = cv2.getTextSize(text, font, scale, thickness)
+        left = max(0, min(x, frame.shape[1] - width - 8))
+        step = height + baseline + 6
+        top = y - step - 1 if y > step else y + 2
+        last_resort = alert and number == len(texts) - 1
+        for offset in (0, -step, step, -2 * step, 2 * step, None):
+            if offset is None and not last_resort:
+                continue
+            row = top + (offset or 0)
+            area = (left, row, left + width + 8, row + step)
+            fits = row >= 0 and area[3] <= frame.shape[0] and not any(
+                area[0] < other[2] and area[2] > other[0]
+                and area[1] < other[3] and area[3] > other[1]
+                for other in placed
+            )
+            if not fits and offset is not None:
+                continue
+            placed.append(area)
+            color = _ALERT_COLOR if alert else _LABEL_COLOR
+            cv2.rectangle(frame, area[:2], area[2:], color, cv2.FILLED)
+            cv2.putText(
+                frame, text, (left + 4, row + height + 3), font, scale,
+                (245, 245, 245), thickness, cv2.LINE_AA,
+            )
+            return
 
 
 def _person_count(frame: FrameResult) -> int:
@@ -151,13 +194,17 @@ def _draw_hud(
     *,
     compact: bool = False,
     phone_candidates: int = 0,
-) -> None:
+    alerts: int = 0,
+) -> tuple[int, int, int, int]:
+    """Draw the status box and return the area it covers."""
     width = rendered.shape[1]
     base_scale = 0.42 if compact else 0.45
     scale = max(base_scale, min(0.85 if compact else 1.0, width / 1280.0))
     font = cv2.FONT_HERSHEY_SIMPLEX
     thickness = max(1, int(round(scale * 1.8)))
     lines = _hud_lines(frame, compact=compact)
+    if alerts:
+        lines[-1] += f" | Alerts: {alerts}"
     if phone_candidates:
         lines.append(f"Phone candidates: {phone_candidates}")
     sizes = [cv2.getTextSize(line, font, scale, thickness)[0] for line in lines]
@@ -177,6 +224,7 @@ def _draw_hud(
             cv2.LINE_AA,
         )
         y += size[1] + 8
+    return 6, 6, 6 + box_width, 6 + box_height
 
 
 def _draw_zones(
@@ -254,13 +302,15 @@ def annotate_frame(
     draw_pose_keypoints: bool = False,
     compact_overlay: bool = False,
     person_only_overlay: bool = False,
+    alerts: Mapping[int, frozenset[EventType]] | None = None,
 ) -> np.ndarray:
     """Render boxes, ids, confidence, zones, and time onto a native frame.
 
     ``apply_blur`` overrides the config's annotated-video switch. Evidence clips pass their own
     ``apply_to_evidence`` setting through this argument. When ``zones`` has enabled polygons, each
     zone and person box renders green while a person foot point is inside a zone and red otherwise.
-    Person-only overlays attach missing PPE and confirmed phones to each person's label.
+    Person-only overlays attach missing PPE and confirmed phones to each person's label and outline
+    confirmed phones. People with an open event in ``alerts`` turn red with a filled label.
     When enabled, unconfirmed phones appear as a frame-wide count.
     """
     should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
@@ -297,8 +347,16 @@ def annotate_frame(
         if det.class_name in _PHONE_CLASSES and det.phone_confirmation is not None
     } if person_only_overlay else set()
     label_scale = scale * 0.85 if compact_overlay else scale
+    person_labels: list[tuple[bool, list[str], int, int]] = []
     for index, detection in enumerate(frame_result.detections):
         if person_only_overlay and detection.class_name != "person":
+            if detection.class_name in _PHONE_CLASSES and detection.phone_confirmation is not None:
+                phone_box = clip_bbox(detection.bbox, width, height)
+                if phone_box is not None:
+                    cv2.rectangle(
+                        rendered, phone_box[:2], phone_box[2:], _PHONE_COLOR,
+                        max(2, int(round(scale * 2))),
+                    )
             continue
         box = clip_bbox(detection.bbox, width, height)
         if box is None:
@@ -328,16 +386,30 @@ def annotate_frame(
             color = _PPE_MISSING_COLOR
         else:
             color = _OTHER_COLOR
-        cv2.rectangle(rendered, (x1, y1), (x2, y2), color, max(1, int(round(scale * 2))))
         if person_only_overlay:
             track_id = detection.track_id
-            label = f"#{track_id}" if track_id is not None else "Person"
-            if ppe_tag:
-                label += f" | {ppe_tag}"
-            if track_id in phone_tracks:
-                label += " | Phone"
-            _draw_person_label(rendered, label, x1, y1, scale)
+            open_types = (alerts or {}).get(track_id, frozenset()) if track_id is not None else ()
+            alert_names = [name for kind, name in _ALERT_LABELS.items() if kind in open_types]
+            if alert_names:
+                color = _ALERT_COLOR
+            elif has_zones and color == _OUTSIDE_ZONE_COLOR:
+                # Red is reserved for alerts in this view.
+                color = _OUTSIDE_PERSON_COLOR
+            name = label = f"#{track_id}" if track_id is not None else "Person"
+            if alert_names:
+                label += " " + " + ".join(alert_names)
+            else:
+                if ppe_tag:
+                    label += f" | {ppe_tag}"
+                if track_id in phone_tracks:
+                    label += " | Phone"
+            line = max(1, int(round(scale * (3 if alert_names else 2))))
+            cv2.rectangle(rendered, (x1, y1), (x2, y2), color, line)
+            person_labels.append(
+                (bool(alert_names), [label] if alert_names else [label, name], x1, y1)
+            )
             continue
+        cv2.rectangle(rendered, (x1, y1), (x2, y2), color, max(1, int(round(scale * 2))))
         _draw_label(
             rendered,
             _label(detection, ppe_tag, compact=compact_overlay),
@@ -352,5 +424,12 @@ def annotate_frame(
             det.class_name in _PHONE_CLASSES and det.phone_confirmation is None
             for det in frame_result.detections
         )
-    _draw_hud(frame_result, rendered, compact=compact_overlay, phone_candidates=phone_candidates)
+    hud = _draw_hud(
+        frame_result, rendered, compact=compact_overlay, phone_candidates=phone_candidates,
+        alerts=sum(alert for alert, *_ in person_labels),
+    )
+    # Alerts take their place first, and every label keeps clear of the status box.
+    placed = [hud]
+    for alert, labels, x, y in sorted(person_labels, key=lambda item: not item[0]):
+        _draw_person_label(rendered, labels, x, y, scale, placed, alert=alert)
     return rendered

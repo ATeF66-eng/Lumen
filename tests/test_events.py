@@ -263,3 +263,18 @@ def test_live_engine_measures_persistence_in_time_when_sampling_slows():
     assert opened_at(8, 15) == pytest.approx(1.5, abs=1 / 8)
     assert opened_at(8, None) == pytest.approx(22 / 8)
     assert opened_at(0.5, 15) > 5, "stalls are not counted as observed time"
+
+
+def test_open_alerts_list_only_people_with_an_open_event() -> None:
+    engine = EventEngine(run_id="r", camera_id="c", timestamp_mapper=mapper())
+    observation = Observation(
+        key=EventKey(rule_id="possible_phone_use", track_id=7),
+        event_type=EventType.POSSIBLE_PHONE_USE,
+        policy=policy(debounce_frames=2, hysteresis_frames=2),
+    )
+    seen = []
+    for index, visible in enumerate([True, True, False, False]):
+        engine.update([observation] if visible else [], index * 0.2)
+        seen.append(engine.open_alerts())
+    active = {7: frozenset({EventType.POSSIBLE_PHONE_USE})}
+    assert seen == [{}, active, active, {}]

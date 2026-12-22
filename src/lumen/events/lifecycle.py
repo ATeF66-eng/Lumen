@@ -267,6 +267,14 @@ class EventEngine:
             closed=tuple(closed),
         )
 
+    def open_alerts(self) -> dict[int, frozenset[EventType]]:
+        """Return the open event types of each tracked person."""
+        alerts: dict[int, frozenset[EventType]] = {}
+        for key, state in self._states.items():
+            if state.open_event is not None and key.track_id is not None:
+                alerts[key.track_id] = alerts.get(key.track_id, frozenset()) | {state.event_type}
+        return alerts
+
     def _frame_step(self, video_time_s: float) -> float:
         """Return how many configured-rate frames this sample stands for."""
         previous, self._last_update_s = self._last_update_s, video_time_s

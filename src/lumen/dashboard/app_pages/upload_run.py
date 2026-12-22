@@ -379,7 +379,7 @@ def render() -> None:
         }
         safety_config = str(repo_root / "configs" / WINDOWS_SAFETY_CONFIG)
         if safety_config in config_labels:
-            config_labels[safety_config] = "Full safety pipeline (person, pose, phone, PPE)"
+            config_labels[safety_config] = "Final config: person, pose, phone, PPE"
         presets = discover_presets(repo_root)
         zones_catalog = discover_zone_catalog(repo_root)
         zone_labels: dict[str, str] = {
@@ -475,6 +475,7 @@ def render() -> None:
                     camera_id=camera_id,
                     zones_choice=zones_choice,
                     video_resolution=(video_meta.width, video_meta.height),
+                    video_fps=video_meta.fps,
                     auto_match_resolution=auto_res,
                     use_fake_backend=use_fake,
                     repo_root=repo_root,

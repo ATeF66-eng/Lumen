@@ -292,11 +292,11 @@ fragmentation before and after stitching. `configs/presets/fast.yaml` selects By
 
 ### Phone detection passes
 
-On Windows, Live Monitoring and Upload & Run's **Full safety pipeline** use the same four-model
-profile for people, pose, phones, and PPE. **Phone candidates** counts unconfirmed phone detections
-on the current frame without drawing extra boxes. A wrist-confirmed detection can add **Phone**
-to a person's label. A **Possible phone use** event also needs to meet the rule's persistence
-threshold. See the [Windows camera setup](docs/DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform).
+On Windows, Live Monitoring and Upload & Run's **Final config** both use
+`configs/final_config.yaml`, one four-model profile for people, pose, phones, and PPE.
+**Phone candidates** counts unconfirmed phone detections on the current frame without drawing extra
+boxes. A wrist-confirmed phone is outlined in orange and adds **Phone** to a person's label. A
+person turns red with a filled label only while a rule event is open, such as **PHONE USE**. See the [Windows camera setup](docs/DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform).
 
 Phone detection defaults to the existing full-frame detector path. Tiled and hand-ROI modes add a
 phone-only pass after tracking (and after pose association for hand ROI). They target small or

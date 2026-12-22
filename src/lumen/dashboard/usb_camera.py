@@ -49,7 +49,6 @@ from lumen.schemas import Detection, FrameResult, TimestampSource
 # Live detection runs until stopped. Each interval is saved as its own run, which
 # bounds memory use and makes alerts reviewable while the camera keeps running.
 SAVE_INTERVAL_SECONDS = 300
-LIVE_FPS = 15.0
 _CONFIGS = Path(__file__).resolve().parents[3] / "configs"
 logger = logging.getLogger(__name__)
 
@@ -65,41 +64,6 @@ def _live_config() -> LoadedConfig:
         config.evidence.head_blur = HeadBlurConfig()
         loaded = with_config(loaded, config)
     return loaded
-
-
-def _at_live_fps(loaded: LoadedConfig) -> LoadedConfig:
-    """Raise the sampling rate while keeping frame-count settings equal in seconds."""
-    config = loaded.config.model_copy(deep=True)
-    scale = LIVE_FPS / config.ingestion.target_fps
-    if scale <= 1:
-        return loaded
-    config.ingestion.target_fps = LIVE_FPS
-    if config.perception.tracker.backend == "bytetrack":
-        config.perception.tracker.tracker_yaml = "bytetrack_15fps.yaml"
-    perception, events = config.perception, config.events
-    for owner, stage, names in (
-        (
-            perception,
-            "phone_detection",
-            ("confirmation_window", "owner_memory_frames"),
-        ),
-        (perception, "features", ("min_frames",)),
-        (events, "zone_entry", ("debounce_frames", "hysteresis_frames")),
-        (events, "restricted_zone_entry", ("debounce_frames", "hysteresis_frames")),
-        (events, "possible_phone_use", ("debounce_gap_frames", "hysteresis_frames")),
-        (events, "possible_missing_ppe", ("debounce_gap_frames", "hysteresis_frames")),
-    ):
-        part = getattr(owner, stage)
-        scaled = {
-            name: round(frames * scale)
-            for name in names
-            if (frames := getattr(part, name)) is not None
-        }
-        if stage == "phone_detection":
-            # Keep the same majority: 3 of 5 becomes 8 of 15. Nine would be a stricter test.
-            scaled["confirmation_hits"] = round((part.confirmation_hits - 0.5) * scale + 0.5)
-        setattr(owner, stage, part.model_copy(update=scaled))
-    return with_config(loaded, config)
 
 
 def _bind_usb_camera(
@@ -163,12 +127,15 @@ def load_live_models(config: AppConfig) -> _LiveModels:
     return _LiveModels(person, pose, phone, ppe)  # type: ignore[arg-type]
 
 
-def live_input_shapes(config: AppConfig) -> dict[str, InputShape]:
-    """Fixed ``(height, width)`` model inputs for live frames and square person crops."""
+def live_input_shapes(
+    config: AppConfig, source_size: tuple[int, int] = (WIDTH, HEIGHT),
+) -> dict[str, InputShape]:
+    """Fixed ``(height, width)`` model inputs for source frames and square person crops."""
+    width, height = source_size
 
     def frame(imgsz: int) -> InputShape:
-        scale = imgsz / WIDTH / 32
-        return ceil(HEIGHT * scale) * 32, ceil(WIDTH * scale) * 32
+        longest = max(width, height) * 32
+        return ceil(height * imgsz / longest) * 32, ceil(width * imgsz / longest) * 32
 
     perception = config.perception
     phone = perception.phone_detection.imgsz or perception.detector.imgsz
@@ -196,7 +163,7 @@ class CameraRun:
 
     def _warm(self) -> None:
         try:
-            loaded = _at_live_fps(_live_config())
+            loaded = _live_config()
             self._warm_models.set_result((loaded, self._models(loaded.config)))
         except (ConfigError, VideoError) as exc:
             self.model_status = str(exc)

@@ -336,10 +336,11 @@ locally. Set `LUMEN_DEMO_MODE=normal`, `LUMEN_AUTH_ENABLED=true`,
 Configure a signing secret and an administrator as described in [AUTH.md](AUTH.md). Use a
 copy of the pilot database and a separate output directory when validating an upgrade.
 
-Live Monitoring and the **Full safety pipeline (person, pose, phone, PPE)** option in
-Upload & Run both load [`configs/windows_usb.yaml`](../configs/windows_usb.yaml).
-The overlay counts unconfirmed detections under **Phone candidates**. A tagged person can also
-show **Phone** after wrist confirmation. An alert requires the rule's persistence threshold.
+Live Monitoring and the **Final config: person, pose, phone, PPE** option in
+Upload & Run both load [`configs/final_config.yaml`](../configs/final_config.yaml).
+The overlay draws people in green, outlines confirmed phones in orange, and counts unconfirmed
+detections under **Phone candidates**. A person turns red with a filled label, such as
+**PHONE USE** or **MISSING PPE**, only while that candidate event is open.
 The pipeline records phone-use and missing-helmet or missing-vest candidates for review.
 For an uploaded clip, select its zone file under **Zones YAML override**. For a fixed USB
 camera, stop live detection, then open **Draw Zones → Live camera** as Admin. Select the device,
@@ -361,14 +362,14 @@ Detection runs until Admin selects **Stop and save**, even if the browser tab is
 Every five minutes the results are saved as a separate run and detection continues. Tracks and
 unfinished candidates restart at each save. If the camera disconnects, the current interval is lost.
 
-Live detection samples up to 15 frames per second and scales the frame-count settings in
-`configs/windows_usb.yaml` so rule timing stays the same in seconds. Uploaded videos keep the
-configured rate. TensorRT engines make the four models faster on the local GPU:
+Live and uploaded video are both sampled at up to 15 frames per second. For slower uploaded videos,
+the frame-count settings are rescaled so rule timing stays the same in seconds. TensorRT engines make the four models faster on the local GPU:
 
 ```powershell
 .venv\Scripts\python.exe scripts\build_live_engines.py
 ```
 
+Uploaded videos also use an engine when it fits: phone and PPE always, person and pose for 16:9 video.
 Run it once per computer, and again after changing a live model, its input size, the GPU driver or
 TensorRT. Each engine takes about five minutes. A missing or unusable engine falls back to PyTorch,
 and Live Monitoring shows how many of the four engines are active.

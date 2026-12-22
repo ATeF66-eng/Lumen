@@ -34,6 +34,7 @@ from lumen.config import (
 from lumen.context.zones import ZoneError, read_zones_file
 from lumen.dashboard.pipeline_config import (
     WINDOWS_SAFETY_CONFIG,
+    at_source_fps,
     find_local_checkpoint,
     head_blur_toggle_allowed,
     resolve_local_checkpoints,
@@ -465,6 +466,7 @@ def prepare_uploaded_config(
     camera_id: str | None = None,
     zones_choice: str = "__keep__",
     video_resolution: tuple[int, int] | None = None,
+    video_fps: float | None = None,
     auto_match_resolution: bool = True,
     head_blur: bool | None = None,
     use_fake_backend: bool = False,
@@ -496,6 +498,8 @@ def prepare_uploaded_config(
     loaded = load_config(config_path, preset=preset)
     if not use_fake_backend and (safety_pipeline or preset_name == _OCCLUDED_PEOPLE_PRESET):
         loaded = resolve_local_checkpoints(loaded, model_roots)
+    if safety_pipeline and video_fps:
+        loaded = at_source_fps(loaded, video_fps)
     notes: list[str] = []
 
     resolved_cam_id = (camera_id or loaded.config.camera.id).strip() or loaded.config.camera.id
@@ -614,6 +618,18 @@ def prepare_uploaded_config(
     ), notes
 
 
+def _fast_models(video_path: Path, loaded: LoadedConfig) -> tuple[Any, Any, Any, Any]:
+    """Load the four models, using each TensorRT engine that fits this video's shape."""
+    from lumen.dashboard.usb_camera import live_input_shapes, load_live_models
+    from lumen.perception.tensorrt import use_engine
+
+    video = probe_uploaded_video(video_path)
+    models = load_live_models(loaded.config)
+    for role, shape in live_input_shapes(loaded.config, (video.width, video.height)).items():
+        use_engine(getattr(models, role), shape)
+    return models.person, models.pose, models.phone, models.ppe
+
+
 def execute_uploaded_run(
     *,
     video_path: Path,
@@ -650,6 +666,12 @@ def execute_uploaded_run(
         if pose_estimator is not None
         else (FakePose() if use_fake_backend and loaded_config.config.perception.pose.enabled else None)
     )
+    phone = ppe = None
+    if (
+        det is None and pose is None and loaded_config.path is not None
+        and loaded_config.path.name == WINDOWS_SAFETY_CONFIG
+    ):
+        det, pose, phone, ppe = _fast_models(video_path, loaded_config)
     return run_ingestion(
         video_path=video_path,
         camera_id=loaded_config.config.camera.id,
@@ -662,6 +684,8 @@ def execute_uploaded_run(
         detector=det,
         tracker=trk,
         pose_estimator=pose,
+        phone_detector=phone,
+        ppe_detector=ppe,
         repository=repository,
         on_progress=on_progress,
     )

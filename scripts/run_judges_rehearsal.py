@@ -36,7 +36,7 @@ def main() -> None:
         for name, relative_path, anchor in examples:
             source = (arguments.footage_root / relative_path).resolve()
             video = probe_uploaded_video(source)
-            loaded, _ = prepare_uploaded_config(CONFIGS / "windows_usb.yaml", repo_root=ROOT)
+            loaded, _ = prepare_uploaded_config(CONFIGS / "final_config.yaml", video_fps=video.fps, repo_root=ROOT)
             config = loaded.config
             config.camera.name = "Judges rehearsal"
             config.camera.resolution = (video.width, video.height)

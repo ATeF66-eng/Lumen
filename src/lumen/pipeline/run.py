@@ -443,6 +443,8 @@ def run_ingestion(
         phone_stage: PhoneDetectionStage | None = None
         ppe_stage: PpeDetectionStage | None = None
         closed_events: list[Event] = []
+        alerts_by_frame: dict[int, dict[int, frozenset[EventType]]] = {}
+        alert_history = 1
         evidence_map: dict[str, EventEvidence] = {}
         pending_live_events: dict[str, Event] = {}
         delivered_counts = {"evidence_clips": 0, "keyframes": 0}
@@ -614,6 +616,7 @@ def run_ingestion(
                 (out_dir / "keyframes").mkdir(parents=True, exist_ok=True)
                 outputs["clips"] = "clips"
                 outputs["keyframes"] = "keyframes"
+                alert_history = int(config.evidence.pre_roll_s * effective_fps) + 60
                 evidence_manager = EvidenceManager(
                     output_dir=out_dir,
                     size=(reader.metadata.width, reader.metadata.height),
@@ -632,6 +635,7 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
+                        alerts=alerts_by_frame.get(result.frame_index),
                     ),
                     codec=config.output.codec,
                     crf=config.output.crf,
@@ -880,6 +884,7 @@ def run_ingestion(
                         features_writer.write(feature)
                         feature_count += 1
 
+                alerts: dict[int, frozenset[EventType]] = {}
                 if event_engine is not None:
                     rules_started = perf_counter() if live_metrics is not None else 0.0
                     evaluating = True
@@ -902,6 +907,11 @@ def run_ingestion(
                             raise
                     update = event_engine.update(observations, sample.video_time_s)
                     closed_events.extend(update.closed)
+                    alerts = event_engine.open_alerts()
+                    # Buffered evidence frames are drawn later with the alerts of their own moment.
+                    alerts_by_frame[sample.frame_index] = alerts
+                    if len(alerts_by_frame) > alert_history:
+                        alerts_by_frame.pop(next(iter(alerts_by_frame)))
                     if ppe_coverage.targets:
                         runtime.ppe_candidates.observe(
                             observations, update, sample.video_time_s, ppe_coverage,
@@ -937,6 +947,7 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
+                        alerts=alerts,
                     )
                     if live_metrics is not None:
                         live_metrics.observe("annotation", (perf_counter() - annotation_started) * 1000)

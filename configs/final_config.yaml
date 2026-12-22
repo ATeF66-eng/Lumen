@@ -1,4 +1,5 @@
-# Full safety pipeline for uploaded video and Windows USB capture.
+# The one safety pipeline for live cameras and uploaded video: person, pose, phone and PPE.
+# Frame counts below assume 15 samples per second; slower videos are rescaled automatically.
 # Set LUMEN_USB_MODEL_ROOT to the directory containing the four checkpoints below.
 schema_version: '1.0'
 seed: 42
@@ -10,7 +11,7 @@ camera:
   timezone: UTC
   fps: null
 ingestion:
-  target_fps: 5.0
+  target_fps: 15.0
   max_inference_width: 1280
 perception:
   detector:
@@ -30,7 +31,7 @@ perception:
     phone_confidence: 0.35
   tracker:
     backend: bytetrack
-    tracker_yaml: bytetrack.yaml
+    tracker_yaml: bytetrack_15fps.yaml
     persist: false
   pose:
     enabled: true
@@ -44,7 +45,7 @@ perception:
     enabled: true
     window_s: 2.0
     stride_s: 1.0
-    min_frames: 3
+    min_frames: 9
     min_visibility: 0.5
     posture_min_visibility: 0.5
   phone_detection:
@@ -55,6 +56,9 @@ perception:
     class_names:
     - phone
     hand_roi_confidence: 0.48
+    confirmation_hits: 8
+    confirmation_window: 15
+    owner_memory_frames: 90
   ppe:
     enabled: true
     model: models/ppe_yolo11s.pt
@@ -70,13 +74,13 @@ events:
   required_rules: [possible_phone_use, possible_missing_ppe]
   zone_entry:
     enabled: true
-    debounce_frames: 3
-    hysteresis_frames: 3
+    debounce_frames: 9
+    hysteresis_frames: 9
     cooldown_s: 10.0
   restricted_zone_entry:
     enabled: true
-    debounce_frames: 2
-    hysteresis_frames: 2
+    debounce_frames: 6
+    hysteresis_frames: 6
     cooldown_s: 10.0
   possible_phone_use:
     enabled: true
@@ -104,8 +108,8 @@ events:
     require_explicit_negative: true
     min_confidence: 0.35
     persistence_s: 2.0
-    debounce_gap_frames: 2
-    hysteresis_frames: 3
+    debounce_gap_frames: 6
+    hysteresis_frames: 9
     cooldown_s: 30.0
     zones_only: false
 evidence:

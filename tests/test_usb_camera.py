@@ -1,4 +1,4 @@
-"""Windows camera runs, live-rate settings, engines and browser streaming."""
+"""Windows camera runs, sampling rates, engines and browser streaming."""
 
 import base64
 from concurrent.futures import Future
@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from lumen.config import load_config
 from lumen.dashboard import usb_camera, usb_media
+from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG, at_source_fps
 from lumen.dashboard.usb_session import CameraSession
 from lumen.ingestion.usb_camera import CameraDevice
 from lumen.perception.tensorrt import engine_path, use_engine
@@ -66,21 +67,33 @@ def test_live_run_saves_intervals_until_it_ends(monkeypatch, ending):
     assert run.status.startswith("The camera stopped") is (ending == "disconnected")
 
 
-def test_live_rate_keeps_rule_timing_in_seconds():
-    base = load_config(usb_camera._CONFIGS / "windows_usb.yaml")
-    live = usb_camera._at_live_fps(base).config
-    before = base.config
-    scale = live.ingestion.target_fps / before.ingestion.target_fps
-    assert live.ingestion.target_fps == usb_camera.LIVE_FPS == 15
-    phone, phone_before = live.perception.phone_detection, before.perception.phone_detection
-    assert (phone_before.confirmation_hits, phone.confirmation_hits) == (3, 8)
-    assert phone.confirmation_window == phone_before.confirmation_window * scale
-    assert phone.owner_memory_frames == phone_before.owner_memory_frames * scale
-    ppe, ppe_before = live.events.possible_missing_ppe, before.events.possible_missing_ppe
-    assert ppe.hysteresis_frames == ppe_before.hysteresis_frames * scale
-    assert live.events.possible_phone_use.hysteresis_frames is None
-    assert live.perception.tracker.tracker_yaml == "bytetrack_15fps.yaml"
-    assert before.ingestion.target_fps == 5, "uploads keep the configured rate"
+def test_slow_videos_keep_rule_timing_in_seconds():
+    base = load_config(usb_camera._CONFIGS / WINDOWS_SAFETY_CONFIG)
+    assert base.config.ingestion.target_fps == 15
+    assert at_source_fps(base, 24) is base
+    assert at_source_fps(base, 0) is base, "unknown rates keep the configured settings"
+
+    slow = at_source_fps(base, 5).config
+    assert slow.ingestion.target_fps == 5
+    assert slow.perception.tracker.tracker_yaml == "bytetrack.yaml"
+    phone = slow.perception.phone_detection
+    assert (phone.confirmation_hits, phone.confirmation_window) == (3, 5)
+    assert phone.owner_memory_frames == 30
+    assert slow.perception.features.min_frames == 3
+    assert slow.events.zone_entry.debounce_frames == 3
+    assert slow.events.possible_missing_ppe.debounce_gap_frames == 2
+    assert slow.events.possible_missing_ppe.hysteresis_frames == 3
+    assert slow.events.possible_phone_use.hysteresis_frames is None
+
+
+def test_model_inputs_follow_the_source_shape():
+    config = load_config(usb_camera._CONFIGS / WINDOWS_SAFETY_CONFIG).config
+    live = usb_camera.live_input_shapes(config)
+    assert live["person"] == (576, 1024) and live["pose"] == (384, 640)
+    assert usb_camera.live_input_shapes(config, (3840, 2160)) == live
+    portrait = usb_camera.live_input_shapes(config, (1080, 1920))
+    assert portrait["person"] == (1024, 576)
+    assert portrait["phone"] == live["phone"] == (512, 512)
 
 
 def _backend(checkpoint, version):
