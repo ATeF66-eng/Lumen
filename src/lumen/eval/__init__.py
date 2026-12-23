@@ -36,6 +36,7 @@ from lumen.eval.phone import (
     phone_bucket,
 )
 from lumen.eval.report import EvaluationResult, render_report, render_review_table
+from lumen.eval.review_training import ReviewTrainingResult, export_review_training
 from lumen.eval.reviews import (
     ReviewEvaluation,
     RuleReviewMetrics,
@@ -63,6 +64,7 @@ __all__ = [
     "PhoneBucketMetrics",
     "PhoneEvaluation",
     "ReviewEvaluation",
+    "ReviewTrainingResult",
     "RuleReviewMetrics",
     "RuntimeEvaluation",
     "TrackingEvaluation",
@@ -73,6 +75,7 @@ __all__ = [
     "evaluate_run",
     "evaluate_runtime",
     "evaluate_tracking",
+    "export_review_training",
     "load_coco_ground_truth",
     "load_event_annotations",
     "load_mot_ground_truth",

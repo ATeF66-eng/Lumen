@@ -509,6 +509,7 @@ def create_app(
                 event_id,
                 body.review_status,
                 note=body.note,
+                dismissal_reason=body.dismissal_reason,
                 actor=ctx.actor_label,
                 session_hook=_audit_hook if shared_db else None,
             )

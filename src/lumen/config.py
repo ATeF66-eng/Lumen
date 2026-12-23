@@ -602,6 +602,8 @@ class EvidenceConfig(_ConfigModel):
     pre_roll_s: float = Field(default=5.0, ge=0.0)
     post_roll_s: float = Field(default=8.0, ge=0.0)
     keyframes: bool = True
+    # Unannotated frames kept per event for training. Never saved while evidence is blurred.
+    training_frames: int = Field(default=0, ge=0, le=10)
     head_blur: HeadBlurConfig = Field(default_factory=HeadBlurConfig)
 
 

@@ -1,6 +1,6 @@
 """Pydantic contracts shared by ingestion, perception, events, storage, and the API.
 
-Phase 1 emits schema version ``1.4``. Records are intentionally explicit: unknown values are
+Phase 1 emits schema version ``1.5``. Records are intentionally explicit: unknown values are
 ``null`` rather than guessed, and every record that describes a moment in a video carries its
 camera, video time, and timestamp provenance.
 """
@@ -25,8 +25,8 @@ from pydantic import (
     model_validator,
 )
 
-SCHEMA_VERSION = "1.4"
-SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3", "1.4"]
+SCHEMA_VERSION = "1.5"
+SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]
 WORKER_ID_PATTERN = r"^W-[0-9]{3,8}$"
 DEFAULT_MOTION_THRESHOLD_PX = 3.0
 
@@ -128,6 +128,50 @@ class EventType(StrEnum):
     UNEXPECTED_ABSENCE = "unexpected_absence"
     INACTIVITY_CANDIDATE = "inactivity_candidate"
     POSSIBLE_MISSING_PPE = "possible_missing_ppe"
+
+
+class DismissalReason(StrEnum):
+    """What a reviewer says was wrong with a dismissed candidate."""
+
+    TABLET = "tablet"
+    OTHER_OBJECT = "other_object"
+    NOTHING_THERE = "nothing_there"
+    PHONE_NOT_USED = "phone_not_used"
+    PHONE_OF_SOMEONE_ELSE = "phone_of_someone_else"
+    PPE_WORN = "ppe_worn"
+    PPE_NOT_REQUIRED = "ppe_not_required"
+    PERSON_MISSED = "person_missed"
+    NOT_A_PERSON = "not_a_person"
+    RULE_SETTING = "rule_setting"
+    OTHER = "other"
+
+
+_PERSON_REASONS = (
+    DismissalReason.NOT_A_PERSON, DismissalReason.RULE_SETTING, DismissalReason.OTHER,
+)
+DISMISSAL_REASONS: dict[EventType, tuple[DismissalReason, ...]] = {
+    EventType.POSSIBLE_PHONE_USE: (
+        DismissalReason.TABLET,
+        DismissalReason.OTHER_OBJECT,
+        DismissalReason.NOTHING_THERE,
+        DismissalReason.PHONE_NOT_USED,
+        DismissalReason.PHONE_OF_SOMEONE_ELSE,
+        DismissalReason.NOT_A_PERSON,
+        DismissalReason.OTHER,
+    ),
+    EventType.POSSIBLE_MISSING_PPE: (
+        DismissalReason.PPE_WORN,
+        DismissalReason.PPE_NOT_REQUIRED,
+        DismissalReason.NOT_A_PERSON,
+        DismissalReason.OTHER,
+    ),
+    EventType.UNEXPECTED_ABSENCE: (
+        DismissalReason.PERSON_MISSED, DismissalReason.RULE_SETTING, DismissalReason.OTHER,
+    ),
+    EventType.ZONE_ENTRY: _PERSON_REASONS,
+    EventType.RESTRICTED_ZONE_ENTRY: _PERSON_REASONS,
+    EventType.INACTIVITY_CANDIDATE: _PERSON_REASONS,
+}
 
 
 RULE_IDS: frozenset[str] = frozenset(event_type.value for event_type in EventType)
@@ -455,16 +499,34 @@ class MovementFeatures(LumenModel):
         return self
 
 
+class TrainingFrame(LumenModel):
+    """A frame saved without drawn boxes, so a reviewed event can become a training image."""
+
+    path: str
+    frame_index: int = Field(ge=0)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str) -> str:
+        return _validate_relative_path(value)
+
+
 class EventEvidence(LumenModel):
     """Paths and frame references supporting an event. Paths are run-relative."""
 
     clip_path: str | None = None
     keyframe_paths: list[str] = Field(default_factory=list)
+    training_frames: list[TrainingFrame] = Field(default_factory=list)
     start_frame: int | None = Field(default=None, ge=0)
     end_frame: int | None = Field(default=None, ge=0)
     frame_count: int | None = Field(default=None, ge=0)
     bbox: tuple[float, float, float, float] | None = None
     notes: list[str] = Field(default_factory=list)
+
+    @property
+    def image_paths(self) -> list[str]:
+        """Every image file belonging to the event, for storage and deletion."""
+        return [*self.keyframe_paths, *(frame.path for frame in self.training_frames)]
 
     @field_validator("clip_path")
     @classmethod
@@ -534,6 +596,7 @@ class Event(LumenModel):
     worker: WorkerIdentity | None = None
     review_status: ReviewStatus = ReviewStatus.PENDING
     review_note: str | None = None
+    dismissal_reason: DismissalReason | None = None
     reviewed_at: datetime | None = None
     model_info: list[ModelInfo] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
@@ -563,6 +626,8 @@ class Event(LumenModel):
             raise ValueError("wall-clock timestamp sources require start and end timestamps")
         if self.review_status is not ReviewStatus.PENDING and self.reviewed_at is None:
             raise ValueError("reviewed events must include reviewed_at")
+        if self.dismissal_reason is not None and self.review_status is not ReviewStatus.DISMISSED:
+            raise ValueError("only dismissed events can have a dismissal_reason")
         return self
 
 

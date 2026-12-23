@@ -445,7 +445,7 @@ preprocess:
 Stabilization keeps the source dimensions and writes every frame in the first frame's native
 coordinate space. Zones drawn on that first frame remain valid. Detections and stored bboxes use
 that same reference space; the pipeline does not silently rescale zones or detections. New schema
-records are `schema_version: "1.4"`; readers still accept `1.0` through `1.3`.
+records are `schema_version: "1.5"`; readers still accept `1.0` through `1.4`.
 
 ### Presets and benchmarking
 
@@ -768,6 +768,7 @@ video remain available. Run file-based evaluations before expiring their inputs.
 | `lumen validate-config configs/default.yaml` | Validate YAML and print the config hash |
 | `lumen validate-config configs/default.yaml --preset balanced` | Validate a base config with a preset |
 | `lumen export-schemas` | Write `schemas/*.json` |
+| `lumen data export-reviews` | Turn reviewed events into labelled training images |
 | `lumen serve --host 127.0.0.1 --port 8000` | Start the review API |
 | `lumen dashboard --port 8501` | Start the Streamlit review dashboard |
 | `lumen eval report --run-dir ...` | Write a Markdown evaluation report |

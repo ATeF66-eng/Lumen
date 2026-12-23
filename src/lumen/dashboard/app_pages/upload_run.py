@@ -44,6 +44,11 @@ from lumen.dashboard.data import (
 from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG
 from lumen.dashboard.registry import TOOL_PAGES
+from lumen.dashboard.review_reasons import (
+    REASON_REQUIRED,
+    dismissal_reason_select,
+    note_with_reason,
+)
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.upload_runner import (
     AUTO_UPLOAD_PRESET,
@@ -215,6 +220,7 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                     key=f"upload_review_note_{ev.event_id}_{ev.review_status.value}",
                     placeholder="Write a brief reason for Confirm, Dismiss, or Uncertain.",
                 )
+                reason = dismissal_reason_select(ev, key=f"upload_review_reason_{ev.event_id}")
                 b_cols = st.columns(3)
                 for col, label, status_target, btn_key in (
                     (b_cols[0], "Confirm", ReviewStatus.CONFIRMED, "upload_btn_confirm"),
@@ -223,14 +229,21 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
                 ):
                     with col:
                         if st.button(label, key=btn_key, width="stretch"):
+                            note = note_with_reason(note, status_target, reason)
                             if not note.strip():
                                 st.error("Enter a brief rationale before submitting.")
+                                continue
+                            if status_target is ReviewStatus.DISMISSED and reason is None:
+                                st.error(REASON_REQUIRED)
                                 continue
                             require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
                             repository.review_event(
                                 ev.event_id,
                                 status_target,
                                 note=note.strip(),
+                                dismissal_reason=(
+                                    reason if status_target is ReviewStatus.DISMISSED else None
+                                ),
                                 actor=auth_ctx.actor_label,
                             )
                             if auth_ctx.is_authenticated:

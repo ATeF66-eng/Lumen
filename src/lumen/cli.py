@@ -48,6 +48,7 @@ from lumen.eval.bench import run_bench, write_bench_report
 from lumen.eval.component_tracking import track_component
 from lumen.eval.panel_detector import track_detected_panel
 from lumen.eval.pick_and_place import evaluate_component_track, evaluate_pick_and_place
+from lumen.eval.review_training import export_review_training, new_export_dir
 from lumen.eval.work_pause_review import save_work_pause_review
 from lumen.eval.work_pause_video import render_work_pause_replay
 from lumen.eval.work_pauses import BenchPauseConfig, BenchPauseLabels, replay_bench_pauses
@@ -1384,6 +1385,35 @@ def eval_reviews(
         except OSError as exc:
             _fail(str(exc))
         typer.echo(f"Report: {out}")
+
+
+@data_app.command("export-reviews")
+def data_export_reviews(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="New folder. Defaults to review-training/ in the output folder."),
+    ] = None,
+    database_url: Annotated[
+        str | None, typer.Option("--database-url", help="Override the configured database URL."),
+    ] = None,
+) -> None:
+    """Turn reviewed events into labelled training images on this computer."""
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Review exports are disabled in public demonstration mode.")
+    repository: Repository | None = None
+    try:
+        repository = Repository.from_url(database_url or settings.effective_database_url)
+        repository.initialize()
+        result = export_review_training(
+            repository, out or new_export_dir(settings.effective_output_dir)
+        )
+    except (StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
+    finally:
+        if repository is not None:
+            repository.dispose()
+    typer.echo(result.summary())
 
 
 if __name__ == "__main__":

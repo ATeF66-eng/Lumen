@@ -495,7 +495,7 @@ Baseline rules for this upgrade:
   evidence follow the profile's rendering policy.
 - Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
   dependency.
-- If a schema changes, bump `schema_version` additively (currently `1.4`) and regenerate
+- If a schema changes, bump `schema_version` additively (currently `1.5`) and regenerate
   `schemas/*.json`. Update README, `docs/RULES.md`, and `docs/CONTRACTS.md` with each changed
   contract.
 

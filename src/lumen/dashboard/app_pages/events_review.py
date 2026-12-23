@@ -45,6 +45,12 @@ from lumen.dashboard.data import (
 )
 from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.registry import PAGES
+from lumen.dashboard.review_reasons import (
+    REASON_LABELS,
+    REASON_REQUIRED,
+    dismissal_reason_select,
+    note_with_reason,
+)
 from lumen.dashboard.runtime import (
     load_repository,
     render_run_selector,
@@ -229,6 +235,8 @@ def _render_review(repository: Repository, event: Event) -> bool:
             )
             st.markdown("**Recorded review note**")
             st.write(event.review_note or "No human review note is recorded for this candidate.")
+            if event.dismissal_reason is not None:
+                st.caption(f"What was wrong: {REASON_LABELS[event.dismissal_reason]}")
             return False
 
         st.caption(
@@ -243,6 +251,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
             key=note_key,
             help=f"Required. Up to {REVIEW_NOTE_MAX_LENGTH} characters after trimming.",
         )
+        reason = dismissal_reason_select(event, key=f"review_reason_{event.event_id}_{reviewed_at_key}")
         actions = (
             (ReviewStatus.CONFIRMED, "Confirm", "review_confirmed", "primary"),
             (ReviewStatus.DISMISSED, "Dismiss", "review_dismissed", "secondary"),
@@ -252,6 +261,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
         columns = (confirm, *st.columns(2, gap="small"))
         for column, (status, label, key, button_type) in zip(columns, actions, strict=True):
             if column.button(label, key=key, type=button_type, width="stretch"):
+                note = note_with_reason(note, status, reason)
                 if not note.strip():
                     if event.review_status is ReviewStatus.PENDING:
                         st.error(
@@ -265,6 +275,9 @@ def _render_review(repository: Repository, event: Event) -> bool:
                     continue
                 if len(note.strip()) > REVIEW_NOTE_MAX_LENGTH:
                     st.error(f"Shorten the rationale to {REVIEW_NOTE_MAX_LENGTH} characters.")
+                    continue
+                if status is ReviewStatus.DISMISSED and reason is None:
+                    st.error(REASON_REQUIRED)
                     continue
                 try:
                     require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
@@ -296,6 +309,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
                         event.event_id,
                         status,
                         note=note.strip(),
+                        dismissal_reason=reason if status is ReviewStatus.DISMISSED else None,
                         actor=auth_ctx.actor_label,
                         session_hook=_review_audit_hook if shared_db else None,
                     )

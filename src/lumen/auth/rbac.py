@@ -119,7 +119,11 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         description="Upload video clips and execute the Lumen perception pipeline from the dashboard.",
         allowed_roles=_ENGINEER_UP,
         api_operations=(),
-        dashboard_actions=("Access Upload & Run page", "Upload video and run pipeline"),
+        dashboard_actions=(
+            "Access Upload & Run page",
+            "Upload video and run pipeline",
+            "Prepare training images on Analytics & Reports",
+        ),
     ),
     PermissionSpec(
         permission=Permission.ZONES_READ,

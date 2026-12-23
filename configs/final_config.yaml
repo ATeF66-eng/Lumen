@@ -130,6 +130,8 @@ evidence:
   pre_roll_s: 5.0
   post_roll_s: 8.0
   keyframes: true
+  # Clean images per event, so reviewed mistakes can be used to train the models.
+  training_frames: 3
   head_blur:
     enabled: false
     apply_to_annotated_video: false

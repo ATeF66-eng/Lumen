@@ -677,6 +677,16 @@ def run_ingestion(
                     pre_roll_s=config.evidence.pre_roll_s,
                     post_roll_s=config.evidence.post_roll_s,
                     keyframes=config.evidence.keyframes,
+                    # The live API accepts only the clip and keyframes, and blur must not be bypassed.
+                    training_frames=(
+                        0
+                        if on_live_event is not None
+                        or (
+                            config.evidence.head_blur.enabled
+                            and config.evidence.head_blur.apply_to_evidence
+                        )
+                        else config.evidence.training_frames
+                    ),
                     render=lambda image, result: annotate_frame(
                         image,
                         result,

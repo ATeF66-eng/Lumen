@@ -34,7 +34,7 @@ from lumen.dashboard.data import (
 )
 from lumen.dashboard.registry import EXPECTED_PAGE_COUNT, PAGES, validate_pages
 from lumen.demo import DemoResult, run_demo
-from lumen.schemas import EventType, ReviewStatus
+from lumen.schemas import DismissalReason, EventType, ReviewStatus
 from lumen.storage import Repository, StoredRun
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
@@ -287,6 +287,28 @@ def _review_note_element(at: AppTest, event_id: str) -> Any:
     )
 
 
+def _dismissal_reason_element(at: AppTest, event_id: str) -> Any:
+    return next(
+        element for element in at.selectbox
+        if (element.key or "").startswith(f"review_reason_{event_id}_")
+    )
+
+
+def test_dismissal_reason_is_the_note_when_none_is_written(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        at, event_id, _ = _open_demo_dashboard(tmp_path, repository, monkeypatch)
+        _dismissal_reason_element(at, event_id).set_value(DismissalReason.PERSON_MISSED).run(timeout=60)
+        _element_with_key(at.button, "review_dismissed").click().run(timeout=60)
+        assert not at.exception
+    finally:
+        get_settings.cache_clear()
+    reviewed = repository.get_event(event_id)
+    assert reviewed is not None
+    assert reviewed.review_note == "Person there, not detected"
+
+
 def _open_demo_dashboard(
     tmp_path: Path,
     repository: Repository,
@@ -379,6 +401,13 @@ def test_review_rationale_is_required_and_recorded(
 
         _review_note_element(at, event_id).set_value(note).run(timeout=60)
         assert not at.exception
+        reason = None
+        if status is ReviewStatus.DISMISSED:
+            _element_with_key(at.button, button_key).click().run(timeout=60)
+            assert any("what was wrong" in error.value for error in at.error)
+            assert repository.list_audit(event_id) == []
+            reason = DismissalReason.PERSON_MISSED
+            _dismissal_reason_element(at, event_id).set_value(reason).run(timeout=60)
         _element_with_key(at.button, button_key).click().run(timeout=60)
         assert not at.exception
     finally:
@@ -386,6 +415,7 @@ def test_review_rationale_is_required_and_recorded(
 
     reviewed = repository.get_event(event_id)
     assert reviewed is not None
+    assert reviewed.dismissal_reason is reason
     assert reviewed.review_status is status
     assert reviewed.review_note == note
 
@@ -885,3 +915,19 @@ def test_dashboard_modules_have_no_kai_mock_or_plotly_and_use_navigation() -> No
     app_source = APP_PATH.read_text(encoding="utf-8")
     assert "st.navigation" in app_source
     assert "st.Page" in app_source
+
+
+def test_analytics_exports_training_images_or_says_why_not(
+    tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        at, event_id, _ = _open_demo_dashboard(
+            tmp_path, repository, monkeypatch, page_path="app_pages/analytics_reports.py",
+        )
+        repository.review_event(event_id, ReviewStatus.CONFIRMED, note="Correct.")
+        _element_with_key(at.button, "analytics_export_training").click().run(timeout=60)
+        assert not at.exception
+        assert not at.error
+        assert any("no training images yet" in item.value for item in at.info)
+    finally:
+        get_settings.cache_clear()

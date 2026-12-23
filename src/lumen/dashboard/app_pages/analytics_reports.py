@@ -8,9 +8,14 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
 from lumen.config import get_settings
-from lumen.dashboard.auth import require_dashboard_access
+from lumen.dashboard.auth import (
+    get_dashboard_auth_service,
+    require_backend_permission,
+    require_dashboard_access,
+)
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -39,8 +44,10 @@ from lumen.dashboard.runtime import (
     render_run_selector,
 )
 from lumen.dashboard.theme import COLOR_TOKENS
-from lumen.eval import evaluate_reviews, render_review_table
+from lumen.eval import evaluate_reviews, export_review_training, render_review_table
+from lumen.eval.review_training import new_export_dir
 from lumen.schemas import EventType, ReviewStatus
+from lumen.storage import Repository, StorageError, StoredRun
 
 PAGE = next(page for page in PAGES if page.slug == "analytics-reports")
 
@@ -57,15 +64,68 @@ def _fmt_pct(value: float | None) -> str:
     return "n/a" if value is None else f"{value * 100.0:.1f}%"
 
 
+def _render_training_export(repository: Repository, auth_ctx: AuthContext) -> None:
+    """Let an engineer turn every reviewed event into training images on this computer."""
+    if (
+        get_settings().is_public_demo or repository.read_only
+        or not auth_ctx.can(Permission.PIPELINE_RUN)
+    ):
+        return
+    with panel(
+        "Training images from reviews",
+        eyebrow="Improve the models",
+        description=(
+            "Collects clean images from every event you confirmed or dismissed, with labels that "
+            "follow your decision. The files stay on this computer and can show people's faces."
+        ),
+        key="analytics_training_panel",
+    ):
+        if not st.button("Prepare training images", key="analytics_export_training"):
+            return
+        try:
+            require_backend_permission(auth_ctx, Permission.PIPELINE_RUN)
+            with st.spinner("Preparing images"):
+                result = export_review_training(
+                    repository, new_export_dir(get_settings().effective_output_dir)
+                )
+            auth_service = get_dashboard_auth_service() if auth_ctx.is_authenticated else None
+            if auth_service is not None and not auth_service.read_only:
+                auth_service.record_audit_event(
+                    actor=auth_ctx, action="reviews.exported", outcome="success",
+                    target_type="review_training",
+                    target_id=result.out_dir.name if result.out_dir else None,
+                    metadata={"images": sum(result.images.values())}, fail_closed=False,
+                )
+        except (StorageError, PermissionError, ValueError, OSError) as exc:
+            st.error(f"Not exported: {exc}")
+            return
+        if result.out_dir is None:
+            st.info(
+                "There are no training images yet. Review events recorded from now on, and choose "
+                "what was wrong when you dismiss one."
+            )
+        else:
+            counts = ", ".join(f"{count} {model}" for model, count in sorted(result.images.items()))
+            st.success(f"Saved {counts} image(s).")
+            st.code(str(result.out_dir), language=None)
+        if result.skipped:
+            data_table(
+                pd.DataFrame(
+                    [
+                        {"Left out because": reason, "Count": count}
+                        for reason, count in sorted(result.skipped.items())
+                    ]
+                ),
+                key="analytics_training_skipped",
+                alt="Reviewed events or images left out of the export, by reason",
+            )
+
+
 def render() -> None:
     """Render the Analytics & Reports page from repository and run artifacts."""
-    require_dashboard_access(Permission.RUNS_READ)
+    auth_ctx = require_dashboard_access(Permission.RUNS_READ)
     repository = load_repository()
     runs = repository.list_runs(limit=200)
-
-    public_demo = get_settings().is_public_demo
-    operational = recorded_ml_runs(runs)
-    all_label = "All illustrative runs" if public_demo else "All recent recorded ML runs"
     render_page_header(
         PAGE.title,
         "Review outcomes, candidate activity, and recorded processing performance.",
@@ -75,7 +135,14 @@ def render() -> None:
     if not runs:
         empty_state("No analyses available", "Analytics appear after a recording is processed.")
         return
+    _render_analytics(repository, runs)
+    _render_training_export(repository, auth_ctx)
 
+
+def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
+    public_demo = get_settings().is_public_demo
+    operational = recorded_ml_runs(runs)
+    all_label = "All illustrative runs" if public_demo else "All recent recorded ML runs"
     scope_col, run_col = st.columns([1, 2], gap="medium")
     with scope_col:
         scope = st.segmented_control(

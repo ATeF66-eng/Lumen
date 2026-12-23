@@ -31,7 +31,9 @@ from lumen.config import (
     _unnormalized_absolute,
 )
 from lumen.schemas import (
+    DISMISSAL_REASONS,
     AuditEntry,
+    DismissalReason,
     Event,
     EventType,
     MachineStateRecord,
@@ -423,6 +425,7 @@ def _review_value(event: Event) -> dict[str, Any]:
     return {
         "review_status": event.review_status.value,
         "review_note": event.review_note,
+        "dismissal_reason": event.dismissal_reason,
         "reviewed_at": _iso(event.reviewed_at),
     }
 
@@ -592,7 +595,7 @@ class Repository:
                     rel_paths: list[str] = []
                     if event.evidence.clip_path is not None:
                         rel_paths.append(event.evidence.clip_path)
-                    rel_paths.extend(event.evidence.keyframe_paths)
+                    rel_paths.extend(event.evidence.image_paths)
                     for rel in rel_paths:
                         resolved_target = _safe_path(output_dir, rel)
                         if resolved_target is not None:
@@ -936,10 +939,14 @@ class Repository:
         review_status: ReviewStatus,
         *,
         note: str | None = None,
+        dismissal_reason: DismissalReason | None = None,
         actor: str = "local",
         session_hook: Callable[[Session], None] | None = None,
     ) -> tuple[Event, AuditEntry]:
-        """Apply a human review and append an audit row."""
+        """Apply a human review and append an audit row.
+
+        ``dismissal_reason`` says what was wrong. A later review replaces it.
+        """
         self._ensure_writable("review_event")
         if review_status is ReviewStatus.PENDING:
             raise InvalidReviewError("review status cannot be set back to pending")
@@ -954,6 +961,13 @@ class Repository:
             if row is None or not self._can_access_camera(row.camera_id):
                 raise EventNotFoundError(f"event not found: {event_id}")
             event = Event.model_validate_json(row.event_json)
+            if dismissal_reason is not None and (
+                review_status is not ReviewStatus.DISMISSED
+                or dismissal_reason not in DISMISSAL_REASONS[event.event_type]
+            ):
+                raise InvalidReviewError(
+                    f"{dismissal_reason} is not a reason to mark {event.event_type} {review_status}"
+                )
             previous = _review_value(event)
             reviewed_at = utcnow()
             updated = Event.model_validate(
@@ -961,6 +975,7 @@ class Repository:
                     **event.model_dump(),
                     "review_status": review_status,
                     "review_note": note,
+                    "dismissal_reason": dismissal_reason,
                     "reviewed_at": reviewed_at,
                 }
             )
@@ -1083,7 +1098,7 @@ class Repository:
                 if event.evidence.clip_path is not None:
                     paths.append(event.evidence.clip_path)
                     clips += 1
-                paths.extend(event.evidence.keyframe_paths)
+                paths.extend(event.evidence.image_paths)
                 keyframes += len(event.evidence.keyframe_paths)
                 for relative in paths:
                     try:
@@ -1208,7 +1223,7 @@ class Repository:
                 targets[name] = ""
             for event in events:
                 evidence = Event.model_validate_json(event.event_json).evidence
-                for name in (*evidence.keyframe_paths, evidence.clip_path):
+                for name in (*evidence.image_paths, evidence.clip_path):
                     if name is not None:
                         targets[name] = event.event_id
             for clip in clips:
@@ -1307,7 +1322,7 @@ class Repository:
             rel_paths: list[str] = []
             if event.evidence.clip_path is not None:
                 rel_paths.append(event.evidence.clip_path)
-            rel_paths.extend(event.evidence.keyframe_paths)
+            rel_paths.extend(event.evidence.image_paths)
             for rel in rel_paths:
                 resolved = _safe_path(root, rel)
                 if resolved is not None:

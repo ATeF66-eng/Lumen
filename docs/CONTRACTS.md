@@ -5,7 +5,7 @@ update the schemas, this document, and the tests together.
 
 ## 1. Schema version and provenance
 
-Phase 1 emits `schema_version: "1.4"` records. Readers accept `"1.0"` through `"1.4"`; the bumps
+Phase 1 emits `schema_version: "1.5"` records. Readers accept `"1.0"` through `"1.5"`; the bumps
 are additive. Public contracts live in `src/lumen/schemas.py` and are exported
 to `schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera motion fields on
 `CameraMetadata` and the optional `camera_motion` statistics object on `RunManifest`. The `1.2`
@@ -14,7 +14,8 @@ class name, bbox, and confidence are unchanged. The `1.3` addition is the option
 id on `Detection` and `DetectionRecord`; it records a motion-only tracklet merge and is never an
 appearance embedding. The `1.4` additions are the optional `worker_id` on `Detection` and
 `DetectionRecord` and the optional `worker` object on `Event`; both come only from printed tags, and
-`null` means unknown. `phone_confirmation.contested` marks a phone somebody else may be holding. Current readers accept manifests written before these additions. Older
+`null` means unknown. `phone_confirmation.contested` marks a phone somebody else may be holding. The `1.5` additions are
+`evidence.training_frames` and the optional `dismissal_reason` on `Event`. Current readers accept manifests written before these additions. Older
 strict readers reject fields they do not recognize. The optional `rule_coverage` object on
 `RunManifest` has its own schema version, independent of the outer manifest version.
 
@@ -704,6 +705,14 @@ BoT-SORT require the small `lap` dependency; it is declared in `pyproject.toml`.
   can correct a reviewed state. Each new decision requires a string rationale of 1–2000 characters
   after trimming. The audit row records the trimmed note and the actor resolved by the caller's
   authentication mode. Historical rows can still have a null note.
+- A dismissal can carry a `dismissal_reason` from the list for its event type
+  (`DISMISSAL_REASONS`). Any other combination is rejected, and a later review replaces the reason.
+  The dashboard requires a reason; the API leaves it optional.
+- `evidence.training_frames: N` in the run configuration keeps up to `N` unannotated frames per event
+  next to its keyframes. None are kept while evidence is blurred or events are sent to the live API.
+- `lumen data export-reviews` turns those frames into YOLO crops and labels, one folder per model. It
+  leaves out any frame whose correct labels the review does not settle. Split by `run_id` in
+  `samples.csv`, so frames from one recording never appear in both training and test data.
 - `GET /clips/{id}` serves only files under the registered run output root; absolute paths,
   `..` traversal, and missing files return `404`.
 - Optional API key auth uses `LUMEN_API_KEY` and the `X-API-Key` header. `/health` stays open. When

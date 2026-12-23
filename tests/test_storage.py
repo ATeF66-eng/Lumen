@@ -113,6 +113,7 @@ def test_review_transitions_write_audit_history(repository: Repository, tmp_path
     assert first_audit.previous_value == {
         "review_status": "pending",
         "review_note": None,
+        "dismissal_reason": None,
         "reviewed_at": None,
     }
     assert first_audit.new_value is not None

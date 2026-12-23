@@ -770,3 +770,23 @@ tag gives the same ID on every camera; nothing else links cameras.
 
 A tag proves which tag was seen, not who wore it. Results so far come from simulated tags. A trial
 with printed tags must show zero wrong IDs in at least 300 checks before site use.
+
+## D-053 - Reviews become training images
+
+- Date: 2026-12-23
+- Status: accepted
+
+The project owner asked for the models to learn from reviewed mistakes. Dismissing an event in the
+dashboard now needs a reason, and events keep up to three frames without drawn boxes.
+
+- **The reason decides the label.** "It was a tablet" makes an image with no phone. "A real phone,
+  not in use" keeps the phone label, because the detector was right and the rule was not.
+  "It was all being worn" turns `no_helmet` into `helmet`.
+- **Left out instead of guessed.** A frame is skipped when it also holds something the review does not
+  settle, such as a second phone or another person.
+- **Boxes come from the model.** A reviewer confirms what is there, not how tight the box is, so a
+  sample of the export needs a look before training.
+- **Retraining stays manual.** A new model must still beat the current one on separate test clips
+  before it is switched on.
+
+The reason describes a detection mistake, never a worker.

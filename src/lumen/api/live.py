@@ -186,6 +186,7 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
         evidence.clip_path != clip or not evidence.frame_count
         or len(keyframes) != len(evidence.keyframe_paths)
         or not keyframes <= {f"keyframes/{event_id}_{part}.jpg" for part in ("start", "peak", "end")}
+        or evidence.training_frames
         or set(upload.files) != {clip, *keyframes}
     ):
         raise ValueError("invalid live evidence paths or frame count")

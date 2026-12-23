@@ -54,8 +54,17 @@ recorded video -> local process -> frames, detections, tracks, features, events
 No `.env`, API keys, tokens, or credentials are committed. The database URL and API key come from
 environment variables. Model weights are never committed.
 
-Phone-only tiled and hand-ROI inference crops, including wrist crops, are created in memory and are
-never written to disk. Runs store detections, confirmation metadata, events, and the rendered
+With `evidence.training_frames` above zero, each event also keeps that many full frames without boxes
+or blur, so a reviewed mistake can train the models. `configs/final_config.yaml` keeps three. None are
+saved while evidence is blurred. They are deleted with the event.
+
+**Prepare training images** and `lumen data export-reviews` copy crops of those frames into
+`outputs/review-training/`. The copies can show faces and printed tags. They carry event and run ids,
+but no names or worker IDs. Purge and **Erase identity** do not reach them, so delete the folders by
+hand after training.
+
+Phone-only tiled and hand-ROI inference crops, including wrist crops, are created in memory during
+analysis and are never written to disk by it. Runs store detections, confirmation metadata, events, and the rendered
 evidence. No appearance embedding, face crop, or identity template is produced by
 these passes. Crops used to read worker tags are also held in memory only.
 

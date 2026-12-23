@@ -1,6 +1,6 @@
 """Evidence clips: a pre-roll ring buffer, post-roll encoding, keyframes, and metadata.
 
-The manager records rendered frames only. Rendering (head blur, boxes, labels) is supplied by the
+Clips and keyframes hold rendered frames. Optional training frames are kept as captured. Rendering (head blur, boxes, labels) is supplied by the
 pipeline as a callback so evidence capture does not depend on the annotation module.
 """
 
@@ -10,15 +10,16 @@ import logging
 import math
 from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from lumen.events.lifecycle import OpenedEvent
 from lumen.evidence.keyframes import write_keyframe
 from lumen.evidence.writer import AnnotationWriter, LiveRecordingTimeline
-from lumen.schemas import Detection, Event, EventEvidence, FrameResult
+from lumen.schemas import Detection, Event, EventEvidence, EventType, FrameResult, TrainingFrame
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class _BufferedFrame:
 @dataclass
 class _Recorder:
     event_id: str
+    event_type: EventType
     track_id: int | None
     event_start_s: float
     bbox: tuple[float, float, float, float] | None
@@ -56,6 +58,8 @@ class _Recorder:
     peak_keyframe: tuple[float, np.ndarray] | None = None
     peak_confidence: float = -1.0
     end_keyframe: tuple[float, np.ndarray] | None = None
+    training: list[tuple[float, int, bytes]] = field(default_factory=list)
+    last_training_s: float = -math.inf
 
 
 class EvidenceManager:
@@ -70,6 +74,7 @@ class EvidenceManager:
         pre_roll_s: float,
         post_roll_s: float,
         keyframes: bool,
+        training_frames: int = 0,
         render: RenderFrame,
         codec: str = "libx264",
         crf: int = 23,
@@ -90,6 +95,7 @@ class EvidenceManager:
         self._pre_roll_s = float(pre_roll_s)
         self._post_roll_s = float(post_roll_s)
         self._keyframes = bool(keyframes)
+        self._training_frames = training_frames
         self._render = render
         self._codec = codec
         self._crf = crf
@@ -188,6 +194,7 @@ class EvidenceManager:
             event_id=event.event_id,
             track_id=event.key.track_id,
             event_start_s=event.start_video_time_s,
+            event_type=event.event_type,
             bbox=event.bbox,
             clip_rel_path=clip_rel.as_posix(),
             writer=writer,
@@ -232,6 +239,7 @@ class EvidenceManager:
 
         if not active:
             return
+        self._offer_training_frame(recorder, entry)
         if recorder.start_keyframe is None:
             recorder.start_keyframe = (frame_result.video_time_s, rendered)
         detection = _track_detection(frame_result, recorder.track_id)
@@ -241,6 +249,34 @@ class EvidenceManager:
                 recorder.peak_confidence = detection.confidence
                 recorder.peak_keyframe = (frame_result.video_time_s, rendered)
         recorder.end_keyframe = (frame_result.video_time_s, rendered)
+
+    def _offer_training_frame(self, recorder: _Recorder, entry: _BufferedFrame) -> None:
+        """Keep the clearest unannotated frames, looking at most once per second."""
+        time_s = entry.result.video_time_s
+        if not self._training_frames or time_s - recorder.last_training_s < 1.0:
+            return
+        score = _target_confidence(entry.result, recorder.event_type, recorder.track_id)
+        if score is None:
+            return
+        recorder.last_training_s = time_s
+        if len(recorder.training) >= self._training_frames:
+            weakest = min(recorder.training)
+            if score <= weakest[0]:
+                return
+            recorder.training.remove(weakest)
+        ok, encoded = cv2.imencode(".jpg", entry.image, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        if not ok:
+            raise OSError(f"could not encode a training frame for {recorder.event_id}")
+        recorder.training.append((score, entry.result.frame_index, encoded.tobytes()))
+
+    def _write_training_frames(self, recorder: _Recorder) -> list[TrainingFrame]:
+        frames = []
+        for _, index, content in sorted(recorder.training, key=lambda item: item[1]):
+            relative = Path("keyframes") / f"{recorder.event_id}_clean_{index:08d}.jpg"
+            (self._output_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self._output_dir / relative).write_bytes(content)
+            frames.append(TrainingFrame(path=relative.as_posix(), frame_index=index))
+        return frames
 
     def _finalize_recorder(self, recorder: _Recorder) -> None:
         self._recorders.pop(recorder.event_id)
@@ -263,6 +299,7 @@ class EvidenceManager:
         self._evidence[recorder.event_id] = EventEvidence(
             clip_path=recorder.clip_rel_path,
             keyframe_paths=keyframe_paths,
+            training_frames=self._write_training_frames(recorder),
             start_frame=recorder.first_frame_index,
             end_frame=recorder.last_frame_index,
             frame_count=recorder.frame_count,
@@ -293,6 +330,30 @@ class EvidenceManager:
             write_keyframe(self._output_dir / rel, image)
             paths.append(rel.as_posix())
         return paths
+
+
+def _target_confidence(
+    result: FrameResult, event_type: EventType, track_id: int | None,
+) -> float | None:
+    """Confidence of the detection that caused the event, or ``None`` when it is not visible."""
+    if track_id is None:
+        return None
+    if event_type is EventType.POSSIBLE_PHONE_USE:
+        scores = [
+            item.confidence for item in result.detections
+            if item.phone_confirmation is not None
+            and item.phone_confirmation.person_track_id == track_id
+        ]
+    else:
+        classes = (
+            {"no_helmet", "no_vest"}
+            if event_type is EventType.POSSIBLE_MISSING_PPE else {"person"}
+        )
+        scores = [
+            item.confidence for item in result.detections
+            if item.track_id == track_id and item.class_name in classes
+        ]
+    return max(scores, default=None)
 
 
 def _track_detection(frame_result: FrameResult, track_id: int | None) -> Detection | None:

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lumen.auth.rbac import Permission, Role
-from lumen.schemas import AuditEntry, Event, MachineStateRecord, ReviewStatus
+from lumen.schemas import AuditEntry, DismissalReason, Event, MachineStateRecord, ReviewStatus
 from lumen.storage.repository import REVIEW_NOTE_MAX_LENGTH
 
 
@@ -53,6 +53,7 @@ class ReviewRequest(BaseModel):
 
     review_status: ReviewStatus
     note: str = Field(strict=True, min_length=1, max_length=REVIEW_NOTE_MAX_LENGTH)
+    dismissal_reason: DismissalReason | None = None
 
     @field_validator("note", mode="before")
     @classmethod
