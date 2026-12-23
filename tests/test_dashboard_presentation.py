@@ -214,7 +214,8 @@ def test_unconfigured_live_camera_has_an_explicit_status(monkeypatch, enabled, u
     ).run()
     assert dashboard.info[0].value == "Live feed unavailable"
     assert message in dashboard.caption[0].value
-    assert not dashboard.html
+    # The drawing is fine, but no live player may be mounted.
+    assert not any("lumen-live-camera" in item.value for item in dashboard.html)
 
 
 def test_browser_decodes_frames_and_recovers_after_stall():

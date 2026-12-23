@@ -52,13 +52,17 @@ _DASHBOARD_DIR: Path = Path(__file__).resolve().parent
 #: Single Brand Kit stylesheet, packaged alongside the dashboard module.
 _DESIGN_CSS_PATH: Path = _DASHBOARD_DIR / "design" / "tokens.css"
 
+_SCENES_PATH: Path = _DASHBOARD_DIR / "assets" / "scenes.js"
 _EFFECTS_PATH: Path = _DASHBOARD_DIR / "assets" / "effects.js"
 
 _PRIMARY_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-01.png"
 _ICON_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
 
 #: Decorations only: none of them shows operational data.
-SCENES: tuple[str, ...] = ("worker", "zones", "network", "signal")
+SCENES: tuple[str, ...] = (
+    "worker", "camera", "skeleton", "cards", "zones", "surface", "pulse", "gears", "film", "pencil",
+    "bubbles", "network", "signal", "tag", "screens", "bell", "blocks",
+)
 
 _BASE_STYLES: str = """
 /* ---------- Branded surfaces (component-owned classes only) ---------- */
@@ -958,10 +962,11 @@ span.stMarkdownBadge {
 }
 
 /* ---------- Theme switch ---------- */
+/* Scrolls away with the page, so it never covers a button. */
 .lumen-theme-switch {
-  position: fixed;
-  top: 10px;
-  right: 60px;
+  position: absolute;
+  top: -46px;
+  right: 36px;
   z-index: 999991;
   display: grid;
   place-items: center;
@@ -1036,6 +1041,18 @@ span.stMarkdownBadge {
 /* Form buttons sit outside .stButton, so they miss its readable text color. */
 [data-testid="stBaseButton-primaryFormSubmit"] {
   color: var(--lumen-on-accent);
+}
+
+/* ---------- Drawings (illustrations.py) ---------- */
+.lumen-art {
+  display: block;
+  width: min(100%, 260px);
+  margin-inline: auto;
+}
+
+.lumen-art--small {
+  width: 112px;
+  margin-inline: 0;
 }
 
 /* ---------- Depth and motion ---------- */
@@ -1188,7 +1205,7 @@ def inject_effects() -> None:
         # Applies only until the script marks the page, so a dark page never flashes light.
         colors = color_custom_properties(DARK_COLORS)
         first_paint = f"<style>:root:not([data-lumen-theme]){{{colors}}}</style>"
-    script = _EFFECTS_PATH.read_text(encoding="utf-8")
+    script = "\n".join(path.read_text(encoding="utf-8") for path in (_SCENES_PATH, _EFFECTS_PATH))
     st.html(
         f'{first_paint}<button type="button" class="lumen-theme-switch" '
         'aria-label="Switch between light and dark" title="Switch between light and dark">'
@@ -1198,7 +1215,7 @@ def inject_effects() -> None:
 
 
 def render_scene_html(scene: str) -> str:
-    """Return a decorative 3D scene. ``assets/effects.js`` draws it."""
+    """Return a decorative 3D scene. ``assets/scenes.js`` draws it."""
     if scene not in SCENES:
         raise ValueError(f"Unknown scene {scene!r}. Expected one of: {', '.join(SCENES)}.")
     return f'<canvas class="kai-page-header__scene" data-scene="{scene}" aria-hidden="true"></canvas>'

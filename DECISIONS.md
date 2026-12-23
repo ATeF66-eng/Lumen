@@ -869,8 +869,11 @@ The project owner asked for a livelier dashboard with a dark mode, 3D visuals, a
 - **The theme button uses Streamlit's own menu.** Streamlit has no public call for switching, and a page
   reload would sign the person out. The menu is therefore visible (`toolbarMode = "viewer"`), and still
   works if a Streamlit update breaks the button.
-- **Scenes are decoration.** They show no data and are hidden from screen readers. They are drawn on a
+- **Scenes are decoration.** Each page has its own (`assets/scenes.js`). They show no data and are hidden from screen readers. They are drawn on a
   small 2D canvas without a 3D library, so nothing is downloaded and detection keeps the graphics card.
+- **Drawings for quiet moments.** Empty pages, training, and the assistant have small animated SVG images
+  made for Lumen. Rive was tried: its free plan shows a splash screen before
+  every animation, and its player adds 1.5 to 3 MB.
 - **Motion stops when it could disturb.** Scenes stand still while a live camera is shown, and everything
   stops when the computer asks for reduced motion. Numbers never count up, because a value that is still
   changing would be false.

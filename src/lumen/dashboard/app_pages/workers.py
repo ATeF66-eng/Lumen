@@ -12,6 +12,7 @@ from lumen.auth.rbac import Permission
 from lumen.config import get_settings
 from lumen.dashboard.auth import require_backend_permission, require_dashboard_access
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.worker_tags import tag_sheet_pdf
@@ -127,7 +128,7 @@ def _render_worker(register: WorkerRegister, worker: Worker, auth: AuthContext) 
 def render() -> None:
     """Render the Workers page."""
     auth = require_dashboard_access(Permission.WORKERS_WRITE)
-    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True)
+    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="tag")
     if get_settings().is_public_demo:
         empty_state(
             "Worker identities are disabled here",
@@ -155,6 +156,8 @@ def render() -> None:
             }
             for worker in workers
         ]
+        if not rows:
+            illustration("worker")
         data_table(
             pd.DataFrame(rows) if rows else None,
             hide_index=True,

@@ -1,0 +1,15 @@
+<svg viewBox="0 0 320 220" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="art-bell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD676"/><stop offset="1" stop-color="#FFC04A"/></linearGradient></defs>
+<ellipse class="art-shadow" cx="160" cy="207" rx="66" ry="6"/>
+<g class="art-breathe">
+<circle cx="160" cy="54" r="10" fill="none" stroke="#EDB03A" stroke-width="7"/>
+<circle cx="160" cy="184" r="13" fill="#EDB03A"/>
+<path d="M112 172c10-14 10-28 10-46 0-34 14-62 38-62s38 28 38 62c0 18 0 32 10 46z" fill="url(#art-bell)"/>
+<rect x="98" y="166" width="124" height="15" rx="7.5" fill="#EDB03A"/>
+<g fill="none" stroke="#14254D" stroke-width="4" stroke-linecap="round"><path d="M136 124q7 7 14 0M170 124q7 7 14 0"/><path d="M154 143q6 5 12 0"/></g>
+<g fill="#FFA894" fill-opacity=".7"><circle cx="134" cy="140" r="6"/><circle cx="186" cy="140" r="6"/></g>
+</g>
+<g fill="none" stroke="#5E9CFF" stroke-linecap="round" stroke-linejoin="round">
+<path class="art-doze" d="M206 88h12l-12 14h12" stroke-width="5"/><path class="art-doze" d="M226 62h15l-15 18h15" stroke-width="5.5"/><path class="art-doze" d="M250 30h19l-19 22h19" stroke-width="6"/>
+</g>
+</svg>

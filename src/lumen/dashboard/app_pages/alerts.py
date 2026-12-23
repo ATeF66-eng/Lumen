@@ -30,6 +30,7 @@ from lumen.dashboard.auth import (
     require_dashboard_access,
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.schemas import EventType, utcnow
 
@@ -175,6 +176,7 @@ def _render_log() -> None:
     entries = recent_alerts(get_settings())
     with panel("Latest alerts", eyebrow="History", key="alerts_log_panel"):
         if not entries:
+            illustration("quiet")
             empty_state("No alerts yet", "They appear here when Lumen sees an event live or in an uploaded video.")
             return
         data_table(

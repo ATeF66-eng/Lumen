@@ -1,0 +1,17 @@
+<svg viewBox="0 0 320 220" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="art-robot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8AB8FF"/><stop offset="1" stop-color="#5E9CFF"/></linearGradient></defs>
+<ellipse class="art-shadow" cx="160" cy="207" rx="58" ry="6"/>
+<g class="art-bob">
+<path d="M160 46V30" stroke="#8AB8FF" stroke-width="5" stroke-linecap="round"/><circle class="art-antenna" cx="160" cy="24" r="8" fill="#FFC857"/>
+<rect x="92" y="82" width="14" height="34" rx="7" fill="#3F7FE6"/><rect x="214" y="82" width="14" height="34" rx="7" fill="#3F7FE6"/>
+<path class="art-arm" d="M208 164q22 0 26-24" fill="none" stroke="#5E9CFF" stroke-width="12" stroke-linecap="round"/>
+<path d="M112 164q-18 4-20 24" fill="none" stroke="#5E9CFF" stroke-width="12" stroke-linecap="round"/>
+<path d="M118 198v-30a14 14 0 0 1 14-14h56a14 14 0 0 1 14 14v30a6 6 0 0 1-6 6h-72a6 6 0 0 1-6-6z" fill="url(#art-robot)"/>
+<circle cx="160" cy="180" r="10" fill="#14254D"/><circle class="art-antenna" cx="160" cy="180" r="5" fill="#8FE3D0"/>
+<rect x="104" y="46" width="112" height="98" rx="30" fill="url(#art-robot)"/>
+<rect x="116" y="62" width="88" height="66" rx="22" fill="#14254D"/>
+<g class="art-eyes"><g class="art-blink" fill="#8FE3D0"><ellipse cx="142" cy="90" rx="7" ry="10"/><ellipse cx="178" cy="90" rx="7" ry="10"/></g></g>
+<path class="art-mouth" d="M149 110q11 9 22 0" fill="none" stroke="#8FE3D0" stroke-width="4.5" stroke-linecap="round"/>
+<g class="art-dots" fill="#FFC857"><circle cx="146" cy="113" r="4.5"/><circle cx="160" cy="113" r="4.5"/><circle cx="174" cy="113" r="4.5"/></g>
+</g>
+</svg>

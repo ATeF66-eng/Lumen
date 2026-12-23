@@ -277,6 +277,7 @@ def render() -> None:
             status_tone="warning",
             notice=PUBLIC_DEMO_LABEL,
             show_logo=True,
+            scene="film",
         )
         st.info(
             "This hosted demonstration replays four predetermined synthetic camera runs. "
@@ -301,6 +302,7 @@ def render() -> None:
             "directly from the browser, and inspect annotated videos and candidate clips immediately."
         ),
         show_logo=True,
+        scene="film",
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)

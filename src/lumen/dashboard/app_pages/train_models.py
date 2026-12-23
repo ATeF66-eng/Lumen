@@ -18,6 +18,7 @@ from lumen.dashboard.auth import (
     require_dashboard_access,
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.model_training import (
     Job,
     latest_jobs,
@@ -132,6 +133,8 @@ def render() -> None:
     job = running_job()
     if job is not None:
         with panel("Training now", eyebrow="Progress", key="train_progress_panel"):
+            # Outside the part that refreshes, so the motion never restarts.
+            illustration("training")
             _render_progress(job)
 
     counts = count_reviews(repository)

@@ -1,0 +1,25 @@
+<svg viewBox="0 0 320 220" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="art-helmet" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFD676"/><stop offset="1" stop-color="#FFC04A"/></linearGradient>
+<linearGradient id="art-vest" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7FDDC7"/><stop offset="1" stop-color="#45BFA4"/></linearGradient>
+</defs>
+<ellipse class="art-shadow" cx="160" cy="207" rx="70" ry="6"/>
+<g class="art-bob">
+<path d="M98 202v-28a28 28 0 0 1 28-28h68a28 28 0 0 1 28 28v28a4 4 0 0 1-4 4H102a4 4 0 0 1-4-4z" fill="url(#art-vest)"/>
+<path d="M120 146h11v60h-11zM189 146h11v60h-11zM98 188h124v10H98z" fill="#FFE09A"/>
+<rect x="145" y="135" width="30" height="22" rx="8" fill="#E2B28C"/>
+<rect class="art-tag" x="147" y="162" width="26" height="20" rx="4" fill="#FFF" stroke="#14254D" stroke-width="2" stroke-dasharray="4 3"/>
+<ellipse cx="160" cy="100" rx="37" ry="40" fill="#F3C9A5"/>
+<path d="M150 118q10 9 20 0" fill="none" stroke="#14254D" stroke-width="3.5" stroke-linecap="round"/>
+<g class="art-blink" fill="#14254D"><ellipse cx="146" cy="102" rx="4" ry="5.5"/><ellipse cx="174" cy="102" rx="4" ry="5.5"/></g>
+<g class="art-helmet">
+<path d="M118 78c0-26 18-48 42-48s42 22 42 48z" fill="url(#art-helmet)"/>
+<rect x="153" y="31" width="14" height="42" rx="7" fill="#FFE09A"/>
+<rect x="108" y="71" width="104" height="13" rx="6.5" fill="#EDB03A"/>
+</g>
+</g>
+<g class="art-brackets" fill="none" stroke="#FFC857" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+<path d="M68 40V26a6 6 0 0 1 6-6h14M232 20h14a6 6 0 0 1 6 6v14M252 184v14a6 6 0 0 1-6 6h-14M88 204H74a6 6 0 0 1-6-6v-14"/>
+</g>
+<rect class="art-scan" x="76" y="26" width="168" height="4" rx="2" fill="#5FDCC0"/>
+</svg>

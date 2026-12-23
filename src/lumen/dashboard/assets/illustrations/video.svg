@@ -1,0 +1,10 @@
+<svg viewBox="0 0 320 220" xmlns="http://www.w3.org/2000/svg">
+<ellipse class="art-shadow" cx="160" cy="207" rx="84" ry="6"/>
+<g class="art-bob">
+<rect x="84" y="96" width="152" height="98" rx="12" fill="#1D3468"/>
+<path d="M146 126l36 20-36 20z" fill="#FFC857"/>
+<g class="art-clap"><path d="M84 92a10 10 0 0 1 10-10h132a10 10 0 0 1 10 10v10H84z" fill="#5E9CFF"/><path d="M104 82h20l-12 20H92zM148 82h20l-12 20h-20zM192 82h20l-12 20h-20z" fill="#FFF"/></g>
+<rect x="84" y="98" width="152" height="8" fill="#3F7FE6"/>
+</g>
+<g class="art-rise"><circle cx="238" cy="172" r="27" fill="#45BFA4"/><path d="M238 185v-26M227 169l11-11 11 11" fill="none" stroke="#FFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>

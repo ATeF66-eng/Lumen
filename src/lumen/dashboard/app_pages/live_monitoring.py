@@ -23,6 +23,7 @@ from lumen.dashboard.data import (
     run_label,
 )
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.live_media import (
     issue_live_media,
     live_delivery_health,
@@ -43,6 +44,7 @@ def render_live_feed(
 ) -> None:
     """Render a compact status until the browser decodes frames from its one stream."""
     if grant is None:
+        illustration("nocamera")
         st.info("Live feed unavailable", icon=":material/videocam_off:")
         st.caption(configuration_issue or "Live camera delivery is currently unavailable.")
         return
@@ -113,6 +115,7 @@ def render() -> None:
         PAGE.purpose,
         eyebrow=PAGE.group,
         show_logo=True,
+        scene="camera",
     )
     settings = get_settings()
     if settings.dashboard_usb_camera and sys.platform == "win32" and not settings.is_public_demo:

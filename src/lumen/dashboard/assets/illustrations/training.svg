@@ -1,0 +1,14 @@
+<svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg">
+<rect class="art-belt" x="14" y="112" width="292" height="4" rx="2"/>
+<path class="art-belt-dash" d="M14 122h292" fill="none" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 15"/>
+<g class="art-photo"><rect x="0" y="66" width="52" height="42" rx="6" fill="#FFF" stroke="#A9CBFF" stroke-width="3"/><path d="M10 100a16 13 0 0 1 32 0z" fill="#7FDDC7"/><circle cx="26" cy="83" r="7" fill="#F3C9A5"/><path d="M17 81a9 9 0 0 1 18 0z" fill="#FFC857"/></g>
+<g class="art-photo"><rect x="0" y="66" width="52" height="42" rx="6" fill="#FFF" stroke="#A9CBFF" stroke-width="3"/><rect x="18" y="73" width="16" height="28" rx="4" fill="#33415F"/><rect x="21" y="77" width="10" height="17" rx="1" fill="#A9CBFF"/></g>
+<g class="art-photo"><rect x="0" y="66" width="52" height="42" rx="6" fill="#FFF" stroke="#A9CBFF" stroke-width="3"/><path d="M13 80l8-7h10l8 7-5 6v15H18V86z" fill="#FFC857"/><path d="M18 92h16" stroke="#FFF" stroke-width="3"/></g>
+<g class="art-chip">
+<g stroke="#8AB8FF" stroke-width="5" stroke-linecap="round"><path d="M136 40V28M160 40V28M184 40V28M136 152v-12M160 152v-12M184 152v-12"/></g>
+<rect x="110" y="40" width="100" height="100" rx="18" fill="#1D3468" stroke="#5E9CFF" stroke-width="4"/>
+<g class="art-links" fill="none" stroke="#5E9CFF" stroke-width="2.5" stroke-dasharray="5 6"><path d="M134 68L160 90 134 112M160 90l26-22M160 90l26 22M134 68h52M134 112h52"/></g>
+<g class="art-nodes"><circle cx="134" cy="68" r="7" fill="#8FE3D0"/><circle cx="186" cy="68" r="7" fill="#8FE3D0"/><circle cx="160" cy="90" r="10" fill="#FFC857"/><circle cx="134" cy="112" r="7" fill="#8FE3D0"/><circle cx="186" cy="112" r="7" fill="#8FE3D0"/></g>
+</g>
+<g class="art-output"><circle cx="0" cy="88" r="18" fill="#45BFA4"/><path d="M-8 89l6 6 11-13" fill="none" stroke="#FFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>

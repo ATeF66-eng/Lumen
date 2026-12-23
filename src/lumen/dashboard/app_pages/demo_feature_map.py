@@ -46,7 +46,7 @@ def render() -> None:
         PAGE.purpose,
         eyebrow=PAGE.group,
         show_logo=True,
-        scene="network",
+        scene="blocks",
     )
 
     try:

@@ -46,6 +46,7 @@ def render() -> None:
             status_label="No runs recorded",
             status_tone="warning",
             show_logo=True,
+            scene="skeleton",
         )
         render_standard_section(
             "Person and object detections",
@@ -77,6 +78,7 @@ def render() -> None:
         eyebrow=PAGE.group,
         notice="Temporary track IDs follow a detection within one run. A person may receive more than one ID.",
         show_logo=True,
+        scene="skeleton",
     )
     selected_run = render_run_selector(
         runs, key="detection_tracking_run_selector", label="Analysis",

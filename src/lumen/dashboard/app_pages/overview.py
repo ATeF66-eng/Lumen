@@ -25,6 +25,7 @@ from lumen.dashboard.data import (
     run_overview_rows,
     scoped_events,
 )
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.runtime import load_repository
 from lumen.schemas import Event, ReviewStatus
 
@@ -56,6 +57,7 @@ def render() -> None:
         show_logo=True,
     )
     if not runs:
+        illustration("video")
         empty_state("No runs recorded", "Candidate observations appear after a video is processed.")
         if not public_demo and auth.can(Permission.PIPELINE_RUN):
             st.page_link("app_pages/upload_run.py", label="Upload & Run")
@@ -93,6 +95,7 @@ def render() -> None:
             key="overview_pending_action",
         ):
             if scope:
+                illustration("clear")
                 st.caption(
                     "No observations are awaiting review for these analyses."
                     if any(counts.values())

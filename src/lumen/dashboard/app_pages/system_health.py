@@ -67,7 +67,7 @@ def render() -> None:
             )
         ),
         show_logo=True,
-        scene="signal",
+        scene="pulse",
     )
     if public_demo:
         st.caption(PUBLIC_DEMO_FOOTNOTE)

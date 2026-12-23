@@ -1,0 +1,19 @@
+<svg viewBox="0 0 320 220" xmlns="http://www.w3.org/2000/svg">
+<ellipse class="art-shadow" cx="160" cy="207" rx="76" ry="6"/>
+<g class="art-bob">
+<rect x="100" y="34" width="112" height="162" rx="14" fill="#5E9CFF"/>
+<rect x="110" y="50" width="92" height="136" rx="6" fill="#FFF"/>
+<rect x="132" y="24" width="48" height="24" rx="8" fill="#FFC857"/><circle cx="156" cy="33" r="4" fill="#14254D"/>
+<g fill="#D3E1FA"><rect x="146" y="72" width="44" height="8" rx="4"/><rect x="146" y="102" width="34" height="8" rx="4"/><rect x="146" y="132" width="40" height="8" rx="4"/></g>
+<g fill="none" stroke="#2FA88D" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+<path class="art-tick" pathLength="1" d="M121 76l5 5 9-11"/><path class="art-tick" pathLength="1" d="M121 106l5 5 9-11"/><path class="art-tick" pathLength="1" d="M121 136l5 5 9-11"/>
+</g>
+</g>
+<g class="art-badge">
+<circle cx="212" cy="164" r="32" fill="#45BFA4"/>
+<path class="art-tick art-tick--big" pathLength="1" d="M197 165l11 11 20-23" fill="none" stroke="#FFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g class="art-sparks" fill="none" stroke-width="5" stroke-linecap="round">
+<path d="M212 118v-12" stroke="#FFC857"/><path d="M245 131l9-9" stroke="#5E9CFF"/><path d="M259 164h12" stroke="#FFA894"/><path d="M245 197l8 8" stroke="#FFC857"/>
+</g>
+</svg>

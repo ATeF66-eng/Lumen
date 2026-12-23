@@ -1,0 +1,128 @@
+/* Placed inside each drawing by illustrations.py. A drawing is shown as an image, so page styles do not
+   reach it, and its colors must work on light and dark. The resting pose is the finished picture: it is
+   what people see who asked their computer for less motion. */
+svg * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.art-shadow {
+  fill: rgba(94, 156, 255, 0.24);
+}
+
+.art-belt {
+  fill: rgba(125, 150, 200, 0.4);
+}
+
+.art-belt-dash {
+  stroke: #7D96C8;
+}
+
+:is(.art-scan, .art-dots),
+svg[data-state="thinking"] .art-mouth {
+  opacity: 0;
+}
+
+svg[data-state="thinking"] .art-dots {
+  opacity: 1;
+}
+
+.art-photo:nth-of-type(1) { transform: translateX(16px); }
+.art-photo:nth-of-type(2) { transform: translateX(62px); }
+.art-photo:nth-of-type(3) { opacity: 0; }
+.art-output { transform: translateX(262px); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .art-bob { animation: art-bob 4s ease-in-out infinite; }
+  .art-blink { animation: art-blink 4s linear infinite; }
+
+  /* Worker: the helmet lands, then a scan passes. */
+  .art-helmet { animation: art-helmet 750ms 150ms backwards; }
+  .art-brackets { animation: art-brackets 420ms 800ms ease-out backwards; }
+  .art-scan {
+    filter: drop-shadow(0 0 5px #5FDCC0);
+    animation: art-scan 4s 1.4s ease-in-out infinite;
+  }
+
+  /* Clear queue: three ticks, then the badge. */
+  .art-tick { stroke-dasharray: 1; animation: art-draw 280ms ease-out backwards; }
+  .art-tick:nth-of-type(1) { animation-delay: 250ms; }
+  .art-tick:nth-of-type(2) { animation-delay: 500ms; }
+  .art-tick:nth-of-type(3) { animation-delay: 750ms; }
+  .art-tick--big { animation-delay: 1250ms !important; }
+  .art-badge { animation: art-pop 450ms 1s cubic-bezier(0.3, 1.8, 0.5, 1) backwards; }
+  .art-sparks { animation: art-spark 3.5s 1.35s ease-out infinite backwards; }
+
+  /* Training: pictures go into the chip and a better model comes out. */
+  .art-photo { opacity: 0; animation: art-photo 4.5s linear infinite backwards; }
+  .art-photo:nth-of-type(2) { animation-delay: 1.5s; }
+  .art-photo:nth-of-type(3) { animation-delay: 3s; }
+  .art-chip { animation: art-chip 1.5s ease-in-out infinite; }
+  .art-links { animation: art-flow 900ms linear infinite; }
+  .art-belt-dash { animation: art-flow-belt 900ms linear infinite; }
+  .art-output { animation: art-output 4.5s 2.5s ease-in-out infinite backwards; }
+
+  /* Nothing found, no alerts, no camera, no video. */
+  .art-lens { animation: art-lens 5s ease-in-out infinite; }
+  .art-breathe { transform-origin: 50% 100%; animation: art-breathe 3.6s ease-in-out infinite; }
+  .art-doze { animation: art-doze 3.6s ease-out infinite backwards; }
+  .art-doze:nth-of-type(2) { animation-delay: 500ms; }
+  .art-doze:nth-of-type(3) { animation-delay: 1s; }
+  .art-turn { transform-origin: 50% 100%; animation: art-turn 6s ease-in-out infinite; }
+  .art-clap { transform-origin: 0 100%; animation: art-clap 3s ease-in infinite; }
+  .art-rise { animation: art-rise 1.5s ease-in-out infinite; }
+
+  /* Assistant: waves while waiting, looks around while thinking, hops when it has an answer. */
+  .art-antenna { animation: art-glow 2s ease-in-out infinite; }
+  svg[data-state="waiting"] .art-arm {
+    transform-origin: 0 100%;
+    animation: art-wave 4s ease-in-out infinite;
+  }
+  svg[data-state="thinking"] .art-eyes { animation: art-look 2.4s ease-in-out infinite; }
+  svg[data-state="thinking"] .art-antenna { animation-duration: 600ms; }
+  svg[data-state="thinking"] .art-dots circle { animation: art-dot 1s ease-in-out infinite; }
+  svg[data-state="thinking"] .art-dots circle:nth-child(2) { animation-delay: 150ms; }
+  svg[data-state="thinking"] .art-dots circle:nth-child(3) { animation-delay: 300ms; }
+  svg[data-state="answered"] .art-bob { animation: art-hop 480ms ease-out 2; }
+}
+
+@keyframes art-bob { 50% { transform: translateY(-4px); } }
+@keyframes art-blink { 0%, 36%, 42%, 100% { transform: scaleY(1); } 39% { transform: scaleY(0.1); } }
+@keyframes art-helmet {
+  0% { transform: translateY(-120px) rotate(-20deg); animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.6); }
+  55% { transform: translateY(4px) rotate(4deg); animation-timing-function: ease-out; }
+  78% { transform: translateY(-8px) rotate(1deg); animation-timing-function: ease-in; }
+}
+@keyframes art-brackets { from { opacity: 0; transform: scale(1.25); } }
+@keyframes art-scan {
+  0% { opacity: 0; transform: translateY(0); }
+  8%, 38% { opacity: 1; }
+  46%, 100% { opacity: 0; transform: translateY(170px); }
+}
+@keyframes art-draw { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } }
+@keyframes art-pop { from { transform: scale(0); } }
+@keyframes art-spark { 0% { opacity: 0; transform: scale(0.6); } 12%, 60% { opacity: 1; transform: scale(1); } 80%, 100% { opacity: 0; transform: scale(1.08); } }
+@keyframes art-photo {
+  0% { opacity: 0; transform: translateX(-10px); }
+  8%, 32% { opacity: 1; }
+  40%, 100% { opacity: 0; transform: translateX(104px) scale(0.55); }
+}
+@keyframes art-chip { 50% { transform: scale(1.03); } }
+@keyframes art-flow { to { stroke-dashoffset: -22; } }
+@keyframes art-flow-belt { to { stroke-dashoffset: -32; } }
+@keyframes art-output {
+  0% { opacity: 0; transform: translateX(200px) scale(0.4); }
+  14%, 44% { opacity: 1; transform: translateX(258px) scale(1); }
+  58%, 100% { opacity: 0; transform: translateX(300px) scale(1); }
+}
+@keyframes art-lens { 25% { transform: translate(-48px, -34px); } 50% { transform: translate(-54px, 14px); } 75% { transform: translate(4px, 20px); } }
+@keyframes art-breathe { 50% { transform: scale(1.025, 0.97); } }
+@keyframes art-doze { 0% { opacity: 0; transform: translate(-6px, 8px) scale(0.7); } 25%, 60% { opacity: 1; } 90%, 100% { opacity: 0; transform: translate(4px, -8px); } }
+@keyframes art-turn { 20%, 35% { transform: rotate(-7deg); } 60%, 75% { transform: rotate(6deg); } }
+@keyframes art-clap { 0%, 55%, 100% { transform: rotate(0); } 80% { transform: rotate(-16deg); } }
+@keyframes art-rise { 50% { transform: translateY(-7px); } }
+@keyframes art-glow { 50% { opacity: 0.45; } }
+@keyframes art-wave { 0%, 50%, 100% { transform: rotate(0); } 10%, 30% { transform: rotate(-24deg); } 20%, 40% { transform: rotate(14deg); } }
+@keyframes art-look { 0%, 100% { transform: translate(-7px, -4px); } 50% { transform: translate(7px, -4px); } }
+@keyframes art-dot { 50% { transform: translateY(-6px); } }
+@keyframes art-hop { 40% { transform: translateY(-16px) scaleY(1.04); } 85% { transform: scaleY(0.96); } }

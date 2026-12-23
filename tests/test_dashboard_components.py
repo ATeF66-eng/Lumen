@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import ast
+import base64
+import re
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import MagicMock
+from xml.etree import ElementTree
 
 import pandas as pd
 import pytest
@@ -26,6 +30,7 @@ from lumen.dashboard.components import (
     status_indicator,
 )
 from lumen.dashboard.components import tables as tables_module
+from lumen.dashboard.illustrations import Name, illustration_html
 from lumen.dashboard.theme import STATUS_TONES
 
 COMPONENTS_DIR = Path(components.__file__).resolve().parent
@@ -634,3 +639,30 @@ def test_components_import_only_approved_dependencies_and_no_io() -> None:
 def test_components_package_exports_all_public_symbols() -> None:
     for name in components.__all__:
         assert hasattr(components, name), f"Missing exported symbol: {name}"
+
+
+# --------------------------------------------------------------------------- #
+# Drawings
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name", get_args(Name))
+def test_drawings_are_self_contained_and_can_stand_still(name: str) -> None:
+    markup = illustration_html(name)
+    assert 'alt=""' in markup
+    drawing = base64.b64decode(markup.split("base64,", 1)[1].split('"', 1)[0]).decode("utf-8")
+    ElementTree.fromstring(drawing)
+    assert not re.search(r"<script|href=|url\((?!#)|@import", drawing)
+    # All motion sits behind the reduced-motion check, so the resting pose is the whole picture.
+    before, _, _ = drawing.partition("@media (prefers-reduced-motion: no-preference)")
+    assert "animation" not in before
+    used = set(re.findall(r"animation: (art-[\w-]+)", drawing))
+    assert used == set(re.findall(r"@keyframes (art-[\w-]+)", drawing))
+
+
+def test_assistant_drawing_has_states_and_can_replay() -> None:
+    images = {illustration_html("assistant", state=state) for state in ("waiting", "thinking", "answered")}
+    images |= {illustration_html("assistant", state="answered", play=play) for play in ("2", "4")}
+    assert len(images) == 5
+    with pytest.raises(ValueError, match="Unknown illustration"):
+        illustration_html("cat")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="state"):
+        illustration_html("assistant", state="asleep")  # type: ignore[arg-type]

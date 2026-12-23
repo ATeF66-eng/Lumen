@@ -15,6 +15,7 @@ from lumen.dashboard.assistant import (
 )
 from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import empty_state, panel, render_page_header
+from lumen.dashboard.illustrations import illustration_html
 from lumen.dashboard.registry import PAGES, TOOL_PAGES
 from lumen.dashboard.runtime import load_repository
 
@@ -58,7 +59,7 @@ def render() -> None:
     """Render the chat, or how to set it up."""
     auth = require_dashboard_access(Permission.ASSISTANT_USE, allow_public_demo=True)
     settings = get_settings()
-    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="network")
+    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="bubbles")
     if settings.is_public_demo:
         empty_state("Not available in the public demo", "The assistant needs your own Lumen.")
         return
@@ -83,20 +84,28 @@ def render() -> None:
             _render_pages(item.get("pages", []), position)
 
     question = None
-    if not chat:
+    robot = st.empty()
+    if chat:
+        robot.html(illustration_html("assistant", state="answered", small=True, play=str(len(chat))))
+    else:
+        robot.html(illustration_html("assistant"))
         for column, example in zip(st.columns(len(_EXAMPLES)), _EXAMPLES, strict=True):
             if column.button(example, key=f"assistant_example_{example}", width="stretch"):
                 question = example
     question = st.chat_input("Ask about Lumen", max_chars=1000, key="assistant_input") or question
     if not question:
         return
+    robot.empty()
     with st.chat_message("user"):
         st.markdown(question)
     with st.chat_message("assistant"):
+        thinking = st.empty()
+        thinking.html(illustration_html("assistant", state="thinking", small=True))
         try:
             with st.spinner("Looking it up"):
                 answer: Answer = Assistant(settings, repository, auth).ask(question, chat)
         except AssistantError as exc:
+            thinking.empty()
             st.error(str(exc))
             return
     chat.append({"role": "user", "content": question})

@@ -38,6 +38,7 @@ from lumen.dashboard.data import (
     run_source_notice,
     scoped_events,
 )
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import (
     get_run_runtime,
@@ -132,9 +133,10 @@ def render() -> None:
         "Review outcomes, candidate activity, and recorded processing performance.",
         eyebrow=PAGE.group,
         show_logo=True,
-        scene="zones",
+        scene="surface",
     )
     if not runs:
+        illustration("video")
         empty_state("No analyses available", "Analytics appear after a recording is processed.")
         return
     _render_analytics(repository, runs)

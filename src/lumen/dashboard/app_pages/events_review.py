@@ -44,6 +44,7 @@ from lumen.dashboard.data import (
     run_source_notice,
 )
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.review_reasons import (
     REASON_LABELS,
@@ -522,6 +523,7 @@ def render() -> None:
         "Inspect evidence and record an auditable human decision.",
         eyebrow=PAGE.group,
         show_logo=True,
+        scene="cards",
     )
     if public_demo:
         st.info("Review decisions are not accepted by this instance.", icon=":material/lock:")
@@ -529,6 +531,7 @@ def render() -> None:
     repository = load_repository()
     runs = repository.list_runs(limit=200)
     if not runs:
+        illustration("video")
         empty_state(
             "No runs yet", "Candidate observations and evidence appear after a video is processed."
         )
@@ -655,6 +658,7 @@ def render() -> None:
 
     if not events:
         with panel("Candidate events", key="events-card"):
+            illustration("search")
             empty_state(
                 "No events match the current filters",
                 "Broaden the review status, event type, or zone filters to see more observations.",

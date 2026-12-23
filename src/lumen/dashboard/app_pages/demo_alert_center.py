@@ -449,7 +449,7 @@ def render() -> None:
             )
         ),
         show_logo=True,
-        scene="signal",
+        scene="bell",
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)

@@ -65,6 +65,7 @@ def render() -> None:
             else None
         ),
         show_logo=True,
+        scene="screens",
     )
 
     session, all_tiles = load_demo_wall_tiles(
