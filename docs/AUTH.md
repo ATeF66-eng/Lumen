@@ -59,7 +59,7 @@ A disabled or temporarily locked administrator does not satisfy step 4. If authe
 | `viewer` | Read-only access to runs, events, clips, telemetry, zones, analytics, health, redacted runtime settings, and the chat assistant (`assistant:use`). |
 | `operator` | `viewer` permissions plus human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`), and worker names (`workers:read`). |
 | `engineer` | `operator` permissions plus `Upload & Run` (`pipeline:run`), `Draw Zones` (`zones:write`), `Train Models` (`models:manage`), run registration (`runs:write`), and machine telemetry ingestion (`telemetry:write`). |
-| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), and the worker register (`workers:write`). |
+| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), the worker register (`workers:write`), and live alerts (`alerts:manage`). |
 
 Permissions are defined centrally in `src/lumen/auth/rbac.py` (`PERMISSION_REGISTRY`). Self-service password updates and own-session revocation are always scoped to `actor.user_id`; admins cannot modify their own role or disable/demote the last active administrator.
 

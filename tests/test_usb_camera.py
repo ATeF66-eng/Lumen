@@ -13,8 +13,10 @@ from lumen.config import load_config
 from lumen.dashboard import usb_camera, usb_media
 from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG, at_source_fps
 from lumen.dashboard.usb_session import CameraSession
+from lumen.events import EventKey, OpenedEvent
 from lumen.ingestion.usb_camera import CameraDevice
 from lumen.perception.tensorrt import engine_path, use_engine
+from lumen.schemas import EventType
 
 
 class _Capture:
@@ -65,6 +67,41 @@ def test_live_run_saves_intervals_until_it_ends(monkeypatch, ending):
     assert len(calls) == len({id(reader) for reader in calls}) == 3
     assert run.status.endswith("Results saved · 30 samples · 3 alerts")
     assert run.status.startswith("The camera stopped") is (ending == "disconnected")
+
+
+def test_live_events_send_an_alert_with_the_camera_name(monkeypatch):
+    models = SimpleNamespace(person=object(), pose=object(), phone=object(), ppe=object())
+    monkeypatch.setattr(usb_camera, "UsbCapture", _Capture)
+    monkeypatch.setattr(usb_camera, "_bind_usb_camera", lambda loaded, *_: loaded)
+    monkeypatch.setattr(usb_camera.CameraRun, "_warm", lambda self: None)
+    run = usb_camera.CameraRun(lambda: None)
+    run._warm_models = Future()
+    run._warm_models.set_result((object(), models))
+    alerts, flushed = [], []
+    run._alerts = type("Sender", (), {
+        "__call__": lambda self, alert: alerts.append(alert),
+        "flush": lambda self, timeout: flushed.append(timeout),
+    })()
+
+    def save(**kwargs):
+        kwargs["on_event_opened"](OpenedEvent(
+            event_id="evt-1", key=EventKey(rule_id="possible_missing_ppe", track_id=4),
+            event_type=EventType.POSSIBLE_MISSING_PPE, start_video_time_s=1.0,
+            params={"missing_items": ["helmet"]},
+        ))
+        run.stop()
+        return SimpleNamespace(processed_frames=10, event_count=1)
+
+    monkeypatch.setattr(usb_camera, "wait_for_live_reader", lambda *_, **__: SimpleNamespace(
+        max_duration_s=None, started_at=datetime.now(UTC),
+        metadata=SimpleNamespace(width=960, height=540),
+    ))
+    monkeypatch.setattr(usb_camera, "run_ingestion", save)
+    run.start(CameraDevice("Line 1", "camera-1"))
+    run._worker.join(timeout=10)
+
+    assert [(item.camera_name, item.missing_items) for item in alerts] == [("Line 1", ("helmet",))]
+    assert flushed
 
 
 def test_slow_videos_keep_rule_timing_in_seconds():

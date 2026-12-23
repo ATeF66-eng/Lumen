@@ -831,3 +831,24 @@ through `LUMEN_ASSISTANT_BASE_URL` and `LUMEN_ASSISTANT_MODEL`.
   assistant cannot rank or judge workers.
 
 [PRIVACY.md](docs/PRIVACY.md#chat-assistant) lists exactly what is sent.
+
+## D-056 - Live detection sends Telegram alerts
+
+- Date: 2026-12-23
+- Status: accepted
+
+The project owner asked for real alerts. Live detection with a camera connected to this computer now
+sends a Telegram message when a candidate event opens, not when its recording is saved.
+
+- **Off by default.** An administrator adds a bot token, connects a chat, and can change the event types,
+  language, and repeat time while the camera runs. The token stays in `.env`.
+- **Few messages.** The same event type on the same camera and zone is held back for 10 minutes by
+  default. The next message says how many were held. Too many messages would make people ignore them.
+- **Detection never waits.** Sending has its own thread. Network trouble is retried for up to 10 minutes,
+  and every alert that was not sent is listed with the reason.
+- **Careful words, no personal data.** Every message says it can be wrong. There are no pictures, names,
+  or worker IDs.
+
+An alert is not a safety function: Telegram, the internet, or the model can fail. It must not replace
+guards, interlocks, or supervision. Uploaded videos and the separate network camera worker do not send
+alerts.

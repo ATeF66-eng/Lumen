@@ -31,7 +31,7 @@ from lumen.config import (
     get_settings,
 )
 from lumen.context.telemetry import MachineStateIndex
-from lumen.events import EventEngine
+from lumen.events import EventEngine, OpenedEvent
 from lumen.events.coverage import RuleCoverageBlocked, resolve_run_scope
 from lumen.events.factory import construct_rules
 from lumen.events.rules import AbsenceRule, InactivityRule, MissingPpeRule
@@ -290,6 +290,7 @@ def run_ingestion(
     on_running: Callable[[RunManifest], None] | None = None,
     on_live_event: Callable[[Event], None] | None = None,
     live_metrics: LiveMetrics | None = None,
+    on_event_opened: Callable[[OpenedEvent], None] | None = None,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
 
@@ -316,6 +317,8 @@ def run_ingestion(
         on_live_event: Receive finalized EventEngine output after evidence encoding.
             The caller owns delivery and must leave repository writes disabled.
         live_metrics: Optional live-worker stage telemetry.
+        on_event_opened: Receive each candidate the moment it opens, before it is saved. It runs on
+            the processing thread, so it must return at once.
 
     Returns:
         A :class:`RunResult` describing the files written.
@@ -1000,6 +1003,9 @@ def run_ingestion(
                             raise
                     update = event_engine.update(observations, sample.video_time_s)
                     closed_events.extend(update.closed)
+                    if on_event_opened is not None:
+                        for opened_event in update.opened:
+                            on_event_opened(opened_event)
                     alerts = event_engine.open_alerts()
                     # Buffered evidence frames are drawn later with the alerts of their own moment.
                     alerts_by_frame[sample.frame_index] = alerts

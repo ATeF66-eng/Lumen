@@ -69,6 +69,7 @@ class OpenedEvent:
     event_type: EventType
     start_video_time_s: float
     bbox: tuple[float, float, float, float] | None = None
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -229,6 +230,7 @@ class EventEngine:
                         event_type=observation.event_type,
                         start_video_time_s=open_event.start_video_time_s,
                         bbox=open_event.bbox,
+                        params=dict(observation.params),
                     )
                 )
 

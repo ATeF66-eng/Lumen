@@ -144,6 +144,14 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         group="Workspace",
     ),
     PageDefinition(
+        slug="alerts",
+        module_name="alerts",
+        title="Alerts",
+        icon=":material/campaign:",
+        purpose="Get a Telegram message when live detection sees a possible event.",
+        group="Workspace",
+    ),
+    PageDefinition(
         slug="workers",
         module_name="workers",
         title="Workers",
@@ -201,6 +209,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "draw-zones": Permission.ZONES_WRITE,
     "assistant": Permission.ASSISTANT_USE,
     "train-models": Permission.MODELS_MANAGE,
+    "alerts": Permission.ALERTS_MANAGE,
     "workers": Permission.WORKERS_WRITE,
     "demo-camera-wall": Permission.RUNS_READ,
     "demo-alert-center": Permission.EVENTS_READ,

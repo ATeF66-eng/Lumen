@@ -14,6 +14,7 @@ from time import monotonic
 
 import numpy as np
 
+from lumen.alerts import Alert, AlertSender
 from lumen.config import (
     AppConfig,
     ConfigError,
@@ -30,6 +31,7 @@ from lumen.dashboard.pipeline_config import (
     head_blur_toggle_allowed,
     resolve_local_checkpoints,
 )
+from lumen.events import OpenedEvent
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import wait_for_live_reader
 from lumen.ingestion.usb_camera import HEIGHT, WIDTH, CameraDevice, UsbCapture, encode_preview
@@ -46,7 +48,7 @@ from lumen.perception.factory import (
 from lumen.perception.pose import YoloPoseEstimator
 from lumen.perception.tensorrt import InputShape, use_engine
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import Detection, FrameResult, TimestampSource
+from lumen.schemas import Detection, FrameResult, TimestampSource, utcnow
 
 # Live detection runs until stopped. Each interval is saved as its own run, which
 # bounds memory use and makes alerts reviewable while the camera keeps running.
@@ -162,6 +164,7 @@ class CameraRun:
         self.status = "Ready for Admin to connect a camera."
         self.live_detection: LiveDetection | None = None
         self._frame_times: deque[float] = deque(maxlen=20)
+        self._alerts = AlertSender(get_settings())
         Thread(target=self._warm, name="lumen-usb-warmup").start()
 
     def _warm(self) -> None:
@@ -260,6 +263,16 @@ class CameraRun:
         self._notify()
 
     def _run(self, device: CameraDevice) -> None:
+        def alert(event: OpenedEvent) -> None:
+            self._alerts(Alert(
+                event_type=event.event_type,
+                camera_id=device.camera_id,
+                camera_name=device.label,
+                at=utcnow(),
+                zone_id=event.key.zone_id or event.key.workstation_id,
+                missing_items=tuple(map(str, event.params.get("missing_items") or ())),
+            ))
+
         try:
             with UsbCapture(device, self._stop) as capture:
                 self.status = "Opening camera and preparing protected preview…"
@@ -288,6 +301,7 @@ class CameraRun:
                         phone_detector=models.phone, ppe_detector=models.ppe,
                         person_checker=self._person_checker,
                         on_frame=self._publish_detection,
+                        on_event_opened=alert,
                     )
                     samples += result.processed_frames
                     alerts += result.event_count
@@ -304,5 +318,6 @@ class CameraRun:
             logger.exception("USB camera run failed")
             self.status = "Processing failed. Check the launch window for details."
         finally:
+            self._alerts.flush(timeout=5.0)
             self.live_detection = None
             self._notify()

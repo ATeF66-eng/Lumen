@@ -24,6 +24,7 @@ class Permission(StrEnum):
     EVENTS_READ = "events:read"
     EVENTS_REVIEW = "events:review"
     NOTIFICATIONS_DISPATCH = "notifications:dispatch"
+    ALERTS_MANAGE = "alerts:manage"
     PIPELINE_RUN = "pipeline:run"
     ZONES_READ = "zones:read"
     ZONES_WRITE = "zones:write"
@@ -115,6 +116,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_OPERATOR_UP,
         api_operations=(),
         dashboard_actions=("Dispatch notification preview on Demo Alert Center",),
+    ),
+    PermissionSpec(
+        permission=Permission.ALERTS_MANAGE,
+        description="Connect the alert chat and choose which live events send a message.",
+        allowed_roles=_ADMIN_ONLY,
+        api_operations=(),
+        dashboard_actions=("Access Alerts page",),
     ),
     PermissionSpec(
         permission=Permission.PIPELINE_RUN,

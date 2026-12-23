@@ -176,6 +176,21 @@ features:
       Dependent on local ppe_yolo11s.pt weights, high-visibility garment colors, and camera angle;
       small head crops at distance reduce recall.
 
+  - id: live_telegram_alerts
+    name: "Live Telegram Alerts"
+    category: "Notifications"
+    status: prototype
+    phase: "Phase 1"
+    summary: >
+      Live detection sends an English or Arabic Telegram message when a possible event starts. Repeats
+      are held back and counted, and failed alerts are listed with the reason.
+    evidence_paths:
+      - "src/lumen/alerts.py"
+      - "src/lumen/dashboard/app_pages/alerts.py"
+      - "tests/test_alerts.py"
+    limitations: >
+      Works with a camera connected to this computer. Needs the internet and is not a safety function.
+
   - id: bilingual_alert_and_telegram
     name: "English/Arabic Candidate Templates & Notification Backends"
     category: "Notifications"

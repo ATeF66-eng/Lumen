@@ -1,7 +1,8 @@
 # Privacy and safety
 
 Lumen is a local review tool for recorded industrial video. It works offline unless an administrator
-turns on the [chat assistant](#chat-assistant), which uses an online AI service. It is designed to surface
+turns on the [chat assistant](#chat-assistant) or [Telegram alerts](#telegram-alerts), which use online
+services. It is designed to surface
 candidate safety events for a human reviewer, not to score workers or measure productivity.
 Registered workers can be identified by a printed tag so a safety event reaches the right person. This document
 states the Phase 1 guarantees, the data flows, and the limits a reviewer must keep in mind.
@@ -37,6 +38,17 @@ recorded video -> local process -> frames, detections, tracks, features, events
 - The API and dashboard read the local repository. They do not send events or clips to a remote
   service.
 - `POST /runs` registers a local run directory; it does not upload video.
+
+### Telegram alerts
+
+Alerts are off until an administrator sets `LUMEN_TELEGRAM_BOT_TOKEN` and connects a chat. Each message
+then holds the event type, camera name, zone ID, time, missing PPE items, and the number of similar
+events held back. It never holds pictures, worker names, or worker IDs. Do not put personal names in
+camera names or zone IDs.
+
+Messages pass through Telegram and stay in the chat until someone deletes them there; `lumen purge`
+does not reach them. Everyone in a connected group sees every alert. Lumen keeps the last 500 to 1,000
+delivery results in `outputs/alerts/log.jsonl`, without message text.
 
 ### Chat assistant
 
