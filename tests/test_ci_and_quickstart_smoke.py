@@ -147,7 +147,7 @@ def test_public_and_unset_modes_refuse_prohibited_cli_write_operations(
         res = subprocess.run(
             [*CLI, *args],
             env=env,
-            cwd=ROOT,
+            cwd=tmp_path,
             capture_output=True,
             text=True,
             timeout=20,

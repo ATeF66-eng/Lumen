@@ -10,8 +10,24 @@ import cv2
 import numpy as np
 import pytest
 import yaml
+from pydantic_settings import DotEnvSettingsSource
 
 from lumen.storage import Repository
+
+_PROJECT_DOTENV = Path(__file__).resolve().parents[1] / ".env"
+
+
+@pytest.fixture(autouse=True)
+def _ignore_project_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's own .env out of the tests; .env files that tests write still load."""
+    read = DotEnvSettingsSource._read_env_file
+
+    def read_unless_project(self: DotEnvSettingsSource, file_path: Path) -> Any:
+        if Path(file_path).resolve() == _PROJECT_DOTENV:
+            return {}
+        return read(self, file_path)
+
+    monkeypatch.setattr(DotEnvSettingsSource, "_read_env_file", read_unless_project)
 
 
 @pytest.fixture

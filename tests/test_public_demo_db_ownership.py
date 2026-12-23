@@ -45,6 +45,7 @@ def _create_unrelated_sqlite_db(db_path: Path, *, rows: list[tuple[int, str]]) -
             rows,
         )
         conn.commit()
+    conn.close()
 
 
 def _read_unrelated_sqlite_rows(db_path: Path) -> list[tuple[int, str]]:
@@ -257,7 +258,7 @@ def test_permission_and_disk_full_failures_do_not_unlink_database(
     paths_perm = settings_perm.public_demo_paths
     paths_perm.session_path.write_text("{broken", encoding="utf-8")
 
-    if os.geteuid() != 0:
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
         paths_perm.database_path.chmod(0o444)
         try:
             with pytest.raises(PublicDemoError):
@@ -665,7 +666,7 @@ def test_bootstrap_lock_private_dir_rejects_symlinks_bad_perms_ownership_and_ser
     assert victim.read_text(encoding="utf-8") == "keep"
 
     # 3. Unexpected permissions on lock directory or lock file fail closed.
-    if os.geteuid() != 0:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         bad_dir = tmp_path / "bad_perm_dir"
         bad_dir.mkdir(mode=0o755)
         bad_dir.chmod(0o755)
@@ -681,23 +682,24 @@ def test_bootstrap_lock_private_dir_rejects_symlinks_bad_perms_ownership_and_ser
             pass
 
     # 4. Unexpected ownership (simulated st_uid mismatch) fails closed.
-    real_fstat = os.fstat
-    fake_uid = (os.geteuid() + 1) if hasattr(os, "geteuid") else 99999
+    if hasattr(os, "geteuid"):
+        real_fstat = os.fstat
+        fake_uid = os.geteuid() + 1
 
-    def fake_fstat_other_owner(fd: int) -> os.stat_result:
-        st = real_fstat(fd)
-        if stat.S_ISDIR(st.st_mode):
-            vals = list(st)
-            vals[4] = fake_uid
-            return os.stat_result(vals)
-        return st
+        def fake_fstat_other_owner(fd: int) -> os.stat_result:
+            st = real_fstat(fd)
+            if stat.S_ISDIR(st.st_mode):
+                vals = list(st)
+                vals[4] = fake_uid
+                return os.stat_result(vals)
+            return st
 
-    monkeypatch.setattr(os, "fstat", fake_fstat_other_owner)
-    with pytest.raises(PublicDemoError, match="owner"), public_demo._exclusive_bootstrap_lock(
-        tmp_path / "owner_dir" / "o.lock"
-    ):
-        pass
-    monkeypatch.undo()
+        monkeypatch.setattr(os, "fstat", fake_fstat_other_owner)
+        with pytest.raises(PublicDemoError, match="owner"), public_demo._exclusive_bootstrap_lock(
+            tmp_path / "owner_dir" / "o.lock"
+        ):
+            pass
+        monkeypatch.undo()
 
     # 5. Real cross-process simultaneous bootstrap using two subprocesses.
     demo_out = tmp_path / "proc_demo"

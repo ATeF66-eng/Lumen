@@ -839,10 +839,11 @@ def test_cli_public_mode_read_only_and_password_file_hardening(
     with pytest.raises(typer.Exit):
         _read_password_file(link)
 
-    fifo = tmp_path / "fifo.pw"
-    os.mkfifo(fifo)
-    with pytest.raises(typer.Exit):
-        _read_password_file(fifo)
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo.pw"
+        os.mkfifo(fifo)
+        with pytest.raises(typer.Exit):
+            _read_password_file(fifo)
 
     big = tmp_path / "big.pw"
     big.write_text("A" * 5000, encoding="utf-8")

@@ -108,12 +108,12 @@ def test_one_off_bootstrap_serves_authenticated_api(
         httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=2) as client,
     ):
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 60
             while True:
                 try:
                     response = client.get("/health")
                     break
-                except httpx.ConnectError:
+                except (httpx.ConnectError, httpx.ConnectTimeout):
                     if process.poll() is not None or time.monotonic() > deadline:
                         log.seek(0)
                         pytest.fail(f"API did not start: {log.read()}")

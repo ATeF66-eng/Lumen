@@ -400,6 +400,7 @@ def test_public_demo_bootstrap_rejects_symlinked_lock_file(
         get_settings.cache_clear()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="os.mkfifo is required")
 def test_public_demo_bootstrap_rejects_non_regular_lock_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

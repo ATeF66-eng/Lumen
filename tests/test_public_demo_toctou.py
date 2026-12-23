@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -132,6 +133,7 @@ def test_database_entry_replacement_before_open_and_around_connect_never_queries
         conn.execute("CREATE TABLE attacker_marker (tag TEXT)")
         conn.execute("INSERT INTO attacker_marker VALUES ('forged')")
         conn.commit()
+    conn.close()
     clone_sha = hashlib.sha256(clone_db.read_bytes()).hexdigest()
 
     good_backup = tmp_path / "good_backup.db"
@@ -179,19 +181,27 @@ def test_database_entry_replacement_before_open_and_around_connect_never_queries
 
     def _swap_during_read(fd: int, *, initial_stat: os.stat_result, **kwargs: Any) -> bytes:
         data = orig_read_all(fd, initial_stat=initial_stat, **kwargs)
+        if os.name == "nt":
+            # Windows refuses to move a file that is open, so the swap itself is impossible.
+            with pytest.raises(PermissionError):
+                os.replace(paths.database_path, good_backup)
+            return data
         os.replace(paths.database_path, good_backup)
         shutil.copy2(clone_db, paths.database_path)
         return data
 
     monkeypatch.setattr(public_demo, "_read_all_from_fd", _swap_during_read)
-    with pytest.raises(PublicDemoError, match="replaced"):
-        public_demo._open_verified_public_repository(
+    swap_refused = os.name == "nt"
+    with nullcontext() if swap_refused else pytest.raises(PublicDemoError, match="replaced"):
+        repo = public_demo._open_verified_public_repository(
             paths,
             marker,
             read_only=True,
             expected_demo_id="demo-site-v1",
             expected_identity=identity,
         )
+        assert len(repo.list_runs(limit=10)) == PUBLIC_DEMO_CAMERA_COUNT
+        repo.dispose()
     assert forbidden_traces == []
     monkeypatch.setattr(public_demo, "_read_all_from_fd", orig_read_all)
 
@@ -329,20 +339,28 @@ def test_rename_aside_replacement_of_parent_directory_fails_closed(
         res = orig_verify_dir(dir_fd, directory, **kwargs)
         if directory == paths.database_path.parent and not raced["done"]:
             raced["done"] = True
+            if os.name == "nt":
+                # Windows refuses to move a directory that is held open.
+                with pytest.raises(PermissionError):
+                    os.rename(paths.output_dir, aside_dir)
+                return res
             os.rename(paths.output_dir, aside_dir)
             os.rename(attacker_dir, paths.output_dir)
         return res
 
     monkeypatch.setattr(public_demo, "_verify_dir_fd_matches_path", _rename_aside_on_second_check)
     try:
-        with pytest.raises(PublicDemoError, match="changed"):
-            public_demo._open_verified_public_repository(
+        refused = os.name == "nt"
+        with nullcontext() if refused else pytest.raises(PublicDemoError, match="changed"):
+            repo = public_demo._open_verified_public_repository(
                 paths,
                 marker,
                 read_only=True,
                 expected_demo_id="demo-site-v1",
                 expected_identity=identity,
             )
+            repo.dispose()
+        assert raced["done"]
     finally:
         if aside_dir.exists():
             if paths.output_dir.exists():
@@ -406,6 +424,7 @@ def test_concurrent_unrelated_fd_opens_and_pooled_connections_remain_safe(
             with sqlite3.connect(clone) as c:
                 c.execute("CREATE TABLE attacker_marker (tag TEXT)")
                 c.commit()
+            c.close()
             forbidden_traces, _ = _install_sqlite_execution_tracker(
                 monkeypatch,
                 forbidden_paths={clone},
@@ -552,7 +571,7 @@ def test_unsafe_parent_and_ancestor_permissions_and_ownership_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Group/world-writable directories, non-root sticky dirs, and foreign owners fail closed."""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
         pytest.skip("POSIX non-root UID required for chmod write-permission rejection checks")
 
     # 1. World-writable (0o777) and group-writable (0o775) DB parent directory.
@@ -676,11 +695,12 @@ def test_custom_database_url_enforces_confinement_and_never_silently_rewrites(
             tmp_path / "demo_out",
             demo_database_url=f"sqlite:///{custom_db.as_posix()}",
         )
-        with pytest.raises(PublicDemoError, match="permissions"):
-            ensure_public_demo(settings)
-        # Never silently falls back to default internal DB path.
-        assert not (settings.public_demo_paths.output_dir / "lumen_demo.db").exists()
-        assert not custom_db.exists()
+        if hasattr(os, "geteuid"):  # Windows has no group/world permission bits to reject.
+            with pytest.raises(PublicDemoError, match="permissions"):
+                ensure_public_demo(settings)
+            # Never silently falls back to default internal DB path.
+            assert not (settings.public_demo_paths.output_dir / "lumen_demo.db").exists()
+            assert not custom_db.exists()
     finally:
         unsafe_parent.chmod(0o700)
 
@@ -1153,20 +1173,15 @@ def test_session_marker_rejects_symlink_parent_and_replacement_during_read(
     paths.session_path.rmdir()
 
     paths.session_path.write_bytes(real_session_bytes)
-    orig_lstat = os.lstat
+    orig_lstat = public_demo.dirfs.lstat
 
-    def swap_session_after_lstat(
-        path: Any,
-        *,
-        dir_fd: int | None = None,
-        **kwargs: Any,
-    ) -> os.stat_result:
-        st = orig_lstat(path, dir_fd=dir_fd, **kwargs)
-        if str(path) == paths.session_path.name and dir_fd is not None:
+    def swap_session_after_lstat(name: str, *, dir_fd: int) -> os.stat_result:
+        st = orig_lstat(name, dir_fd=dir_fd)
+        if name == paths.session_path.name:
             os.replace(external_session, paths.session_path)
         return st
 
-    monkeypatch.setattr(os, "lstat", swap_session_after_lstat)
+    monkeypatch.setattr(public_demo.dirfs, "lstat", swap_session_after_lstat)
     with pytest.raises(PublicDemoError, match="changed during validation"):
         validate_public_demo_session(
             paths.session_path,

@@ -19,6 +19,7 @@ import stat
 import struct
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -53,7 +54,7 @@ from lumen.demo.seed import (
     validate_demo_id,
 )
 from lumen.schemas import LumenModel, TimestampSource, utcnow
-from lumen.storage import Repository
+from lumen.storage import Repository, dirfs
 from lumen.storage.db import StorageError, install_sqlite_read_only_guard
 
 logger = logging.getLogger(__name__)
@@ -432,17 +433,11 @@ def _open_dir_nofollow(
 
     anchor = Path(unnormalized.anchor or "/")
     remaining_parts = [part for part in unnormalized.parts if part not in {"", unnormalized.anchor}]
-    anchor_flags = (
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    )
     try:
-        cur_fd = os.open(anchor, anchor_flags)
+        cur_fd = dirfs.open_dir(anchor)
     except OSError as exc:
         raise _safe_error(f"{label} anchor is inaccessible") from exc
 
-    nofollow_dir_flags = (
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    )
     try:
         cur_st = os.fstat(cur_fd)
         prev_was_root_sticky = _validate_dir_stat(
@@ -457,7 +452,7 @@ def _open_dir_nofollow(
             is_leaf = idx == len(remaining_parts) - 1
             lexical_prefix = anchor.joinpath(*remaining_parts[: idx + 1])
             try:
-                child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+                child_fd = dirfs.open_dir(part, dir_fd=cur_fd)
             except FileNotFoundError:
                 if not create:
                     raise
@@ -466,9 +461,9 @@ def _open_dir_nofollow(
                         f"{label} ancestor is unsafe for directory creation"
                     ) from None
                 with suppress(FileExistsError):
-                    os.mkdir(part, mode, dir_fd=cur_fd)
+                    dirfs.mkdir(part, mode, dir_fd=cur_fd)
                 try:
-                    child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+                    child_fd = dirfs.open_dir(part, dir_fd=cur_fd)
                 except OSError as exc:
                     if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                         raise _safe_error(
@@ -482,7 +477,7 @@ def _open_dir_nofollow(
                     and lexical_prefix in _SYSTEM_SYMLINK_STOP_PARENTS
                 ):
                     try:
-                        sym_st = os.lstat(part, dir_fd=cur_fd)
+                        sym_st = dirfs.lstat(part, dir_fd=cur_fd)
                     except OSError as sym_exc:
                         raise _safe_error(f"{label} is inaccessible") from sym_exc
                     if hasattr(os, "geteuid") and sym_st.st_uid != 0:
@@ -563,13 +558,7 @@ def _validate_directory_confinement(
 
     anchor = Path(unnormalized.anchor or "/")
     parts = [part for part in unnormalized.parts if part not in {"", unnormalized.anchor}]
-    cur_fd = os.open(
-        anchor,
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
-    )
-    nofollow_dir_flags = (
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    )
+    cur_fd = dirfs.open_dir(anchor)
     try:
         cur_st = os.fstat(cur_fd)
         prev_was_root_sticky = _validate_dir_stat(
@@ -584,7 +573,7 @@ def _validate_directory_confinement(
             is_leaf = idx == len(parts) - 1
             lexical_prefix = anchor.joinpath(*parts[: idx + 1])
             try:
-                child_fd = os.open(part, nofollow_dir_flags, dir_fd=cur_fd)
+                child_fd = dirfs.open_dir(part, dir_fd=cur_fd)
             except FileNotFoundError as exc:
                 if not allow_missing:
                     raise _safe_error(f"{label} is missing") from exc
@@ -598,7 +587,7 @@ def _validate_directory_confinement(
                     exc.errno == errno.ELOOP
                     and lexical_prefix in _SYSTEM_SYMLINK_STOP_PARENTS
                 ):
-                    sym_st = os.lstat(part, dir_fd=cur_fd)
+                    sym_st = dirfs.lstat(part, dir_fd=cur_fd)
                     if hasattr(os, "geteuid") and sym_st.st_uid != 0:
                         raise _safe_error(
                             f"{label} system symlink has unexpected owner"
@@ -691,7 +680,7 @@ def _validate_regular_file_stat(st: os.stat_result, *, label: str) -> None:
         raise _safe_error(f"{label} is not a regular file")
     if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
         raise _safe_error(f"{label} has unexpected owner")
-    if (st.st_mode & 0o022) != 0:
+    if hasattr(os, "geteuid") and (st.st_mode & 0o022) != 0:
         raise _safe_error(f"{label} has unsafe group/world-writable permissions")
 
 
@@ -706,7 +695,7 @@ def _open_regular_file_in_dir(
 ) -> tuple[int, os.stat_result] | None:
     """Safely open ``name`` inside ``parent_fd`` without blocking on FIFOs or opening devices."""
     try:
-        lst = os.lstat(name, dir_fd=parent_fd)
+        lst = dirfs.lstat(name, dir_fd=parent_fd)
     except FileNotFoundError as exc:
         if allow_missing:
             return None
@@ -722,7 +711,7 @@ def _open_regular_file_in_dir(
         | getattr(os, "O_NONBLOCK", 0)
     )
     try:
-        fd = os.open(name, open_flags, dir_fd=parent_fd)
+        fd = dirfs.open_file(name, open_flags, dir_fd=parent_fd)
     except FileNotFoundError as exc:
         if allow_missing:
             return None
@@ -853,7 +842,7 @@ def _read_ownership_marker_from_dir_fd(
 ) -> PublicDemoOwnershipMarker | None:
     """Read and validate the explicit ownership marker via an already-opened ``dir_fd``."""
     try:
-        fd = os.open(
+        fd = dirfs.open_file(
             PUBLIC_DEMO_OWNER_MARKER,
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
             dir_fd=dir_fd,
@@ -866,7 +855,7 @@ def _read_ownership_marker_from_dir_fd(
         raise _safe_error("ownership marker is invalid") from exc
     try:
         st = os.fstat(fd)
-        lst = os.lstat(PUBLIC_DEMO_OWNER_MARKER, dir_fd=dir_fd)
+        lst = dirfs.lstat(PUBLIC_DEMO_OWNER_MARKER, dir_fd=dir_fd)
         if stat.S_ISLNK(lst.st_mode):
             raise _safe_error("ownership marker must not be a symlink")
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (lst.st_dev, lst.st_ino):
@@ -933,7 +922,7 @@ def _write_marker_payload(
         except OSError as exc:
             raise _safe_error("public demo output directory is inaccessible") from exc
         try:
-            marker_st = os.lstat(PUBLIC_DEMO_OWNER_MARKER, dir_fd=active_dir_fd)
+            marker_st = dirfs.lstat(PUBLIC_DEMO_OWNER_MARKER, dir_fd=active_dir_fd)
             if stat.S_ISLNK(marker_st.st_mode):
                 raise _safe_error("ownership marker path must not be a symlink")
         except FileNotFoundError:
@@ -944,20 +933,19 @@ def _write_marker_payload(
             | os.O_EXCL
             | getattr(os, "O_NOFOLLOW", 0)
         )
-        fd = os.open(tmp_name, flags, 0o600, dir_fd=active_dir_fd)
+        fd = dirfs.open_file(tmp_name, flags, 0o600, dir_fd=active_dir_fd)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(marker.model_dump_json(indent=2) + "\n")
                 handle.flush()
-            os.replace(
+            dirfs.replace(
                 tmp_name,
                 PUBLIC_DEMO_OWNER_MARKER,
-                src_dir_fd=active_dir_fd,
-                dst_dir_fd=active_dir_fd,
+                dir_fd=active_dir_fd,
             )
         except Exception:
             with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=active_dir_fd)
+                dirfs.unlink(tmp_name, dir_fd=active_dir_fd)
             raise
     finally:
         if owned_dir_fd is not None:
@@ -1140,12 +1128,9 @@ def _safe_delete_owned_directory(
             return
         active_parent_fd = own_parent_fd
 
-    nofollow_dir_flags = (
-        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    )
     try:
         try:
-            lst = os.lstat(entry_name, dir_fd=active_parent_fd)
+            lst = dirfs.lstat(entry_name, dir_fd=active_parent_fd)
         except FileNotFoundError:
             return
         if stat.S_ISLNK(lst.st_mode):
@@ -1153,7 +1138,7 @@ def _safe_delete_owned_directory(
         if not stat.S_ISDIR(lst.st_mode):
             raise _safe_error("expected owned demo subdirectory is not a directory")
         try:
-            dir_fd = os.open(entry_name, nofollow_dir_flags, dir_fd=active_parent_fd)
+            dir_fd = dirfs.open_dir(entry_name, dir_fd=active_parent_fd)
         except FileNotFoundError:
             return
         except OSError as exc:
@@ -1171,7 +1156,7 @@ def _safe_delete_owned_directory(
             for child_name in _list_dir_entries_on_fd(dir_fd, target):
                 if child_name in {".", ".."}:
                     continue
-                child_st = os.lstat(child_name, dir_fd=dir_fd)
+                child_st = dirfs.lstat(child_name, dir_fd=dir_fd)
                 if stat.S_ISLNK(child_st.st_mode):
                     raise _safe_error("refusing to traverse symlink inside demo directory")
                 if stat.S_ISDIR(child_st.st_mode):
@@ -1181,7 +1166,7 @@ def _safe_delete_owned_directory(
                         parent_fd=dir_fd,
                     )
                 elif stat.S_ISREG(child_st.st_mode):
-                    os.unlink(child_name, dir_fd=dir_fd)
+                    dirfs.unlink(child_name, dir_fd=dir_fd)
                 else:
                     raise _safe_error(
                         "expected owned demo artifact is not a regular file or directory"
@@ -1189,13 +1174,13 @@ def _safe_delete_owned_directory(
         finally:
             os.close(dir_fd)
 
-        post_lst = os.lstat(entry_name, dir_fd=active_parent_fd)
+        post_lst = dirfs.lstat(entry_name, dir_fd=active_parent_fd)
         if stat.S_ISLNK(post_lst.st_mode) or (post_lst.st_dev, post_lst.st_ino) != (
             lst.st_dev,
             lst.st_ino,
         ):
             raise _safe_error("owned demo subdirectory changed before removal")
-        os.rmdir(entry_name, dir_fd=active_parent_fd)
+        dirfs.rmdir(entry_name, dir_fd=active_parent_fd)
     finally:
         if own_parent_fd is not None:
             os.close(own_parent_fd)
@@ -1213,11 +1198,11 @@ def _safe_unlink_owned_file(target: Path) -> None:
     try:
         _verify_dir_fd_matches_path(parent_fd, target.parent)
         try:
-            st = os.lstat(target.name, dir_fd=parent_fd)
+            st = dirfs.lstat(target.name, dir_fd=parent_fd)
         except FileNotFoundError:
             return
         _validate_regular_file_stat(st, label="owned demo artifact")
-        os.unlink(target.name, dir_fd=parent_fd)
+        dirfs.unlink(target.name, dir_fd=parent_fd)
     finally:
         os.close(parent_fd)
 
@@ -1358,13 +1343,13 @@ def _validate_camera_artifacts(
             raise PublicDemoError("demo session annotated video must not be a symlink") from exc
         try:
             try:
-                ann_lst = os.lstat(annotated_candidate.name, dir_fd=ann_parent_fd)
+                ann_lst = dirfs.lstat(annotated_candidate.name, dir_fd=ann_parent_fd)
             except FileNotFoundError as exc:
                 raise PublicDemoError("demo session annotated video is missing or empty") from exc
             if stat.S_ISLNK(ann_lst.st_mode):
                 raise PublicDemoError("demo session annotated video must not be a symlink")
             try:
-                ann_fd = os.open(
+                ann_fd = dirfs.open_file(
                     annotated_candidate.name,
                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
                     dir_fd=ann_parent_fd,
@@ -1422,7 +1407,7 @@ def _read_session_marker_nofollow(session_path: Path) -> DemoSeedSession:
 
     try:
         try:
-            lst = os.lstat(session_path.name, dir_fd=parent_fd)
+            lst = dirfs.lstat(session_path.name, dir_fd=parent_fd)
         except FileNotFoundError as exc:
             raise PublicDemoError("demo session marker is missing") from exc
         except OSError as exc:
@@ -1434,7 +1419,7 @@ def _read_session_marker_nofollow(session_path: Path) -> DemoSeedSession:
 
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
-            fd = os.open(session_path.name, flags, dir_fd=parent_fd)
+            fd = dirfs.open_file(session_path.name, flags, dir_fd=parent_fd)
         except FileNotFoundError as exc:
             raise PublicDemoError("demo session marker is missing") from exc
         except OSError as exc:
@@ -1615,7 +1600,7 @@ def _bootstrap_lock_dir() -> Path:
             raise _safe_error("bootstrap runtime directory is not a directory")
         if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             raise _safe_error("bootstrap runtime directory has unexpected owner")
-        if (st.st_mode & 0o077) != 0:
+        if hasattr(os, "geteuid") and (st.st_mode & 0o077) != 0:
             raise _safe_error("bootstrap runtime directory has unsafe permissions")
         return xdg_path / "lumen-public-demo-locks"
     return Path(tempfile.gettempdir()) / f"lumen-public-demo-locks-{uid_suffix}"
@@ -1660,10 +1645,10 @@ def _exclusive_bootstrap_lock(lock_path: Path) -> Iterator[None]:
         fd: int | None = None
         try:
             try:
-                fd = os.open(lock_name, excl_flags, 0o600, dir_fd=dir_fd)
+                fd = dirfs.open_file(lock_name, excl_flags, 0o600, dir_fd=dir_fd)
             except FileExistsError:
                 try:
-                    fd = os.open(lock_name, nofollow_flags, dir_fd=dir_fd)
+                    fd = dirfs.open_file(lock_name, nofollow_flags, dir_fd=dir_fd)
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise _safe_error("bootstrap lock path must not be a symlink") from exc
@@ -1675,7 +1660,7 @@ def _exclusive_bootstrap_lock(lock_path: Path) -> Iterator[None]:
 
             try:
                 st = os.fstat(fd)
-                lst = os.lstat(lock_name, dir_fd=dir_fd)
+                lst = dirfs.lstat(lock_name, dir_fd=dir_fd)
             except OSError as exc:
                 raise _safe_error("cannot inspect public demo bootstrap lock") from exc
             if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(lst.st_mode):
@@ -1684,7 +1669,7 @@ def _exclusive_bootstrap_lock(lock_path: Path) -> Iterator[None]:
                 raise _safe_error("bootstrap lock file changed during open")
             if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
                 raise _safe_error("bootstrap lock file has unexpected owner")
-            if (st.st_mode & 0o077) != 0:
+            if hasattr(os, "geteuid") and (st.st_mode & 0o077) != 0:
                 raise _safe_error("bootstrap lock file has unsafe permissions")
 
             handle = os.fdopen(fd, "a+", encoding="utf-8")
@@ -1699,7 +1684,15 @@ def _exclusive_bootstrap_lock(lock_path: Path) -> Iterator[None]:
                         yield
                         return
                     handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+                    # LK_LOCK gives up after ten seconds; wait for as long as flock would.
+                    while True:
+                        try:
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+                            break
+                        except OSError as exc:
+                            if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                                raise
+                            time.sleep(0.05)
                     try:
                         yield
                     finally:
@@ -1732,21 +1725,21 @@ def _write_session_marker(paths: PublicDemoPaths, session: DemoSeedSession) -> N
             label="public demo output directory",
         )
         try:
-            existing_st = os.lstat(session_name, dir_fd=dir_fd)
+            existing_st = dirfs.lstat(session_name, dir_fd=dir_fd)
             if stat.S_ISLNK(existing_st.st_mode):
                 raise _safe_error("demo session marker path must not be a symlink")
         except FileNotFoundError:
             pass
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(tmp_name, flags, 0o600, dir_fd=dir_fd)
+        fd = dirfs.open_file(tmp_name, flags, 0o600, dir_fd=dir_fd)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(session.model_dump_json(indent=2) + "\n")
                 handle.flush()
-            os.replace(tmp_name, session_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            dirfs.replace(tmp_name, session_name, dir_fd=dir_fd)
         except Exception:
             with suppress(OSError):
-                os.unlink(tmp_name, dir_fd=dir_fd)
+                dirfs.unlink(tmp_name, dir_fd=dir_fd)
             raise
     finally:
         os.close(dir_fd)
@@ -2152,7 +2145,7 @@ def _open_verified_sqlite_connection(
                     != parent_identity
                 ):
                     raise _safe_error("public demo database directory changed during open")
-                post_lst = os.lstat(db_path.name, dir_fd=parent_fd)
+                post_lst = dirfs.lstat(db_path.name, dir_fd=parent_fd)
                 _validate_regular_file_stat(post_lst, label="public demo database")
                 if (post_lst.st_dev, post_lst.st_ino) != identity:
                     raise _safe_error("public demo database file was replaced before connect")
@@ -2222,7 +2215,7 @@ def _open_verified_sqlite_connection(
                     != parent_identity
                 ):
                     raise _safe_error("public demo database directory changed during connect")
-                post_lst = os.lstat(db_path.name, dir_fd=parent_fd)
+                post_lst = dirfs.lstat(db_path.name, dir_fd=parent_fd)
                 _validate_regular_file_stat(post_lst, label="public demo database")
                 if (post_lst.st_dev, post_lst.st_ino) != identity:
                     raise _safe_error("public demo database file was replaced before connect")
@@ -2282,7 +2275,7 @@ def _open_verified_sqlite_connection(
                 != parent_identity
             ):
                 raise _safe_error("public demo database directory changed during connect")
-            post_lst = os.lstat(db_path.name, dir_fd=parent_fd)
+            post_lst = dirfs.lstat(db_path.name, dir_fd=parent_fd)
             _validate_regular_file_stat(post_lst, label="public demo database")
             if (post_lst.st_dev, post_lst.st_ino) != identity:
                 raise _safe_error("public demo database file was replaced before connect")
@@ -2748,7 +2741,7 @@ def _create_staging_database_file(parent_fd: int, staging_path: Path) -> tuple[i
         | getattr(os, "O_NOFOLLOW", 0)
     )
     try:
-        fd = os.open(staging_path.name, flags, 0o600, dir_fd=parent_fd)
+        fd = dirfs.open_file(staging_path.name, flags, 0o600, dir_fd=parent_fd)
     except OSError as exc:
         raise _safe_error("cannot create isolated staging database") from exc
     try:
@@ -2875,35 +2868,32 @@ def _publish_staging_database(
                 raise _safe_error("target public demo database changed before publication")
         for suffix in _SQLITE_SIDECAR_SUFFIXES:
             _safe_unlink_owned_file(Path(f"{paths.database_path}{suffix}"))
-        os.replace(
+        dirfs.replace(
             staging_path.name,
             paths.database_path.name,
-            src_dir_fd=parent_fd,
-            dst_dir_fd=parent_fd,
+            dir_fd=parent_fd,
         )
         if _validate_sidecars_in_dir(parent_fd, paths.database_path.name) != (None, None, None):
             raise _safe_error("public demo database left stale WAL or journal sidecars")
         return marker
 
     try:
-        os.link(
+        dirfs.link(
             staging_path.name,
             paths.database_path.name,
-            src_dir_fd=parent_fd,
-            dst_dir_fd=parent_fd,
+            dir_fd=parent_fd,
         )
     except FileExistsError as exc:
         raise _safe_error("target public demo database appeared unexpectedly during provisioning") from exc
     except OSError as exc:
         if exc.errno in {errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV}:
             try:
-                os.lstat(paths.database_path.name, dir_fd=parent_fd)
+                dirfs.lstat(paths.database_path.name, dir_fd=parent_fd)
             except FileNotFoundError:
-                os.replace(
+                dirfs.replace(
                     staging_path.name,
                     paths.database_path.name,
-                    src_dir_fd=parent_fd,
-                    dst_dir_fd=parent_fd,
+                    dir_fd=parent_fd,
                 )
                 return marker
             raise _safe_error("target public demo database appeared unexpectedly during provisioning") from exc
