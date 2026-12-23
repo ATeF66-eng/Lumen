@@ -850,5 +850,9 @@ sends a Telegram message when a candidate event opens, not when its recording is
   or worker IDs.
 
 An alert is not a safety function: Telegram, the internet, or the model can fail. It must not replace
-guards, interlocks, or supervision. Uploaded videos and the separate network camera worker do not send
-alerts.
+guards, interlocks, or supervision. The separate network camera worker does not send alerts.
+
+**Update 2026-12-23:** the project owner asked for alerts from recorded videos too. Videos analyzed on
+Upload & Run now send the same alerts while they are analyzed, with the file name and the time in the
+video. Repeats are held by video time and start fresh for each run. `lumen run` and the fake test
+backend stay silent.

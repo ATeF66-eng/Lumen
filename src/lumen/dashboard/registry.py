@@ -148,7 +148,7 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         module_name="alerts",
         title="Alerts",
         icon=":material/campaign:",
-        purpose="Get a Telegram message when live detection sees a possible event.",
+        purpose="Get a Telegram message when Lumen sees a possible event, live or in a video.",
         group="Workspace",
     ),
     PageDefinition(

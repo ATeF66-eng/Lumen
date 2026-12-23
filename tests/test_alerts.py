@@ -222,3 +222,52 @@ def test_a_failed_test_message_does_not_connect(page, monkeypatch) -> None:
     app.button(key="alerts_connect").click().run()
     assert "may not write" in app.error[0].value
     assert not load_rules(get_settings()).enabled
+
+
+def test_uploaded_videos_alert_with_their_name_and_video_time(
+    settings, repository, tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from lumen.config import load_config
+    from lumen.dashboard import upload_runner
+    from lumen.events import EventKey, OpenedEvent
+
+    service = Service()
+    monkeypatch.setattr(upload_runner, "get_settings", lambda: settings)
+    monkeypatch.setattr(alerts, "telegram", lambda _: service.client())
+    senders: list[AlertSender] = []
+
+    class Recorded(AlertSender):
+        def __init__(self, *args, **values) -> None:
+            super().__init__(*args, **values)
+            senders.append(self)
+
+    monkeypatch.setattr(upload_runner, "AlertSender", Recorded)
+
+    def run(**kwargs):
+        if kwargs["on_event_opened"] is None:
+            return SimpleNamespace()
+        # Ten minutes of video pass in an instant, so only video time can release a repeat.
+        for index, second in enumerate((65.0, 90.0, 700.0)):
+            kwargs["on_event_opened"](OpenedEvent(
+                event_id=f"evt-{index}", key=EventKey(rule_id="possible_phone_use", track_id=index),
+                event_type=EventType.POSSIBLE_PHONE_USE, start_video_time_s=second,
+            ))
+        return SimpleNamespace()
+
+    monkeypatch.setattr(upload_runner, "run_ingestion", run)
+    stored = tmp_path / "20261223T190000Z_0123456789abcdef_line_1.mp4"
+    loaded = load_config(Path(__file__).resolve().parents[1] / "configs/default.yaml")
+    values = {"video_path": stored, "loaded_config": loaded, "repository": repository}
+    for _ in range(2):
+        upload_runner.execute_uploaded_run(**values)
+        senders[-1]._thread.join(timeout=10)
+        assert not senders[-1]._thread.is_alive()
+    texts = [item["text"] for item in service.sent]
+    assert len(texts) == 4  # The second run starts fresh.
+    assert "Video: line_1.mp4\nTime in the video: 1:05" in texts[0]
+    assert "11:40" in texts[1] and "since the last alert: 1" in texts[1]
+
+    upload_runner.execute_uploaded_run(**values, use_fake_backend=True)
+    assert len(service.sent) == 4

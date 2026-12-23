@@ -1,4 +1,4 @@
-"""Alerts page — connect Telegram and choose which live events send a message."""
+"""Alerts page — connect Telegram and choose which events send a message."""
 
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ def _render_rules(rules: AlertRules, auth: AuthContext) -> None:
     with panel(
         f"Alerts go to {rules.chat_name}",
         eyebrow="On" if rules.enabled else "Off",
-        description="Changes apply at once, also while the camera is running.",
+        description="For the live camera and videos on Upload & Run. Changes apply at once.",
         key="alerts_rules_panel",
     ):
         with st.form("alerts_form", border=False):
@@ -141,8 +141,8 @@ def _render_rules(rules: AlertRules, auth: AuthContext) -> None:
             minutes = repeat.number_input(
                 "Wait before repeating (minutes)", 1, 240, rules.repeat_minutes,
                 key="alerts_repeat",
-                help="The same event type on the same camera is held back during this time and "
-                "counted in the next message.",
+                help="The same event type on the same camera, or in the same video, is held back "
+                "during this time and counted in the next message. Videos use the time in the video.",
             )
             chosen = language.selectbox(
                 "Language", list(_LANGUAGES), index=list(_LANGUAGES).index(rules.language),
@@ -175,14 +175,14 @@ def _render_log() -> None:
     entries = recent_alerts(get_settings())
     with panel("Latest alerts", eyebrow="History", key="alerts_log_panel"):
         if not entries:
-            empty_state("No alerts yet", "They appear here when live detection sees an event.")
+            empty_state("No alerts yet", "They appear here when Lumen sees an event live or in an uploaded video.")
             return
         data_table(
             pd.DataFrame([
                 {
                     "Time": f"{datetime.fromisoformat(item['at']).astimezone():%Y-%m-%d %H:%M:%S}",
                     "Event": TITLES["en"][EventType(item["event_type"])],
-                    "Camera": item["camera"],
+                    "Camera or video": item["camera"],
                     "Result": _STATUS.get(item["status"], item["status"]),
                     "Reason": item["detail"],
                 }

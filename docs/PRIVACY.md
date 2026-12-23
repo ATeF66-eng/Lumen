@@ -42,9 +42,9 @@ recorded video -> local process -> frames, detections, tracks, features, events
 ### Telegram alerts
 
 Alerts are off until an administrator sets `LUMEN_TELEGRAM_BOT_TOKEN` and connects a chat. Each message
-then holds the event type, camera name, zone ID, time, missing PPE items, and the number of similar
+then holds the event type, camera name or uploaded video file name, zone ID, time, missing PPE items, and the number of similar
 events held back. It never holds pictures, worker names, or worker IDs. Do not put personal names in
-camera names or zone IDs.
+camera names, video file names, or zone IDs.
 
 Messages pass through Telegram and stay in the chat until someone deletes them there; `lumen purge`
 does not reach them. Everyone in a connected group sees every alert. Lumen keeps the last 500 to 1,000

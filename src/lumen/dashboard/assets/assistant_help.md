@@ -5,11 +5,12 @@ Events & Review. If the picture is slow, close other programs that use the graph
 detection cannot start while a model is training.
 
 ## alerts
-The Alerts page connects a Telegram chat, so a message arrives a moment after live detection sees a
-possible event. An Admin sets it up once: create a bot with BotFather in Telegram, put its token in the
+The Alerts page connects a Telegram chat, so a message arrives a moment after live detection, or
+the analysis of a video on Upload & Run, sees a possible event. An Admin sets it up once: create a bot with BotFather in Telegram, put its token in the
 .env file, restart Lumen, write to the bot, and connect the chat on the Alerts page. There you choose
 the event types, the language, and how long to wait before repeating the same alert. Messages have no
-pictures or names. Uploaded videos never send alerts.
+pictures or names. Alerts from a video show its
+file name and the time in the video. Network cameras do not send alerts.
 
 ## upload
 Upload & Run analyzes a recorded video. Choose the file, keep the settings from final_config, pick

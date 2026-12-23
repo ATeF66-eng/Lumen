@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from lumen.alerts import Alert, AlertSender
 from lumen.config import (
     _SYSTEM_SYMLINK_STOP_PARENTS,
     ConfigError,
@@ -40,15 +41,17 @@ from lumen.dashboard.pipeline_config import (
     resolve_local_checkpoints,
 )
 from lumen.demo.synthetic import DEMO_START_TIME
+from lumen.events import OpenedEvent
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.video import VideoMetadata, VideoReader
 from lumen.perception.base import Detector, PoseEstimator, Tracker
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.pipeline.run import RunResult, run_ingestion
-from lumen.schemas import TimestampSource, ZonesFile
+from lumen.schemas import TimestampSource, ZonesFile, utcnow
 from lumen.storage import Repository
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_STORED_PREFIX_RE = re.compile(r"^\d{8}T\d{6}Z_(?:[0-9a-f]{16}_)?")
 _ALLOWED_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 
 #: Legacy cwd-relative upload directory used by the Draw Zones tool.
@@ -672,20 +675,41 @@ def execute_uploaded_run(
         and loaded_config.path.name == WINDOWS_SAFETY_CONFIG
     ):
         det, pose, phone, ppe = _fast_models(video_path, loaded_config)
-    return run_ingestion(
-        video_path=video_path,
-        camera_id=loaded_config.config.camera.id,
-        loaded_config=loaded_config,
-        start_time=start_time or None,
-        timestamp_anchor=anchor,
-        output_dir=output_dir,
-        max_frames=max_frames,
-        probe_container=not use_fake_backend,
-        detector=det,
-        tracker=trk,
-        pose_estimator=pose,
-        phone_detector=phone,
-        ppe_detector=ppe,
-        repository=repository,
-        on_progress=on_progress,
-    )
+    # The name the user gave the file, without the prefix added when it was stored.
+    video_name = _STORED_PREFIX_RE.sub("", video_path.name)
+    # A new sender for each run, so events in one video never hold back alerts from the next.
+    alerts = AlertSender(get_settings())
+
+    def alert(event: OpenedEvent) -> None:
+        alerts(Alert(
+            event_type=event.event_type,
+            camera_id=loaded_config.config.camera.id,
+            camera_name=video_name,
+            at=utcnow(),
+            zone_id=event.key.zone_id or event.key.workstation_id,
+            missing_items=tuple(map(str, event.params.get("missing_items") or ())),
+            video_time_s=event.start_video_time_s,
+        ))
+
+    try:
+        return run_ingestion(
+            video_path=video_path,
+            camera_id=loaded_config.config.camera.id,
+            loaded_config=loaded_config,
+            start_time=start_time or None,
+            timestamp_anchor=anchor,
+            output_dir=output_dir,
+            max_frames=max_frames,
+            probe_container=not use_fake_backend,
+            detector=det,
+            tracker=trk,
+            pose_estimator=pose,
+            phone_detector=phone,
+            ppe_detector=ppe,
+            repository=repository,
+            on_progress=on_progress,
+            # The fake backend invents events, so it must not alert anyone.
+            on_event_opened=None if use_fake_backend else alert,
+        )
+    finally:
+        alerts.finish()
