@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from lumen.config import PhoneDetectionConfig, PpeConfig
 from lumen.perception.phone import person_upper_region
@@ -57,6 +58,16 @@ class _Sample:
     model: str
     region: Region
     boxes: tuple[tuple[str, Box], ...]
+
+    def crop(self, image: np.ndarray) -> np.ndarray:
+        """Cut the crop a model sees. The person model sees whole frames, so the rest is greyed."""
+        left, top, right, bottom = self.region
+        part = image[top:bottom, left:right]
+        if self.model != "person":
+            return part
+        frame = np.full_like(image, 114)
+        frame[top:bottom, left:right] = part
+        return frame
 
 
 @dataclass(frozen=True)
@@ -232,6 +243,32 @@ def _reviewed_events(repository: Repository) -> Iterator[Event]:
                 break
 
 
+def reviewed_model(event: Event) -> str | None:
+    """Name the model that can learn from this review, or ``None``."""
+    reason = event.dismissal_reason
+    dismissed = event.review_status is ReviewStatus.DISMISSED
+    if reason is DismissalReason.NOT_A_PERSON:
+        return "person"
+    if event.event_type is EventType.POSSIBLE_PHONE_USE:
+        return "phone" if not dismissed or reason in _NO_PHONE | _REAL_PHONE else None
+    if event.event_type is EventType.POSSIBLE_MISSING_PPE:
+        learns = reason in (DismissalReason.PPE_WORN, DismissalReason.PPE_NOT_REQUIRED)
+        return "ppe" if not dismissed or learns else None
+    return None
+
+
+def count_reviews(repository: Repository) -> dict[str, tuple[int, int]]:
+    """Count saved images and recordings per model, before unclear images are left out."""
+    images: Counter[str] = Counter()
+    runs: dict[str, set[str]] = {model: set() for model in MODEL_CLASSES}
+    for event in _reviewed_events(repository):
+        model = reviewed_model(event)
+        if model is not None and event.evidence.training_frames:
+            images[model] += len(event.evidence.training_frames)
+            runs[model].add(event.run_id)
+    return {model: (images[model], len(runs[model])) for model in MODEL_CLASSES}
+
+
 def _read_detections(path: Path, frames: set[int]) -> dict[int, list[DetectionRecord]]:
     """Read only the wanted frames; a long recording has hundreds of thousands of rows."""
     found: dict[int, list[DetectionRecord]] = {index: [] for index in frames}
@@ -289,14 +326,13 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
                 except _Skip as reason:
                     skipped[str(reason)] += 1
                     continue
-                left, top, right, bottom = sample.region
                 name = f"{event.event_id}_{frame.frame_index:08d}"
                 folder = out_dir / sample.model
                 for part in ("images", "labels"):
                     (folder / part).mkdir(parents=True, exist_ok=True)
                 target = folder / "images" / f"{name}.jpg"
                 if not cv2.imwrite(
-                    str(target), image[top:bottom, left:right], [cv2.IMWRITE_JPEG_QUALITY, 95]
+                    str(target), sample.crop(image), [cv2.IMWRITE_JPEG_QUALITY, 95]
                 ):
                     raise OSError(f"could not write training image: {target}")
                 (folder / "labels" / f"{name}.txt").write_text(label, encoding="utf-8")

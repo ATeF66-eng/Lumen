@@ -37,6 +37,11 @@ def _camera_run() -> CameraSession:
     return CameraSession()
 
 
+def live_detection_running() -> bool:
+    """Whether live detection is using the graphics card."""
+    return _camera_run().running
+
+
 @st.fragment(run_every=0.5)
 def _preview() -> None:
     account = enforce_dashboard_auth()

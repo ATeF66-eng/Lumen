@@ -1387,6 +1387,33 @@ def eval_reviews(
         typer.echo(f"Report: {out}")
 
 
+@app.command("train-from-reviews")
+def train_from_reviews(
+    model: Annotated[str, typer.Option("--model", help="phone, ppe, or person.")],
+    job: Annotated[
+        Path | None, typer.Option("--job", help="Job folder. Set by the dashboard."),
+    ] = None,
+) -> None:
+    """Train one model from reviewed events and compare it with the current one."""
+    from lumen.dashboard.model_training import run_job
+    from lumen.eval.review_learning import RECIPES
+
+    if model not in RECIPES:
+        _fail(f"--model must be one of: {', '.join(RECIPES)}")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Training is disabled in public demonstration mode.")
+    repository = Repository.from_url(settings.effective_database_url)
+    try:
+        repository.initialize()
+        result = run_job(repository, model, job)
+    except (ConfigError, StorageError, ValueError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+    typer.echo(result.step)
+
+
 @data_app.command("export-reviews")
 def data_export_reviews(
     out: Annotated[

@@ -713,6 +713,10 @@ BoT-SORT require the small `lap` dependency; it is declared in `pyproject.toml`.
 - `lumen data export-reviews` turns those frames into YOLO crops and labels, one folder per model. It
   leaves out any frame whose correct labels the review does not settle. Split by `run_id` in
   `samples.csv`, so frames from one recording never appear in both training and test data.
+- `lumen train-from-reviews --model phone|ppe|person` trains in `outputs/review-training/jobs/`, keeps
+  the split in `outputs/review-training/split.json`, and writes `status.json` with the comparison. A
+  better checkpoint is copied to `models/`. The dashboard maps configured checkpoints to replacements
+  through `models/replacements.json`; the command line `lumen run` uses the configured ones.
 - `GET /clips/{id}` serves only files under the registered run output root; absolute paths,
   `..` traversal, and missing files return `404`.
 - Optional API key auth uses `LUMEN_API_KEY` and the `X-API-Key` header. `/health` stays open. When

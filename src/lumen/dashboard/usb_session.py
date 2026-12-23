@@ -15,6 +15,7 @@ import numpy as np
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Role
+from lumen.dashboard.model_training import running_job
 from lumen.dashboard.usb_camera import LiveDetection
 from lumen.ingestion.latest_frame import LatestFrameBuffer
 from lumen.ingestion.usb_camera import CameraDevice, UsbCapture
@@ -117,6 +118,8 @@ class CameraSession:
         with self._lock:
             if self.running:
                 raise ValueError("A camera test is already running.")
+            if running_job() is not None:
+                raise ValueError("A model is training. Start live detection when it ends.")
             worker = self._worker or self._launch()
             assert worker.stdin is not None
             try:

@@ -769,6 +769,7 @@ video remain available. Run file-based evaluations before expiring their inputs.
 | `lumen validate-config configs/default.yaml --preset balanced` | Validate a base config with a preset |
 | `lumen export-schemas` | Write `schemas/*.json` |
 | `lumen data export-reviews` | Turn reviewed events into labelled training images |
+| `lumen train-from-reviews` | Train one model from reviews and compare it with the current one |
 | `lumen serve --host 127.0.0.1 --port 8000` | Start the review API |
 | `lumen dashboard --port 8501` | Start the Streamlit review dashboard |
 | `lumen eval report --run-dir ...` | Write a Markdown evaluation report |

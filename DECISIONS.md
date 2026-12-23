@@ -786,7 +786,48 @@ dashboard now needs a reason, and events keep up to three frames without drawn b
   settle, such as a second phone or another person.
 - **Boxes come from the model.** A reviewer confirms what is there, not how tight the box is, so a
   sample of the export needs a look before training.
-- **Retraining stays manual.** A new model must still beat the current one on separate test clips
-  before it is switched on.
+- **Training from reviews** is described in
+  [D-054](#d-054---models-train-from-reviews-in-the-dashboard).
 
 The reason describes a detection mistake, never a worker.
+
+## D-054 - Models train from reviews in the dashboard
+
+- Date: 2026-12-23
+- Status: accepted
+
+An engineer can start training for the phone, helmet and vest, or person model on **Train Models** or
+with `lumen train-from-reviews`.
+
+- **Mixed with practice images.** Reviews are about a sixth of each short training, and the rest comes
+  from the data the model already knew, so it does not forget. The new model is averaged with the
+  current one, which was the best variant of the last phone model.
+- **Whole recordings are held out.** About a quarter of the reviewed images are only used for testing. A
+  recording stays on its side for good, so later trainings cannot learn from the test.
+- **Fixed rule.** A new model is offered only when it makes fewer mistakes on the held-out reviews, finds
+  at most 0.5 points fewer objects in the older test images, and gives at most 5% more false detections.
+- **A person decides.** Nothing switches by itself. Switching writes `models/replacements.json`, which
+  is local and never committed; `final_config.yaml` stays unchanged and going back is one click.
+- **One job at a time**, in its own process, never beside live detection, because both need the graphics
+  card.
+
+The practice images are prepared once with `scripts/prepare_review_base.py`. The person set contains
+CrowdHuman, which is for non-commercial use only.
+
+## D-055 - The chat assistant uses an online service and only reads
+
+- Date: 2026-12-23
+- Status: accepted
+
+The project owner asked for a chat assistant on a free online model. The default is `gpt-oss-120b` on
+Groq, whose free plan needs no credit card. Any service with the same `/chat/completions` format works
+through `LUMEN_ASSISTANT_BASE_URL` and `LUMEN_ASSISTANT_MODEL`.
+
+- **Off by default.** Without a key nothing is sent, and Lumen stays offline.
+- **Facts come from tools** that read events, the user guide, and training state with the user's own
+  role and camera access.
+- **No actions.** A model can be wrong or misled, so reviews, settings, and training stay with people.
+- **No worker data.** Names, worker IDs, notes, and pictures are never sent, which also means the
+  assistant cannot rank or judge workers.
+
+[PRIVACY.md](docs/PRIVACY.md#chat-assistant) lists exactly what is sent.

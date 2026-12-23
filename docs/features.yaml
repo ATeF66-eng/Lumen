@@ -94,6 +94,36 @@ features:
       Default inactivity rule remains disabled unless a site validates workstation profiles and
       trusted wall-clock timestamps.
 
+  - id: learning_from_reviews
+    name: "Model Training from Reviews"
+    category: "Perception"
+    status: prototype
+    phase: "Phase 1"
+    summary: >
+      Reviewed events become labelled images that train the phone, PPE, or person model in the
+      background. A new model is offered only when it beats the current one on held-out recordings.
+    evidence_paths:
+      - "src/lumen/eval/review_learning.py"
+      - "src/lumen/dashboard/model_training.py"
+      - "tests/test_review_learning.py"
+    limitations: >
+      The gain depends on the number and variety of reviews and has yet to be shown on site footage.
+      Practice images must be prepared once.
+
+  - id: chat_assistant
+    name: "Read-Only Chat Assistant"
+    category: "Review"
+    status: prototype
+    phase: "Phase 1"
+    summary: >
+      Answers questions about events, training, and how to use Lumen through an online AI service.
+      It is off without a key, cannot change anything, and never receives pictures or worker data.
+    evidence_paths:
+      - "src/lumen/dashboard/assistant.py"
+      - "tests/test_assistant.py"
+    limitations: >
+      Answers can be wrong. Free services limit daily use and can change their terms.
+
   - id: privacy_evidence_and_review
     name: "Head-Blurred Evidence Clips, Shared DB & Audited Review"
     category: "Privacy & Storage"

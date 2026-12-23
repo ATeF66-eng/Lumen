@@ -37,6 +37,8 @@ class Permission(StrEnum):
     API_KEYS_READ_SELF = "api_keys:read_self"
     API_KEYS_MANAGE = "api_keys:manage"
     AUDIT_SECURITY_READ = "audit_security:read"
+    MODELS_MANAGE = "models:manage"
+    ASSISTANT_USE = "assistant:use"
     WORKERS_READ = "workers:read"
     WORKERS_WRITE = "workers:write"
 
@@ -218,6 +220,20 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_ADMIN_ONLY,
         api_operations=("GET /admin/audit-security",),
         dashboard_actions=("View Security Audit Log on Settings & Access",),
+    ),
+    PermissionSpec(
+        permission=Permission.MODELS_MANAGE,
+        description="Train models from reviews, use a better one, and go back.",
+        allowed_roles=_ENGINEER_UP,
+        api_operations=(),
+        dashboard_actions=("Access Train Models page",),
+    ),
+    PermissionSpec(
+        permission=Permission.ASSISTANT_USE,
+        description="Ask the assistant. Questions and event details go to the configured AI service.",
+        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
+        api_operations=(),
+        dashboard_actions=("Access Assistant page",),
     ),
     PermissionSpec(
         permission=Permission.WORKERS_READ,

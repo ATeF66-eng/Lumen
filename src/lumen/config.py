@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -1071,7 +1072,6 @@ def _sqlite_database_path(
     if database.startswith("file:"):
         if not resolve_file_uri:
             return None
-        from urllib.parse import urlsplit
 
         uri_path = urlsplit(database).path
         if not uri_path or uri_path == ":memory:":
@@ -1346,6 +1346,10 @@ class Settings(BaseSettings):
     demo_output_dir: Path = Path("demo_public")
     demo_database_url: str | None = None
     require_dashboard_auth: bool | None = None
+    # The chat assistant is off without a key. See docs/PRIVACY.md for what it sends.
+    assistant_api_key: SecretStr | None = None
+    assistant_base_url: str = "https://api.groq.com/openai/v1"
+    assistant_model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     # Legacy/local shared-password gate. Never a production RBAC substitute.
     dashboard_password: SecretStr | None = None
 
@@ -1429,6 +1433,20 @@ class Settings(BaseSettings):
         if info.field_name == "require_dashboard_auth":
             raise ValueError("LUMEN_REQUIRE_DASHBOARD_AUTH must be '0' or '1'")
         raise ValueError(f"LUMEN_{info.field_name.upper()} must be a boolean ('0'/'1' or 'true'/'false')")
+
+    @field_validator("assistant_api_key", mode="before")
+    @classmethod
+    def _blank_assistant_key_is_unset(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("assistant_base_url")
+    @classmethod
+    def _validate_assistant_base_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        local = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+        if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and local)):
+            raise ValueError("LUMEN_ASSISTANT_BASE_URL must use https, or http on this computer")
+        return value
 
     @field_validator("auth_secret", mode="before")
     @classmethod

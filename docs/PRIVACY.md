@@ -1,6 +1,7 @@
 # Privacy and safety
 
-Lumen is a local, offline review tool for recorded industrial video. It is designed to surface
+Lumen is a local review tool for recorded industrial video. It works offline unless an administrator
+turns on the [chat assistant](#chat-assistant), which uses an online AI service. It is designed to surface
 candidate safety events for a human reviewer, not to score workers or measure productivity.
 Registered workers can be identified by a printed tag so a safety event reaches the right person. This document
 states the Phase 1 guarantees, the data flows, and the limits a reviewer must keep in mind.
@@ -37,6 +38,29 @@ recorded video -> local process -> frames, detections, tracks, features, events
   service.
 - `POST /runs` registers a local run directory; it does not upload video.
 
+### Chat assistant
+
+The assistant is off until `LUMEN_ASSISTANT_API_KEY` is set. It then sends these to the configured
+service, `api.groq.com` by default:
+
+- the user's question and the last eight messages of the chat;
+- the event details it looks up: event ID, type, time, duration, camera ID, zone, confidence, review
+  state, dismissal reason, and the rule's explanation;
+- training counts and results, and the user's role.
+
+It never sends video, pictures, review notes, file names, worker names, or worker IDs. Registered
+names are replaced before sending, but a nickname, a part of a name, or another personal detail typed
+into the chat is sent. Camera and zone names are sent, so do not put personal names in them. The chat
+stays in the browser session and is not stored by Lumen.
+
+Groq stated in December 2026 that it does not keep requests by default, except for up to 30 days when
+it investigates reliability or abuse. Check the current terms, and tell workers, before site use. Some
+free services use what you send to improve their products, so check that before changing
+`LUMEN_ASSISTANT_BASE_URL`.
+
+The assistant only reads. It cannot review events, change settings, or start training, and it has no
+way to count events per worker.
+
 ## 3. What is stored
 
 - `data/raw/` — user-provided recordings. Gitignored.
@@ -57,6 +81,10 @@ environment variables. Model weights are never committed.
 With `evidence.training_frames` above zero, each event also keeps that many full frames without boxes
 or blur, so a reviewed mistake can train the models. `configs/final_config.yaml` keeps three. None are
 saved while evidence is blurred. They are deleted with the event.
+
+**Train Models** copies crops of those frames while it works and deletes the copies at the end. The
+trained model itself cannot be made to forget a picture; go back to the original model and delete the
+`models/*_reviews_*.pt` files to remove their influence.
 
 **Prepare training images** and `lumen data export-reviews` copy crops of those frames into
 `outputs/review-training/`. The copies can show faces and printed tags. They carry event and run ids,
