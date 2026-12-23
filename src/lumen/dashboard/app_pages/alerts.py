@@ -198,7 +198,7 @@ def render() -> None:
     """Render the alert connection, choices, and history."""
     auth = require_dashboard_access(Permission.ALERTS_MANAGE, allow_public_demo=True)
     settings = get_settings()
-    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True)
+    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="signal")
     if settings.is_public_demo:
         empty_state("Not available in the public demo", "Alerts need your own Lumen and camera.")
         return

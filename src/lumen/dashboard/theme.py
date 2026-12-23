@@ -22,6 +22,9 @@ from typing import Any, Final, Literal, get_args
 
 __all__ = [
     "COLOR_TOKENS",
+    "DARK_COLORS",
+    "DARK_TOKENS",
+    "LIGHT_COLORS",
     "DESIGN_TOKENS",
     "STATUS_TONES",
     "ColorTokens",
@@ -30,6 +33,7 @@ __all__ = [
     "SpacingTokens",
     "StatusTone",
     "TypographyTokens",
+    "color_custom_properties",
     "css_custom_properties",
     "status_color",
 ]
@@ -47,6 +51,9 @@ def _read_brand_tokens() -> dict[str, Any]:
 
 _BRAND: Final[dict[str, Any]] = _read_brand_tokens()
 _COLOR: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["color"]))
+LIGHT_COLORS: Final[Mapping[str, str]] = _COLOR
+#: The dark theme, with the same names as the light palette.
+DARK_COLORS: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["color_dark"]))
 _FONT: Final[dict[str, Any]] = dict(_BRAND["font"])
 _RADIUS: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["radius"]))
 _SPACE: Final[Mapping[str, str]] = MappingProxyType(dict(_BRAND["space"]))
@@ -170,6 +177,20 @@ class DesignTokens:
 
 DESIGN_TOKENS: Final[DesignTokens] = DesignTokens()
 COLOR_TOKENS: Final[ColorTokens] = DESIGN_TOKENS.colors
+DARK_TOKENS: Final[DesignTokens] = DesignTokens(
+    colors=ColorTokens(
+        **{name: value for name, value in DARK_COLORS.items() if name in ColorTokens.__slots__},
+        surface_elevated=DARK_COLORS["sky_soft"],
+        border=DARK_COLORS["line"],
+        text_primary=DARK_COLORS["ink"],
+        text_muted=DARK_COLORS["muted"],
+        accent_cyan=DARK_COLORS["blue_dark"],
+        accent_blue=DARK_COLORS["blue"],
+        success=DARK_COLORS["mint_ink"],
+        warning=DARK_COLORS["amber_ink"],
+        critical=DARK_COLORS["coral_ink"],
+    )
+)
 
 StatusTone = Literal[
     "neutral",
@@ -296,4 +317,12 @@ def css_custom_properties(tokens: DesignTokens = DESIGN_TOKENS) -> Mapping[str, 
             "radius-color-box": radius.color_box,
             "radius-business-card": radius.business_card,
         }
+    )
+
+
+def color_custom_properties(palette: Mapping[str, str]) -> str:
+    """Return one palette as ``--lumen-*`` declarations, named as in ``design/tokens.css``."""
+    return "".join(
+        f"--lumen-{'bg' if name == 'background' else name.replace('_', '-')}:{value};"
+        for name, value in palette.items()
     )

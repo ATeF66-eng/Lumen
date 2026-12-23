@@ -15,7 +15,7 @@ import streamlit as st
 from lumen.dashboard.components.emptystate import empty_state
 from lumen.dashboard.components.panels import panel
 from lumen.dashboard.components.status import status_indicator
-from lumen.dashboard.styling import render_brand_logo_html
+from lumen.dashboard.styling import render_brand_logo_html, render_scene_html
 from lumen.dashboard.theme import STATUS_TONES
 
 __all__ = [
@@ -38,6 +38,7 @@ def render_page_header(
     notice: str | None = None,
     show_logo: bool = False,
     logo_alt_text: str = "Lumen",
+    scene: str = "worker",
 ) -> None:
     """Render the standard header for a dashboard page.
 
@@ -50,6 +51,7 @@ def render_page_header(
         notice: Optional compact caption rendered below the status indicator.
         show_logo: Whether to show the compact Lumen brand logo next to the title.
         logo_alt_text: Alt text for the brand logo when ``show_logo`` is enabled.
+        scene: Decorative 3D scene beside the title.
 
     Raises:
         ValueError: if ``title`` or ``purpose`` is blank, or ``status_tone``
@@ -82,6 +84,7 @@ def render_page_header(
     )
     st.html(
         '<div class="kai-page-header">'
+        f"{render_scene_html(scene)}"
         f"{eyebrow_html}"
         f"{title_row_html}"
         f'<p class="kai-page-header__purpose">{escape(clean_purpose)}</p>'

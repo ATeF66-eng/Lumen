@@ -34,6 +34,13 @@
   --lumen-sky-gradient-start: #A9CBFF;
   --lumen-glow-gradient-start: #FFDF9C;
 
+  /* Same in both themes: the page header, and text on blue or amber. */
+  --lumen-header-bg: #14254D;
+  --lumen-header-ink: #FFFFFF;
+  --lumen-header-soft: #E4EEFF;
+  --lumen-header-eyebrow: #FFF4D9;
+  --lumen-on-accent: #14254D;
+
   /* Type. */
   --lumen-font-latin: "Nunito", "Cairo", sans-serif;
   --lumen-font-arabic: "Cairo", "Nunito", sans-serif;
@@ -73,6 +80,36 @@
 
   /* The kit contains one elevation example (the business-card mock). */
   --lumen-shadow-card: 0 10px 30px -12px rgba(59, 123, 245, 0.35);
+}
+
+/* Dark theme. effects.js marks the page when Streamlit's own theme is dark; until it runs, the server
+   marks the first render (see styling.py). Values mirror color_dark in tokens.json. */
+:root[data-lumen-theme="dark"] {
+  color-scheme: dark;
+  --lumen-blue: #5E9CFF;
+  --lumen-blue-dark: #8AB8FF;
+  --lumen-blue-ink: #CFE0FF;
+  --lumen-sky: #1E2C50;
+  --lumen-sky-soft: #18233F;
+  --lumen-amber: #FFC857;
+  --lumen-amber-soft: #3A2D10;
+  --lumen-amber-ink: #FFD584;
+  --lumen-amber-deep: #FFE9BD;
+  --lumen-mint: #8FE3D0;
+  --lumen-mint-soft: #123A34;
+  --lumen-mint-ink: #8FE3D0;
+  --lumen-coral: #FFA894;
+  --lumen-coral-soft: #45211A;
+  --lumen-coral-ink: #FFB5A4;
+  --lumen-ink: #E3EAFB;
+  --lumen-muted: #9DABCB;
+  --lumen-line: #27365C;
+  --lumen-bg: #0B1224;
+  --lumen-surface: #131C33;
+  --lumen-sky-gradient-start: #2B4378;
+  --lumen-glow-gradient-start: #5A4518;
+  --lumen-header-bg: #16264D;
+  --lumen-shadow-card: 0 10px 30px -12px rgba(0, 0, 0, 0.6);
 }
 
 /* ---------- Foundation ---------- */
@@ -143,7 +180,7 @@ select {
 
 ::selection {
   background: var(--lumen-amber);
-  color: var(--lumen-blue-ink);
+  color: var(--lumen-on-accent);
 }
 
 /* ---------- Sidebar ---------- */
@@ -779,13 +816,13 @@ textarea {
 .stButton button[kind="primary"] {
   background: var(--lumen-blue);
   border-color: var(--lumen-blue);
-  color: var(--lumen-blue-ink);
+  color: var(--lumen-on-accent);
 }
 
 .stButton button[kind="primary"]:hover {
   background: var(--lumen-blue-dark);
   border-color: var(--lumen-blue-dark);
-  color: var(--lumen-blue-ink);
+  color: var(--lumen-on-accent);
 }
 
 .st-key-review_dismissed button {

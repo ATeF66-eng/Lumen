@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 import altair as alt
@@ -43,7 +44,7 @@ from lumen.dashboard.runtime import (
     load_repository,
     render_run_selector,
 )
-from lumen.dashboard.theme import COLOR_TOKENS
+from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS
 from lumen.eval import evaluate_reviews, export_review_training, render_review_table
 from lumen.eval.review_training import new_export_dir
 from lumen.schemas import EventType, ReviewStatus
@@ -52,12 +53,12 @@ from lumen.storage import Repository, StorageError, StoredRun
 PAGE = next(page for page in PAGES if page.slug == "analytics-reports")
 
 _REVIEW_DOMAIN = [REVIEW_STATUS_LABELS[status] for status in ReviewStatus]
-_REVIEW_RANGE = [
-    COLOR_TOKENS.amber,
-    COLOR_TOKENS.mint_ink,
-    COLOR_TOKENS.coral_ink,
-    COLOR_TOKENS.blue,
-]
+_REVIEW_COLORS = ("amber", "mint_ink", "coral_ink", "blue")
+
+
+def _chart_colors() -> Mapping[str, str]:
+    """Return the palette that stands out on the current background."""
+    return DARK_COLORS if st.context.theme.type == "dark" else LIGHT_COLORS
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -131,6 +132,7 @@ def render() -> None:
         "Review outcomes, candidate activity, and recorded processing performance.",
         eyebrow=PAGE.group,
         show_logo=True,
+        scene="zones",
     )
     if not runs:
         empty_state("No analyses available", "Analytics appear after a recording is processed.")
@@ -232,12 +234,12 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
                     y=alt.Y("Rule:N", title=None, axis=alt.Axis(labelLimit=240)),
                     color=alt.Color(
                         "Review status:N",
-                        scale=alt.Scale(domain=_REVIEW_DOMAIN, range=_REVIEW_RANGE),
+                        scale=alt.Scale(domain=_REVIEW_DOMAIN, range=[_chart_colors()[name] for name in _REVIEW_COLORS]),
                         title="Review status",
                     ),
                     tooltip=["Rule:N", "Review status:N", "Candidates:Q"],
                 )
-                .properties(height=280)
+                .properties(height=280, background="transparent")
             )
             st.altair_chart(
                 bar_chart,
@@ -322,7 +324,7 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
                 timing_df = pd.DataFrame(frame_timings)
                 latency_chart = (
                     alt.Chart(timing_df)
-                    .mark_line(color=COLOR_TOKENS.blue_dark, strokeWidth=2)
+                    .mark_line(color=_chart_colors()["blue_dark"], strokeWidth=2)
                     .encode(
                         x=alt.X("video_time_s:Q", title="Video time (s)"),
                         y=alt.Y("processing_ms:Q", title="Processing latency (ms)"),
@@ -332,7 +334,7 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
                             alt.Tooltip("processing_ms:Q", title="Latency (ms)", format=".2f"),
                         ],
                     )
-                    .properties(height=240)
+                    .properties(height=240, background="transparent")
                 )
                 st.altair_chart(
                     latency_chart,

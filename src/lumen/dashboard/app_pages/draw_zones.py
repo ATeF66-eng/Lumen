@@ -233,6 +233,7 @@ def render() -> None:
             status_tone="warning",
             notice=PUBLIC_DEMO_LABEL,
             show_logo=True,
+            scene="zones",
         )
         st.info(
             "This hosted demonstration does not accept zone edits or write YAML files.",
@@ -253,6 +254,7 @@ def render() -> None:
             "to close each shape, then save it for the selected recording or camera."
         ),
         show_logo=True,
+        scene="zones",
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)

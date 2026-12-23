@@ -10,7 +10,7 @@ gatherUsageStats = false
 
 [client]
 showErrorDetails = "none"
-toolbarMode = "minimal"
+toolbarMode = "viewer"
 
 [server]
 fileWatcherType = "none"
@@ -83,3 +83,41 @@ codeBackgroundColor = "#FFFFFF"
 codeTextColor = "#33415F"
 paddingTop = "20px"
 paddingBottom = "24px"
+
+# Dark theme. Mirrors `color_dark` in design/tokens.json.
+[theme.dark]
+primaryColor = "#5E9CFF"
+backgroundColor = "#0B1224"
+secondaryBackgroundColor = "#1E2C50"
+textColor = "#E3EAFB"
+linkColor = "#8AB8FF"
+borderColor = "#27365C"
+codeBackgroundColor = "#18233F"
+codeTextColor = "#E3EAFB"
+redColor = "#FFB5A4"
+yellowColor = "#FFD584"
+greenColor = "#8FE3D0"
+blueColor = "#8AB8FF"
+grayColor = "#9DABCB"
+chartCategoricalColors = [
+    "#5E9CFF",
+    "#FFC857",
+    "#8FE3D0",
+    "#FFA894",
+    "#CFE0FF",
+    "#8AB8FF",
+    "#9DABCB",
+]
+dataframeBorderColor = "#27365C"
+dataframeHeaderBackgroundColor = "#18233F"
+dataframeHeaderTextColor = "#E3EAFB"
+
+[theme.dark.sidebar]
+backgroundColor = "#131C33"
+secondaryBackgroundColor = "#1E2C50"
+textColor = "#E3EAFB"
+borderColor = "#27365C"
+primaryColor = "#5E9CFF"
+linkColor = "#8AB8FF"
+codeBackgroundColor = "#18233F"
+codeTextColor = "#E3EAFB"

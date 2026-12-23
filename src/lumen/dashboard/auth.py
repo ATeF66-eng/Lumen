@@ -25,6 +25,7 @@ from lumen.auth.rbac import Permission, Role, permissions_for_role
 from lumen.auth.service import AuthConfigError, AuthenticationError, AuthService
 from lumen.auth.startup import AuthStartupError, ensure_auth_startup
 from lumen.config import Settings, get_settings
+from lumen.dashboard.components import render_page_header
 from lumen.dashboard.runtime import load_repository
 from lumen.storage.db import Database
 
@@ -123,8 +124,7 @@ def _is_user_auth_active(settings: Settings, auth_service: AuthService | None) -
 
 
 def _render_user_login_form(auth_service: AuthService, *, notice: str | None = None) -> None:
-    st.title("Lumen")
-    st.caption("Sign in with your Lumen operator account.")
+    render_page_header("Lumen", "Sign in with your Lumen operator account.")
     if notice:
         st.warning(notice, icon=":material/lock:")
     username = st.text_input("Username or email", key=_AUTH_SIGN_IN_USER_KEY)
@@ -215,8 +215,7 @@ def enforce_dashboard_auth(
         if expected_stripped and not st.session_state.get(_AUTH_SESSION_KEY):
             if on_login_required is not None:
                 on_login_required()
-            st.title("Lumen")
-            st.caption("Sign in to view the public demonstration.")
+            render_page_header("Lumen", "Sign in to view the public demonstration.")
             password = st.text_input("Dashboard password", type="password", key=_AUTH_INPUT_KEY)
             if st.button("Sign in", type="primary", key=_AUTH_SUBMIT_KEY):
                 if dashboard_password_matches(password, raw_expected):
@@ -251,8 +250,7 @@ def enforce_dashboard_auth(
         if not st.session_state.get(_AUTH_SESSION_KEY):
             if on_login_required is not None:
                 on_login_required()
-            st.title("Lumen")
-            st.caption("Sign in to review candidate observations and evidence.")
+            render_page_header("Lumen", "Sign in to review candidate observations and evidence.")
             password = st.text_input("Dashboard password", type="password", key=_AUTH_INPUT_KEY)
             if st.button("Sign in", type="primary", key=_AUTH_SUBMIT_KEY):
                 if dashboard_password_matches(password, raw_expected):

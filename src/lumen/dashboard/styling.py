@@ -28,18 +28,23 @@ import streamlit as st
 
 from lumen import __version__
 from lumen.dashboard.theme import (
+    DARK_COLORS,
+    DARK_TOKENS,
     DESIGN_TOKENS,
     DesignTokens,
+    color_custom_properties,
     css_custom_properties,
 )
 
 __all__ = [
     "build_stylesheet",
     "inject_design_tokens",
+    "inject_effects",
     "inject_global_styles",
     "render_brand_header_html",
     "render_brand_logo_html",
     "render_footer_html",
+    "render_scene_html",
 ]
 
 _DASHBOARD_DIR: Path = Path(__file__).resolve().parent
@@ -47,8 +52,13 @@ _DASHBOARD_DIR: Path = Path(__file__).resolve().parent
 #: Single Brand Kit stylesheet, packaged alongside the dashboard module.
 _DESIGN_CSS_PATH: Path = _DASHBOARD_DIR / "design" / "tokens.css"
 
+_EFFECTS_PATH: Path = _DASHBOARD_DIR / "assets" / "effects.js"
+
 _PRIMARY_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-01.png"
 _ICON_LOGO_PATH: Path = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
+
+#: Decorations only: none of them shows operational data.
+SCENES: tuple[str, ...] = ("worker", "zones", "network", "signal")
 
 _BASE_STYLES: str = """
 /* ---------- Branded surfaces (component-owned classes only) ---------- */
@@ -190,9 +200,38 @@ _BASE_STYLES: str = """
 /* ---------- Page header ---------- */
 .kai-page-header {
   padding: var(--kai-space-grid) var(--kai-space-container);
-  background: var(--lumen-blue-ink);
+  position: relative;
+  overflow: hidden;
+  min-height: 168px;
+  background: linear-gradient(100deg, var(--lumen-header-bg) 45%, color-mix(in srgb, var(--lumen-header-bg) 82%, var(--lumen-blue)));
   border-radius: var(--kai-radius-card);
   border-inline-start: 3px solid var(--lumen-amber);
+  container-type: inline-size;
+}
+
+.kai-page-header__scene {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: clamp(190px, 34cqw, 320px);
+  height: 100%;
+  pointer-events: none;
+}
+
+@container (width <= 540px) {
+  .kai-page-header__scene {
+    display: none;
+  }
+}
+
+@container (width > 540px) {
+  .kai-page-header > :is(.kai-page-header__title, .kai-page-header__title-row, .kai-page-header__purpose) {
+    margin-inline-end: clamp(170px, 32cqw, 300px);
+  }
+}
+
+.kai-page-header > :not(canvas) {
+  position: relative;
 }
 
 .kai-page-header .kai-brand-logo img {
@@ -213,7 +252,7 @@ _BASE_STYLES: str = """
 
 .kai-page-header__eyebrow {
   margin: 0;
-  color: var(--lumen-amber-soft);
+  color: var(--lumen-header-eyebrow);
   font-size: var(--kai-font-size-eyebrow);
   font-weight: var(--kai-font-weight-semibold);
   letter-spacing: var(--kai-letter-spacing-eyebrow);
@@ -222,7 +261,7 @@ _BASE_STYLES: str = """
 
 .kai-page-header__title {
   margin: var(--kai-space-tight) 0;
-  color: var(--lumen-surface);
+  color: var(--lumen-header-ink);
   font-size: var(--kai-font-size-subheading);
   font-weight: var(--kai-font-weight-extrabold);
   line-height: var(--kai-line-height-title);
@@ -231,7 +270,7 @@ _BASE_STYLES: str = """
 .kai-page-header__purpose {
   max-width: 88ch;
   margin: 0;
-  color: var(--lumen-sky);
+  color: var(--lumen-header-soft);
   font-size: var(--kai-font-size-body);
   line-height: var(--kai-line-height-body);
 }
@@ -534,8 +573,8 @@ span.stMarkdownBadge {
   clip: auto;
   clip-path: none;
   white-space: normal;
-  background-color: var(--lumen-blue-ink);
-  color: var(--lumen-surface);
+  background-color: var(--lumen-header-bg);
+  color: var(--lumen-header-ink);
   border-radius: var(--lumen-radius-button);
   font-family: var(--lumen-font-latin);
   font-size: var(--lumen-text-chip);
@@ -917,6 +956,169 @@ span.stMarkdownBadge {
     transform: none;
   }
 }
+
+/* ---------- Theme switch ---------- */
+.lumen-theme-switch {
+  position: fixed;
+  top: 10px;
+  right: 60px;
+  z-index: 999991;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: 50%;
+  color: var(--lumen-ink);
+  cursor: pointer;
+}
+
+.lumen-theme-switch:hover {
+  border-color: var(--lumen-blue);
+  color: var(--lumen-blue-dark);
+}
+
+.lumen-theme-switch:focus-visible {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+/* A sun that loses its rays and becomes a moon. */
+.lumen-theme-switch::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -8deg, currentColor 0 16deg, transparent 16deg 45deg);
+  mask: radial-gradient(circle, transparent 7.5px, #000 8px 10.5px, transparent 11px);
+}
+
+:root[data-lumen-theme="dark"] .lumen-theme-switch::before {
+  transform: rotate(90deg) scale(0);
+}
+
+.lumen-theme-switch__disc {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 16px currentColor;
+}
+
+:root[data-lumen-theme="dark"] .lumen-theme-switch__disc {
+  box-shadow: inset 4px -3px 0 0 currentColor;
+  transform: scale(1.5) rotate(-20deg);
+}
+
+/* Streamlit's menu does the switching; keep it out of sight while it does. */
+:root[data-lumen-switching] [data-testid="stMainMenuPopover"] {
+  opacity: 0 !important;
+}
+
+::view-transition-old(root) {
+  animation: none;
+}
+
+::view-transition-new(root) {
+  animation: none;
+}
+
+@keyframes lumen-reveal {
+  from {
+    clip-path: circle(0 at var(--lumen-reveal-x, 100%) var(--lumen-reveal-y, 0));
+  }
+  to {
+    clip-path: circle(150vmax at var(--lumen-reveal-x, 100%) var(--lumen-reveal-y, 0));
+  }
+}
+
+/* Form buttons sit outside .stButton, so they miss its readable text color. */
+[data-testid="stBaseButton-primaryFormSubmit"] {
+  color: var(--lumen-on-accent);
+}
+
+/* ---------- Depth and motion ---------- */
+.stApp {
+  background-image:
+    radial-gradient(60rem 32rem at 100% 0, color-mix(in srgb, var(--lumen-blue) 9%, transparent), transparent),
+    radial-gradient(44rem 30rem at 20% 100%, color-mix(in srgb, var(--lumen-mint) 7%, transparent), transparent);
+}
+
+[data-testid="stAppViewContainer"] {
+  background-color: transparent;
+}
+
+/* Streamlit shows a sidebar link's selected state with a faint tint only. */
+[data-testid="stSidebarNavLink"][aria-current="page"] {
+  background: color-mix(in srgb, var(--lumen-blue) 20%, transparent);
+  box-shadow: inset 3px 0 0 var(--lumen-blue);
+}
+
+@keyframes lumen-header-in {
+  from {
+    opacity: 0;
+    transform: perspective(900px) rotateX(-10deg) translateY(-10px);
+  }
+}
+
+@keyframes lumen-card-in {
+  from {
+    opacity: 0;
+    transform: perspective(700px) rotateX(38deg) translateY(18px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-new(root) {
+    animation: lumen-reveal 520ms cubic-bezier(0.3, 0, 0.2, 1);
+  }
+
+  .lumen-theme-switch,
+  .lumen-theme-switch::before,
+  .lumen-theme-switch__disc,
+  [data-testid="stSidebarNavLink"] {
+    transition: background-color 160ms ease, box-shadow 260ms ease, color 160ms ease, transform 260ms ease;
+  }
+
+  .lumen-theme-switch:hover {
+    transform: rotate(18deg);
+  }
+
+  [data-testid="stSidebarNavLink"]:hover {
+    transform: translateX(3px);
+  }
+
+  .kai-page-header {
+    transform-origin: top;
+    animation: lumen-header-in 480ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  }
+
+  /* Metric cards only. They cannot go fullscreen, so a transform is safe here. */
+  [data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > .lumen-kpi-row-marker)
+    + [data-testid="stLayoutWrapper"] [data-testid="stColumn"] {
+    transform: perspective(800px) rotateX(var(--lumen-tilt-x, 0deg)) rotateY(var(--lumen-tilt-y, 0deg));
+    transform-origin: center;
+    transition: transform 180ms ease-out;
+    animation: lumen-card-in 520ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+
+    &:nth-child(2) { animation-delay: 70ms; }
+    &:nth-child(3) { animation-delay: 140ms; }
+    &:nth-child(4) { animation-delay: 210ms; }
+  }
+
+  .stButton button[kind="primary"] {
+    background-image: linear-gradient(110deg, transparent 40%, rgba(255, 255, 255, 0.45) 50%, transparent 60%);
+    background-position: 260% 0;
+    background-repeat: no-repeat;
+    background-size: 60% 100%;
+  }
+
+  .stButton button[kind="primary"]:hover {
+    background-position: -160% 0;
+    transition: background-position 600ms ease, background-color 120ms ease, transform 120ms ease;
+  }
+}
 """
 
 
@@ -942,13 +1144,13 @@ def inject_design_tokens() -> None:
     st.markdown(f"<style>{stylesheet}</style>", unsafe_allow_html=True)
 
 
-def _css_variable_block(tokens: DesignTokens) -> str:
-    """Render the ``:root`` block from the design tokens."""
+def _css_variable_block(tokens: DesignTokens, selector: str = ":root") -> str:
+    """Render the custom properties of one theme."""
 
     declarations = "\n".join(
         f"  --kai-{name}: {value};" for name, value in css_custom_properties(tokens).items()
     )
-    return f":root {{\n{declarations}\n}}"
+    return f"{selector} {{\n{declarations}\n}}"
 
 
 def build_stylesheet(tokens: DesignTokens = DESIGN_TOKENS) -> str:
@@ -957,7 +1159,8 @@ def build_stylesheet(tokens: DesignTokens = DESIGN_TOKENS) -> str:
     Pure function: no Streamlit calls, so it can be unit tested directly.
     """
 
-    return f"{_css_variable_block(tokens)}\n{_BASE_STYLES.strip()}\n"
+    dark = _css_variable_block(DARK_TOKENS, ':root[data-lumen-theme="dark"]')
+    return f"{_css_variable_block(tokens)}\n{dark}\n{_BASE_STYLES.strip()}\n"
 
 
 def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
@@ -976,6 +1179,29 @@ def inject_global_styles(tokens: DesignTokens = DESIGN_TOKENS) -> None:
         f"<style>{build_stylesheet(tokens)}\n{_STREAMLIT_BRIDGE_STYLES}</style>",
         unsafe_allow_html=True,
     )
+
+
+def inject_effects() -> None:
+    """Add the theme switch and the script that runs it, the 3D scenes, and the card tilt."""
+    first_paint = ""
+    if st.context.theme.type == "dark":
+        # Applies only until the script marks the page, so a dark page never flashes light.
+        colors = color_custom_properties(DARK_COLORS)
+        first_paint = f"<style>:root:not([data-lumen-theme]){{{colors}}}</style>"
+    script = _EFFECTS_PATH.read_text(encoding="utf-8")
+    st.html(
+        f'{first_paint}<button type="button" class="lumen-theme-switch" '
+        'aria-label="Switch between light and dark" title="Switch between light and dark">'
+        f'<span class="lumen-theme-switch__disc"></span></button><script>{script}</script>',
+        unsafe_allow_javascript=True,
+    )
+
+
+def render_scene_html(scene: str) -> str:
+    """Return a decorative 3D scene. ``assets/effects.js`` draws it."""
+    if scene not in SCENES:
+        raise ValueError(f"Unknown scene {scene!r}. Expected one of: {', '.join(SCENES)}.")
+    return f'<canvas class="kai-page-header__scene" data-scene="{scene}" aria-hidden="true"></canvas>'
 
 
 @lru_cache(maxsize=2)

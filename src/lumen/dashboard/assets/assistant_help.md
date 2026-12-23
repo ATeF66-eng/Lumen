@@ -66,3 +66,8 @@ Engineer can also run videos, draw zones and train models, and Admin can do ever
 "Extra inputs are not permitted" or a missing new page means an old dashboard is still running: close
 its window and use Start Lumen again. "Database unavailable" means Lumen was started from another
 folder. If a model file is missing, check that the models folder is complete.
+
+## appearance
+The round sun or moon button at the top right switches between light and dark. The browser remembers the
+choice. The menu with three dots next to it can also follow the computer's setting. To stop the
+animations, turn off animation effects in the Windows accessibility settings.

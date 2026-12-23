@@ -9,7 +9,7 @@ from typing import Any
 
 from lumen.dashboard.data import event_display_title
 from lumen.dashboard.demo_data import DemoWallTile
-from lumen.dashboard.theme import COLOR_TOKENS
+from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS, color_custom_properties
 
 
 def _safe_json_script(payload: Any) -> str:
@@ -28,7 +28,6 @@ def build_camera_wall_html(
     media_proofs: dict[str, str] | None = None,
 ) -> str:
     """Build Brand-Kit styled HTML/JS markup for the 2-6 tile synchronized Camera Wall."""
-    c = COLOR_TOKENS
     proofs = media_proofs or {}
     replay_label = "SIMULATED / DEMO REPLAY" if timeline_start else "Recorded playback"
     tile_label = "Demo replay" if timeline_start else "Recording"
@@ -105,52 +104,54 @@ def build_camera_wall_html(
 <head>
 <meta charset="utf-8" />
 <style>
+  :root {{ color-scheme: light; {color_custom_properties(LIGHT_COLORS)} }}
+  :root.dark {{ color-scheme: dark; {color_custom_properties(DARK_COLORS)} }}
   * {{ box-sizing: border-box; font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }}
-  body {{ margin: 0; padding: 0; background: {c.background}; color: {c.text_primary}; }}
+  body {{ margin: 0; padding: 0; background: var(--lumen-bg); color: var(--lumen-ink); }}
   .clock-bar {{
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
     padding: 12px 14px; margin-bottom: 12px;
-    background: {c.surface}; border: 1px solid {c.border}; border-radius: 12px;
+    background: var(--lumen-surface); border: 1px solid var(--lumen-line); border-radius: 12px;
     box-shadow: 0 2px 8px rgba(51, 65, 95, 0.05);
   }}
   .btn {{
-    border: 1px solid {c.border}; background: {c.surface_elevated}; color: {c.text_primary};
+    border: 1px solid var(--lumen-line); background: var(--lumen-sky-soft); color: var(--lumen-ink);
     padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer;
   }}
-  .btn-primary {{ background: {c.accent_cyan}; color: #FFFFFF; border-color: {c.accent_cyan}; }}
+  .btn-primary {{ background: var(--lumen-blue); color: #14254D; border-color: var(--lumen-blue); }}
   .btn:hover {{ filter: brightness(0.97); }}
-  .scrubber {{ flex: 1 1 220px; accent-color: {c.accent_cyan}; }}
+  .scrubber {{ flex: 1 1 220px; accent-color: var(--lumen-blue-dark); }}
   select.speed {{
-    border: 1px solid {c.border}; background: {c.surface}; color: {c.text_primary};
+    border: 1px solid var(--lumen-line); background: var(--lumen-surface); color: var(--lumen-ink);
     padding: 5px 8px; border-radius: 8px; font-weight: 600; font-size: 13px;
   }}
   .clock-readout {{
     font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 700;
-    padding: 4px 10px; border-radius: 8px; background: {c.surface_elevated}; color: {c.accent_cyan};
+    padding: 4px 10px; border-radius: 8px; background: var(--lumen-sky-soft); color: var(--lumen-blue-dark);
   }}
   .sim-banner {{
     font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
     padding: 4px 9px; border-radius: 999px;
-    background: #FFF6E5; color: {c.warning}; border: 1px solid #F2D399;
+    background: var(--lumen-amber-soft); color: var(--lumen-amber-ink); border: 1px solid var(--lumen-amber);
   }}
   .wall-grid {{
     display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); gap: 12px;
   }}
   .wall-tile {{
-    background: {c.surface}; border: 1px solid {c.border}; border-radius: 12px;
+    background: var(--lumen-surface); border: 1px solid var(--lumen-line); border-radius: 12px;
     overflow: hidden; display: flex; flex-direction: column;
     box-shadow: 0 2px 10px rgba(51, 65, 95, 0.05);
   }}
   .tile-head {{
     display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
-    padding: 10px 12px; border-bottom: 1px solid {c.border}; background: {c.surface_elevated};
+    padding: 10px 12px; border-bottom: 1px solid var(--lumen-line); background: var(--lumen-sky-soft);
   }}
-  .tile-title {{ font-size: 14px; font-weight: 800; color: {c.text_primary}; }}
-  .tile-sub {{ font-size: 11.5px; color: {c.text_muted}; margin-top: 2px; }}
+  .tile-title {{ font-size: 14px; font-weight: 800; color: var(--lumen-ink); }}
+  .tile-sub {{ font-size: 11.5px; color: var(--lumen-muted); margin-top: 2px; }}
   .demo-badge {{
     flex-shrink: 0; font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
-    padding: 3px 7px; border-radius: 999px; background: #FFF6E5; color: {c.warning};
-    border: 1px solid #F2D399;
+    padding: 3px 7px; border-radius: 999px; background: var(--lumen-amber-soft); color: var(--lumen-amber-ink);
+    border: 1px solid var(--lumen-amber);
   }}
   .video-wrap {{
     position: relative; background: #0E1726; aspect-ratio: 16 / 9;
@@ -165,24 +166,34 @@ def build_camera_wall_html(
   }}
   .tile-foot {{
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding: 8px 12px; border-top: 1px solid {c.border}; font-size: 12px;
+    padding: 8px 12px; border-top: 1px solid var(--lumen-line); font-size: 12px;
   }}
   .metric-pill {{
-    background: {c.surface_elevated}; color: {c.text_primary};
+    background: var(--lumen-sky-soft); color: var(--lumen-ink);
     padding: 3px 8px; border-radius: 999px; font-weight: 600;
   }}
   .status-chip {{
     padding: 3px 8px; border-radius: 999px; font-weight: 700;
-    background: #E8F5F1; color: {c.success};
+    background: var(--lumen-mint-soft); color: var(--lumen-mint-ink);
   }}
-  .status-chip.warn {{ background: #FFF6E5; color: {c.warning}; }}
-  .status-chip.crit {{ background: #FCECE9; color: {c.critical}; }}
-  .status-chip.idle {{ background: {c.surface_elevated}; color: {c.text_muted}; }}
+  .status-chip.warn {{ background: var(--lumen-amber-soft); color: var(--lumen-amber-ink); }}
+  .status-chip.crit {{ background: var(--lumen-coral-soft); color: var(--lumen-coral-ink); }}
+  .status-chip.idle {{ background: var(--lumen-sky-soft); color: var(--lumen-muted); }}
   .last-evt {{
-    color: {c.text_muted}; font-size: 11.5px; margin-left: auto;
+    color: var(--lumen-muted); font-size: 11.5px; margin-left: auto;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
   }}
 </style>
+<script>
+  // This frame has its own page, so follow the theme of the dashboard around it.
+  try {{
+    const outer = window.parent.document.documentElement;
+    const follow = () => document.documentElement.classList.toggle(
+      "dark", outer.dataset.lumenTheme === "dark");
+    new MutationObserver(follow).observe(outer, {{ attributeFilter: ["data-lumen-theme"] }});
+    follow();
+  }} catch {{ /* Without access to the dashboard, the light theme stays. */ }}
+</script>
 </head>
 <body>
   <div class="clock-bar">

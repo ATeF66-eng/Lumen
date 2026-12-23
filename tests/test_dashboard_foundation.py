@@ -15,14 +15,18 @@ from lumen.dashboard import styling, theme
 from lumen.dashboard.styling import (
     build_stylesheet,
     inject_design_tokens,
+    inject_effects,
     inject_global_styles,
     render_brand_header_html,
     render_brand_logo_html,
     render_footer_html,
+    render_scene_html,
 )
 from lumen.dashboard.theme import (
     COLOR_TOKENS,
+    DARK_COLORS,
     DESIGN_TOKENS,
+    LIGHT_COLORS,
     STATUS_TONES,
     css_custom_properties,
     status_color,
@@ -111,7 +115,22 @@ def test_streamlit_config_mirrors_lumen_brand_kit() -> None:
     with config_path.open("rb") as handle:
         config = tomllib.load(handle)
 
-    assert "theme.dark" not in config
+    dark = config["theme"]["dark"]
+    assert dark["backgroundColor"] == DARK_COLORS["background"]
+    assert dark["secondaryBackgroundColor"] == DARK_COLORS["sky"]
+    assert dark["textColor"] == DARK_COLORS["ink"]
+    assert dark["borderColor"] == DARK_COLORS["line"]
+    assert dark["primaryColor"] == DARK_COLORS["blue"]
+    assert dark["linkColor"] == DARK_COLORS["blue_dark"]
+    assert dark["sidebar"]["backgroundColor"] == DARK_COLORS["surface"]
+    assert set(dark["chartCategoricalColors"]) <= set(DARK_COLORS.values())
+    # The theme button uses the theme entries of Streamlit's menu, which "minimal" hides.
+    assert config["client"]["toolbarMode"] == "viewer"
+    root_config = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / ".streamlit/config.toml").read_text(encoding="utf-8")
+    )
+    assert root_config["theme"] == config["theme"]
+    assert root_config["client"] == config["client"]
     theme_cfg = config["theme"]
     assert isinstance(theme_cfg, dict)
     assert theme_cfg["base"] == "light"
@@ -221,7 +240,9 @@ def test_kpi_responsiveness_is_scoped_to_the_marked_columns_wrapper(
         r"container-type: inline-size;",
         stylesheet,
     )
-    assert re.findall(r"(?:^|[;{])\s*container(?:-type)?\s*:\s*([^;]+);", stylesheet) == [
+    # The page header is its own container too. It holds no panel that can go fullscreen.
+    outside_header = re.sub(r"\n\.kai-page-header \{[^}]*\}", "", stylesheet)
+    assert re.findall(r"(?:^|[;{])\s*container(?:-type)?\s*:\s*([^;]+);", outside_header) == [
         "inline-size"
     ]
     assert "@container lumen-kpi-row (520px < width <= 820px)" in stylesheet
@@ -266,3 +287,51 @@ def test_foundation_modules_have_no_kai_mock_or_plotly_imports() -> None:
         assert not (imported & FORBIDDEN_MODULES), (
             f"{module_path.name} imports forbidden modules: {imported & FORBIDDEN_MODULES}"
         )
+
+
+def _contrast(first: str, second: str) -> float:
+    def luminance(color: str) -> float:
+        parts = [int(color[at : at + 2], 16) / 255 for at in (1, 3, 5)]
+        red, green, blue = (
+            part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts
+        )
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    high, low = sorted((luminance(first), luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_dark_theme_is_complete_and_readable() -> None:
+    assert set(DARK_COLORS) == set(LIGHT_COLORS)
+    css = (DASHBOARD_DIR / "design" / "tokens.css").read_text(encoding="utf-8")
+    dark = css.split(':root[data-lumen-theme="dark"] {', 1)[1].split("}", 1)[0]
+    for name, value in DARK_COLORS.items():
+        assert HEX_COLOR.match(value)
+        variable = "bg" if name == "background" else name.replace("_", "-")
+        assert f"--lumen-{variable}: {value};" in dark
+    pairs = [(text, back) for text in ("ink", "muted", "blue_dark") for back in (
+        "background", "surface", "sky_soft")]
+    pairs += [("ink", "sky"), ("blue_ink", "sky")]
+    pairs += [(f"{tone}_ink", f"{tone}_soft") for tone in ("amber", "mint", "coral")]
+    for text, back in pairs:
+        assert _contrast(DARK_COLORS[text], DARK_COLORS[back]) >= 4.5, (text, back)
+
+
+def test_effects_add_one_labeled_theme_button_and_known_scenes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = MagicMock()
+    monkeypatch.setattr(styling.st, "html", html)
+    inject_effects()
+    markup = html.call_args.args[0]
+    assert markup.count("<button") == 1
+    assert "aria-label=" in markup.split("<script>", 1)[0]
+    script = markup.split("<script>", 1)[1]
+    assert script.count("</script>") == 1
+    assert "prefers-reduced-motion" in script
+    assert "#lumen-live-camera" in script
+    for scene in styling.SCENES:
+        assert re.search(rf"\b{scene}\(pen, view", script)
+        assert 'aria-hidden="true"' in render_scene_html(scene)
+    with pytest.raises(ValueError, match="Unknown scene"):
+        render_scene_html("<script>")

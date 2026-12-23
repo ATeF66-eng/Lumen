@@ -481,6 +481,7 @@ def render() -> None:
             )
         ),
         show_logo=True,
+        scene="network",
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)

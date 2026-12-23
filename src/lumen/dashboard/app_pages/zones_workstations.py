@@ -79,6 +79,7 @@ def render() -> None:
         status_tone="success" if has_configs else "warning",
         notice="Browse camera geometry and workstation profiles. Sample files illustrate configuration.",
         show_logo=True,
+        scene="zones",
     )
 
     if not public_demo and access.can(Permission.ZONES_WRITE):

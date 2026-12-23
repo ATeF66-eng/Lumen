@@ -58,7 +58,7 @@ def render() -> None:
     """Render the chat, or how to set it up."""
     auth = require_dashboard_access(Permission.ASSISTANT_USE, allow_public_demo=True)
     settings = get_settings()
-    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True)
+    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="network")
     if settings.is_public_demo:
         empty_state("Not available in the public demo", "The assistant needs your own Lumen.")
         return

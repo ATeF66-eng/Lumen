@@ -89,10 +89,10 @@ def _render_bilingual_preview(item: DemoTimelineEvent, language_choice: str) -> 
         )
         st.html(
             f"""
-            <div style="padding:10px 12px;border-radius:10px;border:1px solid #E8EFFA;background:#FAFCFF;margin-bottom:6px;">
-              <div style="font-weight:800;font-size:13.5px;color:#33415F;">{html.escape(msg_en.title)}</div>
-              <div style="font-size:12.5px;color:#33415F;margin-top:3px;">{html.escape(msg_en.body)}</div>
-              <div style="font-size:11.5px;color:#8A5A00;font-weight:700;margin-top:4px;">{html.escape(msg_en.disclaimer)} · {html.escape(msg_en.timestamp_label)}</div>
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--lumen-line);background:var(--lumen-bg);margin-bottom:6px;">
+              <div style="font-weight:800;font-size:13.5px;color:var(--lumen-ink);">{html.escape(msg_en.title)}</div>
+              <div style="font-size:12.5px;color:var(--lumen-ink);margin-top:3px;">{html.escape(msg_en.body)}</div>
+              <div style="font-size:11.5px;color:var(--lumen-amber-ink);font-weight:700;margin-top:4px;">{html.escape(msg_en.disclaimer)} · {html.escape(msg_en.timestamp_label)}</div>
             </div>
             """
         )
@@ -105,10 +105,10 @@ def _render_bilingual_preview(item: DemoTimelineEvent, language_choice: str) -> 
         )
         st.html(
             f"""
-            <div dir="rtl" lang="ar" style="padding:10px 12px;border-radius:10px;border:1px solid #E8EFFA;background:#F2F7FF;margin-bottom:6px;text-align:right;">
-              <div style="font-weight:800;font-size:14px;color:#33415F;">{html.escape(msg_ar.title)}</div>
-              <div style="font-size:13px;color:#33415F;margin-top:3px;">{html.escape(msg_ar.body)}</div>
-              <div style="font-size:11.5px;color:#8A5A00;font-weight:700;margin-top:4px;">{html.escape(msg_ar.disclaimer)} · {html.escape(msg_ar.timestamp_label)}</div>
+            <div dir="rtl" lang="ar" style="padding:10px 12px;border-radius:10px;border:1px solid var(--lumen-line);background:var(--lumen-sky-soft);margin-bottom:6px;text-align:right;">
+              <div style="font-weight:800;font-size:14px;color:var(--lumen-ink);">{html.escape(msg_ar.title)}</div>
+              <div style="font-size:13px;color:var(--lumen-ink);margin-top:3px;">{html.escape(msg_ar.body)}</div>
+              <div style="font-size:11.5px;color:var(--lumen-amber-ink);font-weight:700;margin-top:4px;">{html.escape(msg_ar.disclaimer)} · {html.escape(msg_ar.timestamp_label)}</div>
             </div>
             """
         )
@@ -449,6 +449,7 @@ def render() -> None:
             )
         ),
         show_logo=True,
+        scene="signal",
     )
 
     flash = st.session_state.pop(_FLASH_KEY, None)

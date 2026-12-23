@@ -42,6 +42,7 @@ from lumen.dashboard.registry import (  # noqa: E402
 )
 from lumen.dashboard.runtime import load_repository  # noqa: E402
 from lumen.dashboard.styling import (  # noqa: E402
+    inject_effects,
     inject_global_styles,
     render_footer_html,
 )
@@ -146,6 +147,7 @@ def main() -> None:
     )
 
     inject_global_styles()
+    inject_effects()
     try:
         settings = get_settings()
     except (ValidationError, ConfigError):

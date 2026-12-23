@@ -121,7 +121,7 @@ def _render_result(job: Job, auth: AuthContext) -> None:
 def render() -> None:
     """Render training from reviews, or explain why it is unavailable."""
     auth = require_dashboard_access(Permission.MODELS_MANAGE, allow_public_demo=True)
-    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True)
+    render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, show_logo=True, scene="network")
     if get_settings().is_public_demo:
         empty_state("Not available in the public demo", "Training needs your own reviewed events.")
         return

@@ -38,7 +38,7 @@ _CANVAS_HTML = """
 _CANVAS_CSS = """
 .zd-root {
   font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  color: #33415F;
+  color: var(--lumen-ink);
 }
 .zd-toolbar {
   display: flex;
@@ -47,8 +47,8 @@ _CANVAS_CSS = """
   gap: 8px;
   padding: 10px 12px;
   margin-bottom: 10px;
-  background: #FFFFFF;
-  border: 1px solid #E8EFFA;
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
   border-radius: 12px;
 }
 .zd-label {
@@ -59,17 +59,17 @@ _CANVAS_CSS = """
   font-weight: 700;
 }
 .zd-select {
-  border: 1px solid #D6E2FA;
+  border: 1px solid var(--lumen-line);
   border-radius: 8px;
   padding: 5px 8px;
   font-size: 13px;
-  background: #FAFCFF;
-  color: #33415F;
+  background: var(--lumen-bg);
+  color: var(--lumen-ink);
 }
 .zd-btn {
-  border: 1px solid #D6E2FA;
-  background: #F2F7FF;
-  color: #33415F;
+  border: 1px solid var(--lumen-line);
+  background: var(--lumen-sky-soft);
+  color: var(--lumen-ink);
   border-radius: 8px;
   padding: 6px 11px;
   font-size: 12.5px;
@@ -77,20 +77,20 @@ _CANVAS_CSS = """
   cursor: pointer;
 }
 .zd-btn:hover { filter: brightness(0.96); }
-.zd-primary { background: #3F7FE6; color: #FFFFFF; border-color: #3F7FE6; }
-.zd-danger { background: #FCECE9; color: #A63A26; border-color: #F4C7BF; }
+.zd-primary { background: var(--lumen-blue); color: var(--lumen-on-accent); border-color: var(--lumen-blue); }
+.zd-danger { background: var(--lumen-coral-soft); color: var(--lumen-coral-ink); border-color: var(--lumen-coral); }
 .zd-coords {
   margin-left: auto;
   font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #3F7FE6;
-  background: #F2F7FF;
+  color: var(--lumen-blue-dark);
+  background: var(--lumen-sky-soft);
   padding: 4px 10px;
   border-radius: 999px;
 }
 .zd-stage {
-  border: 1px solid #E8EFFA;
+  border: 1px solid var(--lumen-line);
   border-radius: 12px;
   overflow: hidden;
   background: #0E1726;
