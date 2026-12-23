@@ -160,7 +160,7 @@ def render() -> None:
             hide_index=True,
             key="workers_table",
             empty_title="No workers yet",
-            empty_description="Until a worker is added, videos show temporary track numbers.",
+            empty_description="Until a worker is added, videos show Person 1, Person 2, and so on.",
         )
     if workers:
         by_id = {worker.worker_id: worker for worker in workers}

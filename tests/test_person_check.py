@@ -10,7 +10,7 @@ from lumen.config import DetectorConfig, PerceptionConfig, PersonCheckConfig
 from lumen.perception.factory import build_person_checker
 from lumen.perception.fake import FakeDetector, fake_keypoints
 from lumen.perception.filters import merge_nested_persons
-from lumen.perception.person_check import PersonCheckStage
+from lumen.perception.person_check import PersonCheckStage, PersonNumbers
 from lumen.schemas import Detection, ModelInfo
 
 MODEL = ModelInfo(name="test-model", version="1.0", backend="test", device="cpu")
@@ -147,3 +147,16 @@ def test_configuration_and_factory() -> None:
     assert build_person_checker(PersonCheckConfig(), detector) is None
     enabled = PersonCheckConfig(enabled=True, backend="fake")
     assert isinstance(build_person_checker(enabled, detector), FakeDetector)
+
+
+def test_people_are_numbered_in_order_and_withheld_boxes_use_no_number() -> None:
+    numbers = PersonNumbers()
+    first, second = person(SMALL, track_id=18), person(CLOSE_UP, track_id=41)
+    withheld = person(SMALL, track_id=1)
+    numbers.assign([first])
+    numbers.assign([second, first])
+    shown = numbers.detections([first, second, withheld, person(SMALL, track_id=None)])
+    assert [item.track_id for item in shown] == [1, 2, 1_000_001, None]
+    assert numbers.keypoints([fake_keypoints(SMALL, track_id=41)])[0].track_id == 2
+    joined = first.model_copy(update={"stitched_from": 2})
+    assert numbers.detections([joined])[0].stitched_from == 1_000_002

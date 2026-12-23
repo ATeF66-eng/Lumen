@@ -812,7 +812,7 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 - Alerts are candidates, never conclusions. Event names use words such as
   `possible_phone_use` and `inactivity_candidate`.
 - No face recognition, no appearance-based re-identification, and no audio.
-- Registered workers are identified only by a printed tag, and any doubt shows as `Unknown`. Names
+- Registered workers are identified only by a printed tag, and anyone else shows as a temporary `Person 1`. Names
   are stored in the database for safety follow-up, with restricted access and an erase function. See
   [Worker identity](docs/WORKER_IDENTITY.md).
 - The MVP business plan no longer requires head blur. The local Windows pilot leaves it off for

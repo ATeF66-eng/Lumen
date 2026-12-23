@@ -60,7 +60,7 @@ from lumen.perception.filters import (
     merge_nested_persons,
     verify_low_confidence_persons,
 )
-from lumen.perception.person_check import PersonCheckStage
+from lumen.perception.person_check import PersonCheckStage, PersonNumbers
 from lumen.perception.phone import PhoneDetectionStage
 from lumen.perception.ppe import PPE_CLASSES, PpeDetectionStage
 from lumen.perception.worker_id import WorkerIdStage
@@ -575,6 +575,7 @@ def run_ingestion(
                 logger.info("safety target skipped: %s", detail)
             if not capabilities.pose:
                 pose_estimator = None
+            person_numbers = PersonNumbers()
             person_check_stage = (
                 PersonCheckStage(
                     config=person_check,
@@ -687,7 +688,6 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
-                        show_workers=worker_stage is not None,
                         alerts=alerts_by_frame.get(result.frame_index),
                     ),
                     codec=config.output.codec,
@@ -855,6 +855,10 @@ def run_ingestion(
                         frame_index=sample.frame_index,
                         camera_id=camera_id,
                     )
+                    person_numbers.assign(tracked)
+                    tracked = person_numbers.detections(tracked)
+                    keypoints = person_numbers.keypoints(keypoints)
+                    all_tracked = person_numbers.detections(all_tracked)
                 worker_id_ms: float | None = None
                 if worker_stage is not None:
                     worker_started = perf_counter()
@@ -1026,7 +1030,6 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
-                        show_workers=worker_stage is not None,
                         alerts=alerts,
                     )
                     if live_metrics is not None:

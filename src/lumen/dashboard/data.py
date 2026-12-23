@@ -295,7 +295,7 @@ def event_time_label(event: Event) -> str:
 
 def event_label(event: Event) -> str:
     """Compact label for the event selector."""
-    track = "no track" if event.track_id is None else f"track {event.track_id}"
+    track = "no track" if event.track_id is None else f"person {event.track_id}"
     return (
         f"{event.start_video_time_s:.1f}s · {event_display_title(event.event_type)} · "
         f"{track} · {REVIEW_STATUS_LABELS[event.review_status]}"

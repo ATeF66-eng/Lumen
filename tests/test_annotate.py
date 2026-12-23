@@ -302,12 +302,12 @@ def test_person_only_overlay_keeps_outer_boxes_and_short_status_labels(
         draw_pose_keypoints=True, person_only_overlay=True, compact_overlay=True,
     )
 
-    assert rendered[80, 85].tolist() == rendered[80, 225].tolist() == [0, 200, 0]
-    assert not rendered[90:135, 41:124].any(), "pose and PPE boxes stay hidden"
+    assert rendered[210, 40].tolist() == rendered[210, 180].tolist() == [0, 200, 0]
+    assert not rendered[120:135, 41:124].any(), "pose and PPE boxes stay hidden"
     assert rendered[140, 100].tolist() == [0, 165, 255], "the confirmed phone is outlined"
-    assert not rendered[90:210, 181:269].any()
-    assert {text for text, (_, y) in labels if text.startswith("#") and 40 < y < 80} == {
-        "#1 | No helmet | Phone", "#2",
+    assert not rendered[120:209, 181:269].any()
+    assert {text for text, (_, y) in labels if text.startswith("Person ") and 40 < y < 110} == {
+        "Person 1 | No helmet | Phone", "Person 2",
     }
     assert [text for text, _ in labels if text.startswith("Phone candidates")] == [
         "Phone candidates: 1",
@@ -319,7 +319,7 @@ def test_person_only_overlay_keeps_outer_boxes_and_short_status_labels(
         person_only_overlay=True, compact_overlay=True, draw_unconfirmed_phones=False,
     )
     assert not any(text.startswith("Phone candidates") for text, _ in labels)
-    assert any(text == "#1 | No helmet | Phone" for text, _ in labels)
+    assert any(text == "Person 1 | No helmet | Phone" for text, _ in labels)
 
     labels.clear()
     alerting = annotate_frame(
@@ -328,8 +328,8 @@ def test_person_only_overlay_keeps_outer_boxes_and_short_status_labels(
         alerts={1: frozenset({EventType.POSSIBLE_PHONE_USE, EventType.POSSIBLE_MISSING_PPE})},
     )
     assert alerting[220, 85].tolist() == [0, 0, 220]
-    assert alerting[80, 225].tolist() == [0, 200, 0]
-    assert any(text == "#1 PHONE USE + MISSING PPE" for text, _ in labels)
+    assert alerting[210, 180].tolist() == [0, 200, 0]
+    assert any(text == "Person 1 PHONE USE + MISSING PPE" for text, _ in labels)
     assert any(text.endswith("Alerts: 1") for text, _ in labels)
 
 
@@ -342,7 +342,7 @@ def test_person_only_labels_do_not_overlap(monkeypatch: pytest.MonkeyPatch) -> N
     original = cv2.putText
 
     def capture_label(image, text, origin, *style):
-        if text.startswith("#"):
+        if text.startswith("Person "):
             rows.append(origin[1])
         return original(image, text, origin, *style)
 

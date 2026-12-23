@@ -34,6 +34,12 @@ perception:
     backend: bytetrack
     tracker_yaml: bytetrack_15fps.yaml
     persist: false
+    # Rejoin only very short losses. Longer gaps joined different people in review.
+    stitching:
+      enabled: true
+      max_gap_s: 0.35
+      max_dist_person_heights: 0.5
+      min_size_similarity: 0.6
   # Hides barrels, machines and hands: a new box must be confirmed as a person first.
   person_check:
     enabled: true

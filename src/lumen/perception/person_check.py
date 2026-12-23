@@ -162,3 +162,49 @@ class PersonCheckStage:
             ):
                 return True
         return False
+
+
+class PersonNumbers:
+    """Number confirmed people 1, 2, 3 in the order they first appear.
+
+    Tracker ids skip values because withheld objects use them too. Ids that are not reported keep a
+    separate range so they can never equal a person's number.
+    """
+
+    _UNREPORTED = 1_000_000
+
+    def __init__(self) -> None:
+        self._numbers: dict[int, int] = {}
+
+    def assign(self, detections: Sequence[Detection]) -> None:
+        """Give the next number to every person not seen before."""
+        for item in detections:
+            if item.class_name == PERSON_CLASS and item.track_id is not None:
+                self._numbers.setdefault(item.track_id, len(self._numbers) + 1)
+
+    def number(self, track_id: int) -> int:
+        """Return a person's number, or a value outside the numbered range."""
+        return self._numbers.get(track_id, track_id + self._UNREPORTED)
+
+    def detections(self, items: Sequence[Detection]) -> list[Detection]:
+        """Return the detections with numbers in place of tracker ids."""
+        return [
+            item
+            if item.track_id is None
+            else item.model_copy(update={
+                "track_id": self.number(item.track_id),
+                "stitched_from": (
+                    None if item.stitched_from is None else item.stitched_from + self._UNREPORTED
+                ),
+            })
+            for item in items
+        ]
+
+    def keypoints(self, items: Sequence[Keypoints]) -> list[Keypoints]:
+        """Return the poses with numbers in place of tracker ids."""
+        return [
+            item
+            if item.track_id is None
+            else item.model_copy(update={"track_id": self.number(item.track_id)})
+            for item in items
+        ]

@@ -339,7 +339,10 @@ def _render_worker(repository: Repository, event: Event) -> bool:
     can_name = auth_ctx.can(Permission.WORKERS_READ)
     with panel("Worker", eyebrow="Identity", key="worker-card"):
         if linked is None:
-            st.write("**Unknown** — no tag was read with certainty for the whole event.")
+            st.write(
+                f"**Person {event.track_id}** — a temporary number for this video. "
+                "No tag was read with certainty for the whole event."
+            )
         else:
             st.write(f"**{linked.worker_id}**" + (f" · {linked.name}" if can_name else ""))
             reads = event.worker.tag_reads if event.worker is not None else 0

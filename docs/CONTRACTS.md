@@ -71,7 +71,8 @@ event.
 - Person check: `perception.person_check` is opt-in. After pose association, a new track is withheld
   from storage, annotation, phone, PPE, and event processing until pose or an independent detector
   supports it. Partly hidden or very distant real people can be withheld. Confirmation lasts for the
-  life of the track, and crops are memory-only.
+  life of the track, and crops are memory-only. Confirmed people then get consecutive `track_id`
+  values from 1 in order of appearance, used in every artifact and event of the run.
 - Detector edge filter: `perception.detector.edge_min_confidence` is opt-in (default `null`). When
   set, person boxes that touch or lie within `edge_margin_px` native pixels of a border are dropped
   below the threshold. The filter runs after native mapping and before tracking, and non-person

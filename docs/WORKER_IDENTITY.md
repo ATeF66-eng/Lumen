@@ -11,8 +11,9 @@ event can be followed up with the right person. It never uses faces or clothing.
 3. Select **Print tag (PDF)** and print both pages at 100% on matte paper. Keep the white border.
 4. Fix one tag flat on the chest and one on the back.
 
-Uploads and live monitoring with **Final config** then show `W-001` or `Unknown`. Until the first
-worker is added, they show temporary track numbers. A live camera loads new workers when its next
+Uploads and live monitoring with **Final config** then show `W-001` for a certain worker. Anyone else
+is `Person 1`, `Person 2`, and so on: a temporary number for this video, in order of appearance. A
+person who leaves and returns without a tag gets a new number, because nothing proves who they are. A live camera loads new workers when its next
 recording interval starts, or after a restart.
 
 ## Camera requirements
