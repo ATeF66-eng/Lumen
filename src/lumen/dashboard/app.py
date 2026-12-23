@@ -124,8 +124,8 @@ def _render_footer() -> None:
     """Render the governance notice and Brand Kit footer."""
     public_demo = get_settings().is_public_demo
     st.caption(
-        "Candidate observations only. No face recognition, cross-camera identity, audio, or "
-        "per-person productivity metric is stored or displayed."
+        "Candidate observations only. Workers are recognized only by a printed tag. No face "
+        "recognition, audio, or per-person productivity metric is stored or displayed."
     )
     st.html(
         render_footer_html(

@@ -42,6 +42,7 @@ from lumen.live_metrics import LiveMetrics
 from lumen.live_stream import CONTENT_TYPE, MEDIA_HEADERS, mjpeg_frames
 from lumen.perception.factory import (
     build_detector,
+    build_person_checker,
     build_phone_detector,
     build_pose_estimator,
     build_ppe_detector,
@@ -149,6 +150,10 @@ def _configuration(
         if perception.ppe.backend == "fake" or perception.ppe.model is None:
             raise ValueError("live PPE requires a staged real model")
         updates["ppe"] = configured_model(perception.ppe)
+    if perception.person_check.enabled:
+        if perception.person_check.backend == "fake" or perception.person_check.model is None:
+            raise ValueError("live person check requires a staged real model")
+        updates["person_check"] = configured_model(perception.person_check)
     config = config.model_copy(update={
         "perception": perception.model_copy(update=updates),
         "output": config.output.model_copy(update={
@@ -215,6 +220,7 @@ def main() -> None:
     pose = build_pose_estimator(perception.pose) if perception.pose.enabled else None
     phone = build_phone_detector(perception.phone_detection, perception.detector)
     ppe = build_ppe_detector(perception.ppe, perception.detector)
+    checker = build_person_checker(perception.person_check, perception.detector)
 
     # Ultralytics disables OpenCV threading at import. This worker does single-image
     # prediction, and a small pool shortens the native-resolution CPU resizes.
@@ -285,6 +291,7 @@ def main() -> None:
                             loaded_config=loaded, reader=reader, output_dir=output_dir,
                             run_id=f"live_{uuid4().hex}", max_frames=args.segment_frames,
                             detector=detector, pose_estimator=pose, phone_detector=phone, ppe_detector=ppe,
+                            person_checker=checker,
                             timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
                             on_frame=render,
                             on_running=partial(delivery.register, output_dir) if delivery else None,

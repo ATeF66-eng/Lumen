@@ -8,7 +8,7 @@ adds phone, absence, and workstation-scoped inactivity rules through the shared 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import numpy as np
 import psutil
+from sqlalchemy.exc import SQLAlchemyError
 
 from lumen.camera.motion import MotionMonitor, MotionSummary
 from lumen.camera.preprocess import Preprocessor
@@ -47,6 +48,7 @@ from lumen.perception.base import Detector, PhoneDetector, PoseEstimator, Tracke
 from lumen.perception.edge import filter_edge_persons
 from lumen.perception.factory import (
     build_detector,
+    build_person_checker,
     build_phone_detector,
     build_pose_estimator,
     build_ppe_detector,
@@ -55,10 +57,13 @@ from lumen.perception.factory import (
 from lumen.perception.filters import (
     PersonFilter,
     filter_class_confidences,
+    merge_nested_persons,
     verify_low_confidence_persons,
 )
+from lumen.perception.person_check import PersonCheckStage
 from lumen.perception.phone import PhoneDetectionStage
 from lumen.perception.ppe import PPE_CLASSES, PpeDetectionStage
+from lumen.perception.worker_id import WorkerIdStage
 from lumen.pipeline.annotate import AnnotationWriter, annotate_frame
 from lumen.pipeline.manifest import (
     build_manifest,
@@ -85,7 +90,7 @@ from lumen.schemas import (
     ensure_utc,
     utcnow,
 )
-from lumen.storage import Repository
+from lumen.storage import Repository, StorageError
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +189,29 @@ def _attach_camera_motion_note(event: Event) -> Event:
     )
 
 
+def _attach_worker(event: Event, stage: WorkerIdStage | None) -> Event:
+    """Name the worker when one was certain for the whole event."""
+    worker = stage.worker_for(event) if stage is not None else None
+    return event if worker is None else event.model_copy(update={"worker": worker})
+
+
+def _registered_tags(repository: Repository | None) -> dict[int, str]:
+    """Load the tags in use. A run without the register continues with unknown workers."""
+    storage = repository
+    try:
+        if storage is None:
+            storage = Repository.from_url(get_settings().effective_database_url)
+        if not storage.read_only:
+            storage.initialize()
+        return storage.workers.active_tags()
+    except (StorageError, SQLAlchemyError):
+        logger.warning("the worker register is unavailable; workers stay unknown", exc_info=True)
+        return {}
+    finally:
+        if repository is None and storage is not None:
+            storage.dispose()
+
+
 def _ensure_run_ingestion_allowed(
     *,
     video_path: Path | str,
@@ -253,6 +281,8 @@ def run_ingestion(
     pose_estimator: PoseEstimator | None = None,
     phone_detector: Detector | PhoneDetector | None = None,
     ppe_detector: Detector | PhoneDetector | None = None,
+    person_checker: Detector | None = None,
+    worker_tags: Mapping[int, str] | None = None,
     repository: Repository | None = None,
     synthetic_input: bool = False,
     on_progress: Callable[[int, float], None] | None = None,
@@ -423,6 +453,7 @@ def run_ingestion(
             for stage, backend in (
                 ("detector", detector), ("tracker", tracker), ("pose", pose_estimator),
                 ("phone", phone_detector), ("PPE", ppe_detector),
+                ("person check", person_checker),
             )
             if backend is not None
         ]
@@ -448,6 +479,12 @@ def run_ingestion(
         evidence_map: dict[str, EventEvidence] = {}
         pending_live_events: dict[str, Event] = {}
         delivered_counts = {"evidence_clips": 0, "keyframes": 0}
+        worker_stage: WorkerIdStage | None = None
+        if config.perception.worker_id.enabled:
+            if worker_tags is None and config.output.write_db:
+                worker_tags = _registered_tags(repository)
+            if worker_tags:
+                worker_stage = WorkerIdStage(config.perception.worker_id, worker_tags)
 
         def deliver_live_evidence(ready: dict[str, EventEvidence]) -> None:
             assert on_live_event is not None
@@ -455,6 +492,7 @@ def run_ingestion(
                 event = pending_live_events.pop(event_id)
                 if all(model.backend == "ultralytics" for model in event.model_info):
                     delivery = event.model_copy(update={"evidence": evidence})
+                    delivery = _attach_worker(delivery, worker_stage)
                     if config.camera.expected_static and motion_monitor.exceeded:
                         delivery = _attach_camera_motion_note(delivery)
                     on_live_event(delivery)
@@ -513,7 +551,12 @@ def run_ingestion(
                 )
             if ppe_detector is None and config.perception.ppe.enabled:
                 ppe_detector = build_ppe_detector(config.perception.ppe, config.perception.detector)
-            for stage, backend in (("phone", phone_detector), ("PPE", ppe_detector)):
+            person_check = config.perception.person_check
+            if person_checker is None:
+                person_checker = build_person_checker(person_check, config.perception.detector)
+            for stage, backend in (
+                ("phone", phone_detector), ("PPE", ppe_detector), ("person check", person_checker),
+            ):
                 if backend is not None:
                     info = _backend_provenance(backend, stage)
                     if info not in models:
@@ -532,6 +575,15 @@ def run_ingestion(
                 logger.info("safety target skipped: %s", detail)
             if not capabilities.pose:
                 pose_estimator = None
+            person_check_stage = (
+                PersonCheckStage(
+                    config=person_check,
+                    checker=person_checker,
+                    pose_available=pose_estimator is not None,
+                )
+                if person_check.enabled and person_checker is not None
+                else None
+            )
             coverage = scope.coverage(loaded_config, native_size)
             runtime = RuntimeCoverage(coverage, synthetic_input=synthetic_input)
             rules = construct_rules(
@@ -635,6 +687,7 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
+                        show_workers=worker_stage is not None,
                         alerts=alerts_by_frame.get(result.frame_index),
                     ),
                     codec=config.output.codec,
@@ -751,6 +804,8 @@ def run_ingestion(
                     min_confidence=config.perception.detector.edge_min_confidence,
                     margin_px=config.perception.detector.edge_margin_px,
                 )
+                if config.perception.detector.merge_nested_persons:
+                    native_detections = merge_nested_persons(native_detections)
                 if live_metrics is not None:
                     live_metrics.count("usable_detections", len(native_detections))
                 tracker_started = perf_counter()
@@ -790,6 +845,23 @@ def run_ingestion(
                 tracked, keypoints = verify_low_confidence_persons(
                     tracked, keypoints, config.perception.pose
                 )
+                all_tracked = tracked
+                person_check_ms: float | None = None
+                if person_check_stage is not None:
+                    tracked, keypoints, person_check_ms = person_check_stage.process(
+                        frame=sample.original,
+                        detections=tracked,
+                        keypoints=keypoints,
+                        frame_index=sample.frame_index,
+                        camera_id=camera_id,
+                    )
+                worker_id_ms: float | None = None
+                if worker_stage is not None:
+                    worker_started = perf_counter()
+                    tracked = worker_stage.process(
+                        sample.original, tracked, sample.video_time_s, tracked=all_tracked,
+                    )
+                    worker_id_ms = (perf_counter() - worker_started) * 1000.0
                 phone_ms: float | None = None
                 if phone_stage is not None:
                     evaluating_rule = phone_coverage
@@ -801,6 +873,8 @@ def run_ingestion(
                         camera_id=camera_id,
                     )
                     evaluating_rule = None
+                    if worker_stage is not None:
+                        tracked = worker_stage.withhold_contested(tracked, sample.video_time_s)
                 ppe_ms: float | None = None
                 if ppe_stage is not None:
                     evaluating_rule = ppe_coverage
@@ -823,6 +897,10 @@ def run_ingestion(
                     stage_timings_ms["preprocess"] = preprocess_ms
                 if pose_ms is not None:
                     stage_timings_ms["pose"] = pose_ms
+                if person_check_ms is not None:
+                    stage_timings_ms["person_check"] = person_check_ms
+                if worker_id_ms is not None:
+                    stage_timings_ms["worker_id"] = worker_id_ms
                 if phone_ms is not None:
                     stage_timings_ms["phone"] = phone_ms
                 if ppe_ms is not None:
@@ -877,6 +955,7 @@ def run_ingestion(
                                 stitched_from=detection.stitched_from,
                                 model=detection.model,
                                 phone_confirmation=detection.phone_confirmation,
+                                worker_id=detection.worker_id,
                             )
                         )
                 if feature_extractor is not None and features_writer is not None:
@@ -947,6 +1026,7 @@ def run_ingestion(
                         draw_pose_keypoints=config.output.draw_pose_keypoints,
                         compact_overlay=config.output.compact_overlay,
                         person_only_overlay=config.output.person_only_overlay,
+                        show_workers=worker_stage is not None,
                         alerts=alerts,
                     )
                     if live_metrics is not None:
@@ -1030,6 +1110,7 @@ def run_ingestion(
                 evidence = evidence_map.get(event.event_id)
                 if evidence is not None:
                     event = event.model_copy(update={"evidence": evidence})
+                event = _attach_worker(event, worker_stage)
                 if motion_exceeded:
                     event = _attach_camera_motion_note(event)
                 if events_writer is not None:

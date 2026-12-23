@@ -9,6 +9,7 @@ from lumen.perception.base import (
 )
 from lumen.perception.factory import (
     build_detector,
+    build_person_checker,
     build_phone_detector,
     build_pose_estimator,
     build_ppe_detector,
@@ -41,6 +42,7 @@ __all__ = [
     "YoloPoseEstimator",
     "associate_poses",
     "build_detector",
+    "build_person_checker",
     "build_phone_detector",
     "build_pose_estimator",
     "build_ppe_detector",

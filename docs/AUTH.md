@@ -57,9 +57,9 @@ A disabled or temporarily locked administrator does not satisfy step 4. If authe
 | Role | Scope |
 |---|---|
 | `viewer` | Read-only access to runs, events, clips, telemetry, zones, analytics, health, and redacted runtime settings. |
-| `operator` | `viewer` permissions plus human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`). |
+| `operator` | `viewer` permissions plus human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`), and worker names (`workers:read`). |
 | `engineer` | `operator` permissions plus `Upload & Run` (`pipeline:run`), `Draw Zones` (`zones:write`), run registration (`runs:write`), and machine telemetry ingestion (`telemetry:write`). |
-| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), and security audit log access (`audit_security:read`). |
+| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), and the worker register (`workers:write`). |
 
 Permissions are defined centrally in `src/lumen/auth/rbac.py` (`PERMISSION_REGISTRY`). Self-service password updates and own-session revocation are always scoped to `actor.user_id`; admins cannot modify their own role or disable/demote the last active administrator.
 
@@ -97,7 +97,7 @@ The API and dashboard share the same identity, session, RBAC, and audit service,
 
 - When user accounts exist or `LUMEN_AUTH_ENABLED=1` / `LUMEN_AUTH_SECRET` is set, `src/lumen/dashboard/app.py` (`enforce_dashboard_auth`) renders a username/password sign-in form and validates the session token server-side on every rerun.
 - Authentication-enabled dashboard startup also runs the shared administrator gate: if no usable administrator exists, the dashboard refuses to render and shows the actionable startup error.
-- Unauthorized pages (`Upload & Run`, `Draw Zones`) are hidden from sidebar navigation and enforce `require_dashboard_access(...)` inside each page's `render()` so direct URL navigation renders `403 Access Denied` and logs an `authz.denied` security audit event.
+- Unauthorized pages (`Upload & Run`, `Draw Zones`, `Workers`) are hidden from sidebar navigation and enforce `require_dashboard_access(...)` inside each page's `render()` so direct URL navigation renders `403 Access Denied` and logs an `authz.denied` security audit event.
 - All mutating controls also check `require_backend_permission(...)` before calling repository or pipeline functions.
 
 ### Direct Dashboard Links

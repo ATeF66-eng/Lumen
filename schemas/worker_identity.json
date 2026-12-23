@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A registered worker recognized by repeated readings of their printed tag.",
+  "properties": {
+    "method": {
+      "const": "tag",
+      "default": "tag",
+      "title": "Method",
+      "type": "string"
+    },
+    "tag_code": {
+      "minimum": 0,
+      "title": "Tag Code",
+      "type": "integer"
+    },
+    "tag_reads": {
+      "minimum": 1,
+      "title": "Tag Reads",
+      "type": "integer"
+    },
+    "worker_id": {
+      "pattern": "^W-[0-9]{3,8}$",
+      "title": "Worker Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "worker_id",
+    "tag_code",
+    "tag_reads"
+  ],
+  "title": "WorkerIdentity",
+  "type": "object"
+}

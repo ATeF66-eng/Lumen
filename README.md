@@ -445,7 +445,7 @@ preprocess:
 Stabilization keeps the source dimensions and writes every frame in the first frame's native
 coordinate space. Zones drawn on that first frame remain valid. Detections and stored bboxes use
 that same reference space; the pipeline does not silently rescale zones or detections. New schema
-records are `schema_version: "1.3"`; readers still accept `1.0`, `1.1`, `1.2`, and `1.3`.
+records are `schema_version: "1.4"`; readers still accept `1.0` through `1.3`.
 
 ### Presets and benchmarking
 
@@ -811,7 +811,10 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 
 - Alerts are candidates, never conclusions. Event names use words such as
   `possible_phone_use` and `inactivity_candidate`.
-- No face recognition, no cross-camera re-identification, no audio, and no identity storage.
+- No face recognition, no appearance-based re-identification, and no audio.
+- Registered workers are identified only by a printed tag, and any doubt shows as `Unknown`. Names
+  are stored in the database for safety follow-up, with restricted access and an erase function. See
+  [Worker identity](docs/WORKER_IDENTITY.md).
 - The MVP business plan no longer requires head blur. The local Windows pilot leaves it off for
   live preview, new recordings, and evidence. Local uploads leave it off by default and offer an
   opt-in. The standard CLI profile enables it, and hosted dashboard deployments enforce it.

@@ -7,7 +7,7 @@ events, not a judgment about a worker.
 ## 1. Scope and privacy
 
 - Annotate recorded video from a single camera. Do not use another camera to resolve an ambiguity.
-- Do not record names, faces, badges, employee numbers, or any other identity. Use the temporary
+- Do not record names, faces, badges, worker IDs, employee numbers, or any other identity. Use the temporary
   track id only when it is already visible in the run artifacts.
 - Describe visible behavior and context. Do not label intent, distraction, productivity, skill,
   fatigue, or "not working".

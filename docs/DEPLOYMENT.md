@@ -328,11 +328,12 @@ It writes the camera runs to the same database the dashboard reads.
 
 ### Windows camera pilot on the shared platform
 
-Use a Windows checkout with FFmpeg DirectShow support and the four weights already available
+Use a Windows checkout with FFmpeg DirectShow support and the five weights already available
 locally. Set `LUMEN_DEMO_MODE=normal`, `LUMEN_AUTH_ENABLED=true`,
 `LUMEN_DASHBOARD_USB_CAMERA=true`, and `LUMEN_USB_MODEL_ROOT` to the directory containing
-`yolo11n-pose.pt` and the `models/` directory. The other three checkpoints in `models/` are
-`crowdhuman_person_yolo11s.pt`, `fpi_phone_yolo11s_v7.pt`, and `ppe_yolo11s.pt`.
+`yolo11n-pose.pt` and the `models/` directory. The other four checkpoints in `models/` are
+`person_yolo11s_v2.pt`, `fpi_phone_yolo11s_v7.pt`, `ppe_yolo11s.pt`, and the standard
+Ultralytics `yolo11s.pt`, which confirms that a new box really holds a person.
 Configure a signing secret and an administrator as described in [AUTH.md](AUTH.md). Use a
 copy of the pilot database and a separate output directory when validating an upgrade.
 

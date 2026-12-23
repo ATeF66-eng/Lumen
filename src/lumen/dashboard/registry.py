@@ -127,6 +127,14 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         purpose="Draw native-pixel polygon zones on a video frame and save validated YAML files.",
         group="Workspace",
     ),
+    PageDefinition(
+        slug="workers",
+        module_name="workers",
+        title="Workers",
+        icon=":material/badge:",
+        purpose="Register workers, print their tags, and remove stored identities.",
+        group="Workspace",
+    ),
 )
 
 #: Demo Mode pages mounted alongside the eight core pages under a dedicated section.
@@ -175,6 +183,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "settings-access": Permission.SETTINGS_READ,
     "upload-run": Permission.PIPELINE_RUN,
     "draw-zones": Permission.ZONES_WRITE,
+    "workers": Permission.WORKERS_WRITE,
     "demo-camera-wall": Permission.RUNS_READ,
     "demo-alert-center": Permission.EVENTS_READ,
     "demo-feature-map": Permission.RUNS_READ,

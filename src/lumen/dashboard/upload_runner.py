@@ -56,7 +56,7 @@ _ALLOWED_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 DEFAULT_UPLOADS_DIR = Path("outputs/uploads")
 AUTO_UPLOAD_PRESET = "__auto__"
 _OCCLUDED_PEOPLE_PRESET = "occluded_people"
-_OCCLUDED_PERSON_MODEL = "models/crowdhuman_person_yolo11s.pt"
+_OCCLUDED_PERSON_MODEL = "models/person_yolo11s_v2.pt"
 
 
 def default_uploads_dir() -> Path:

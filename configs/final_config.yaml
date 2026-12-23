@@ -1,6 +1,6 @@
 # The one safety pipeline for live cameras and uploaded video: person, pose, phone and PPE.
 # Frame counts below assume 15 samples per second; slower videos are rescaled automatically.
-# Set LUMEN_USB_MODEL_ROOT to the directory containing the four checkpoints below.
+# Set LUMEN_USB_MODEL_ROOT to the directory containing the five checkpoints below.
 schema_version: '1.0'
 seed: 42
 camera:
@@ -16,11 +16,11 @@ ingestion:
 perception:
   detector:
     backend: yolo
-    model: models/crowdhuman_person_yolo11s.pt
+    model: models/person_yolo11s_v2.pt
     classes:
     - person
     confidence: 0.25
-    person_confidence: 0.20
+    person_confidence: 0.24
     iou: 0.5
     imgsz: 1024
     device: auto
@@ -29,10 +29,18 @@ perception:
     edge_min_confidence: null
     edge_margin_px: 8
     phone_confidence: 0.35
+    merge_nested_persons: true
   tracker:
     backend: bytetrack
     tracker_yaml: bytetrack_15fps.yaml
     persist: false
+  # Hides barrels, machines and hands: a new box must be confirmed as a person first.
+  person_check:
+    enabled: true
+    model: models/yolo11s.pt
+  # Shows permanent worker IDs once workers and printed tags are registered on the Workers page.
+  worker_id:
+    enabled: true
   pose:
     enabled: true
     backend: yolo

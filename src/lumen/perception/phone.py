@@ -413,6 +413,36 @@ def nearest_wrist_association(
     return associations[0] if associations else None
 
 
+def phone_is_contested(
+    phone_bbox: tuple[float, float, float, float],
+    holder: _Association,
+    options: Sequence[_Association],
+    persons: Sequence[Detection],
+) -> bool:
+    """Say whether another person could be holding the phone.
+
+    That is so when their wrist is within a hand's length or not much farther than the holder's, or
+    when the phone lies inside their box while their own wrists are out of sight.
+    """
+    reach = max(PhoneOwnerTracker._IN_HAND_PERSON_HEIGHTS, 1.5 * holder.center_distance)
+    center_x = (phone_bbox[0] + phone_bbox[2]) / 2.0
+    center_y = (phone_bbox[1] + phone_bbox[3]) / 2.0
+    near = {item.person.track_id: item.center_distance for item in options}
+    for person in persons:
+        if person.class_name != PERSON_CLASS or person.track_id in (None, holder.person.track_id):
+            continue
+        distance = near.get(person.track_id)
+        if distance is not None:
+            if distance <= reach:
+                return True
+        elif (
+            person.bbox[0] <= center_x <= person.bbox[2]
+            and person.bbox[1] <= center_y <= person.bbox[3]
+        ):
+            return True
+    return False
+
+
 @dataclass
 class _OwnedPhone:
     center: tuple[float, float]
@@ -955,7 +985,8 @@ class PhoneDetectionStage:
         ]
         owners = self._owners.assign([item.detection.bbox for item in candidates], options)
 
-        for candidate, association in zip(candidates, owners, strict=True):
+        contested: dict[int, bool] = {}
+        for candidate, association, choices in zip(candidates, owners, options, strict=True):
             if association is None or association.person.track_id is None:
                 enriched.append(replace(candidate, person=None, wrist=None))
                 continue
@@ -973,6 +1004,9 @@ class PhoneDetectionStage:
             current = best_by_key.get(tracker_key)
             if current is None or self._candidate_rank(value) < self._candidate_rank(current):
                 best_by_key[tracker_key] = value
+                contested[association.person.track_id] = phone_is_contested(
+                    candidate.detection.bbox, association, choices, persons
+                )
 
         tracker_active_keys = (
             {(tid, "track") for tid, _ in active_keys}
@@ -1015,6 +1049,7 @@ class PhoneDetectionStage:
                     wrist=candidate.wrist,
                     hits=confirmed[tracker_key],
                     window=self._config.confirmation_window,
+                    contested=contested.get(candidate.person.track_id, False),
                 )
                 detections.append(
                     candidate.detection.model_copy(

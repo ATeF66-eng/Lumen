@@ -1,7 +1,7 @@
 # Extending Lumen
 
 This guide is for developers adding a rule, a workstation profile, or a perception backend. Keep
-the Phase 1 boundaries: no identity, no cross-camera re-identification, no audio, no worker
+the Phase 1 boundaries: no identification except by worker tag, no audio, no worker
 scoring, and no machine/safety integration. Every new output must remain a reviewable candidate.
 
 ## 1. Adding an event rule

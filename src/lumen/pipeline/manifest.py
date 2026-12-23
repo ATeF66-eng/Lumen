@@ -155,6 +155,21 @@ def configured_models(config: AppConfig, device: str) -> list[ModelInfo]:
                     device=ppe_cfg.device or device,
                 )
             )
+    check_cfg = config.perception.person_check
+    if check_cfg.enabled:
+        if (check_cfg.backend or detector.backend) == "fake":
+            models.append(
+                ModelInfo(name="fake-person-check", version="1.0", backend="fake", device="cpu")
+            )
+        elif check_cfg.model is not None:
+            models.append(
+                ModelInfo(
+                    name=Path(check_cfg.model).name,
+                    version=None,
+                    backend="ultralytics",
+                    device=check_cfg.device or device,
+                )
+            )
     return models
 
 

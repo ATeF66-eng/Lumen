@@ -34,9 +34,11 @@ from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import wait_for_live_reader
 from lumen.ingestion.usb_camera import HEIGHT, WIDTH, CameraDevice, UsbCapture, encode_preview
 from lumen.ingestion.video import VideoError, resize_for_inference
+from lumen.perception.base import Detector
 from lumen.perception.detector import YoloDetector
 from lumen.perception.factory import (
     build_detector,
+    build_person_checker,
     build_phone_detector,
     build_pose_estimator,
     build_ppe_detector,
@@ -153,6 +155,7 @@ class CameraRun:
         self._lock = Lock()
         self._notify = notify
         self._warm_models: Future[tuple[LoadedConfig, _LiveModels]] = Future()
+        self._person_checker: Detector | None = None
         self.model_status = "Model ready to load"
         self._stop = Event()
         self._worker: Thread | None = None
@@ -206,6 +209,11 @@ class CameraRun:
         crop = np.zeros((512, 512, 3), dtype=np.uint8)
         phone.detect(crop, frame_index=0, camera_id="warmup")
         ppe.detect(crop, frame_index=0, camera_id="warmup")
+        self._person_checker = build_person_checker(
+            config.perception.person_check, config.perception.detector
+        )
+        if self._person_checker is not None:
+            self._person_checker.detect(crop, frame_index=0, camera_id="warmup")
         runtime = f"TensorRT {sum(compiled)}/4" if any(compiled) else "PyTorch"
         self.model_status = f"4 models ready · {person.device.upper()} · {runtime}"
         return models
@@ -278,6 +286,7 @@ class CameraRun:
                         timestamp_anchor=TimestampAnchor(reader.started_at, TimestampSource.CLI),
                         detector=models.person, pose_estimator=models.pose,
                         phone_detector=models.phone, ppe_detector=models.ppe,
+                        person_checker=self._person_checker,
                         on_frame=self._publish_detection,
                     )
                     samples += result.processed_frames

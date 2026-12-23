@@ -74,6 +74,10 @@ def _upgrade_0004_live_and_camera_scope(connection: Connection) -> None:
     )
 
 
+def _upgrade_0005_worker_identity(connection: Connection) -> None:
+    _create_tables_and_indexes(connection, ("workers", "worker_tags", "event_workers"))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         version="0001_core_tables",
@@ -94,6 +98,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0004_live_and_camera_scope",
         description="Live run receipts, camera grants, and legacy worker alias bindings",
         upgrade=_upgrade_0004_live_and_camera_scope,
+    ),
+    Migration(
+        version="0005_worker_identity",
+        description="Registered workers, printed tag codes, and event identity links",
+        upgrade=_upgrade_0005_worker_identity,
     ),
 )
 

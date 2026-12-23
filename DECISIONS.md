@@ -80,7 +80,8 @@ reads the database directly; the API remains the integration surface. SQLite use
 ## D-008 - No face recognition, audio, or cross-camera identity
 
 - Date: 2026-11-29
-- Status: accepted
+- Status: accepted; the identity-storage parts are superseded by
+  [D-052](#d-052---registered-workers-are-identified-by-printed-tags)
 
 Track IDs are temporary integers assigned per run and per camera. Lumen stores no face
 embeddings, face crops, biometric templates, audio, or cross-camera identity. No worker scoring or
@@ -740,3 +741,32 @@ uploads offer it as an option and default to off. The standard CLI profile enabl
 hosted dashboard deployments enforce it on operational video produced by the dashboard.
 Evidence may show identifiable workers and remains subject to camera access and site retention
 rules. See [Privacy and safety](docs/PRIVACY.md#4-evidence-and-head-blur).
+
+## D-052 - Registered workers are identified by printed tags
+
+- Date: 2026-12-23
+- Status: accepted; supersedes the identity-storage parts of D-008
+
+The project owner decided that Lumen stores worker identity so safety events can be followed up
+with the right person. An administrator registers a worker, who gets a permanent ID (`W-001`) and a
+5x5 ArUco tag worn on the chest and back.
+
+- **Unknown instead of a guess.** Three matching readings confirm a worker for as long as the track
+  certainly follows one person. A close overlap, gap, jump, different code, or duplicate ID makes
+  the worker unknown until the tag is read again. An event is named only when one worker was certain
+  for all of it. Reviewers can correct the result, with an audit entry.
+- **No reuse.** Worker IDs and tag codes are never issued twice, so an old recording cannot point to
+  a different person. The dictionary holds 250 codes, including replaced tags.
+- **Names stay in the database.** Video, JSONL, and events carry only the worker ID. Names need
+  `workers:read`. Registering, replacing, and erasing need the administrator permission
+  `workers:write`.
+- **Why tags.** Faces in the pilot clips are roughly 8 to 38 pixels wide and often masked. Workers
+  share uniforms, so clothing cannot tell them apart. 4x4 codes produced one false code in 112
+  untagged frames; 5x5 codes produced none.
+
+Unchanged from D-008: no face recognition, face embeddings, face crops, biometric templates,
+appearance matching, or audio, and no worker scoring or per-person productivity metrics. The same
+tag gives the same ID on every camera; nothing else links cameras.
+
+A tag proves which tag was seen, not who wore it. Results so far come from simulated tags. A trial
+with printed tags must show zero wrong IDs in at least 300 checks before site use.

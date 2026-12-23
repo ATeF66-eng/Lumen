@@ -14,12 +14,14 @@ from lumen.storage.repository import (
     StoredClip,
     StoredRun,
 )
+from lumen.storage.workers import EventWorker, Worker, WorkerError, WorkerRegister
 
 __all__ = [
     "Database",
     "DuplicateRunError",
     "EventFilter",
     "EventNotFoundError",
+    "EventWorker",
     "EvidenceDeletionOutboxEntry",
     "EvidenceReconciliationResult",
     "InvalidReviewError",
@@ -30,6 +32,9 @@ __all__ = [
     "StorageError",
     "StoredClip",
     "StoredRun",
+    "Worker",
+    "WorkerError",
+    "WorkerRegister",
     "apply_migrations",
     "get_migration_status",
 ]

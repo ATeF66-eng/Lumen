@@ -1,10 +1,10 @@
 # Person checkpoint trained for partial visibility. Keep the COCO phone pass separate.
 perception:
   detector:
-    model: models/crowdhuman_person_yolo11s.pt
+    model: models/person_yolo11s_v2.pt
     classes: [person]
     imgsz: 1024
-    person_confidence: 0.20
+    person_confidence: 0.24
   phone_detection:
     model: yolo11n.pt
     class_names: [cell phone]

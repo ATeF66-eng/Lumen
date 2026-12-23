@@ -150,6 +150,47 @@ class PersonFilter:
         return True
 
 
+def merge_nested_persons(detections: Sequence[Detection]) -> list[Detection]:
+    """Keep the larger of two boxes that describe the same partly hidden person.
+
+    The detector can return both the visible part and the estimated full body. Such boxes start at
+    the same head, are about equally wide, and one lies almost entirely inside the other. Always
+    keeping the larger one stops the track from switching between them.
+    """
+    persons = sorted(
+        (item for item in detections if item.class_name == PERSON_CLASS),
+        key=lambda item: _area(item.bbox),
+        reverse=True,
+    )
+    kept: list[Detection] = []
+    for person in persons:
+        if not any(_same_person(person.bbox, other.bbox) for other in kept):
+            kept.append(person)
+    survivors = {id(person) for person in kept}
+    return [
+        item for item in detections if item.class_name != PERSON_CLASS or id(item) in survivors
+    ]
+
+
+def _area(box: tuple[float, float, float, float]) -> float:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def _same_person(
+    first: tuple[float, float, float, float], second: tuple[float, float, float, float]
+) -> bool:
+    small, large = sorted((first, second), key=_area)
+    overlap_w = min(small[2], large[2]) - max(small[0], large[0])
+    overlap_h = min(small[3], large[3]) - max(small[1], large[1])
+    return (
+        overlap_w > 0
+        and overlap_h > 0
+        and overlap_w * overlap_h >= 0.9 * _area(small)
+        and abs(small[1] - large[1]) <= 0.08 * (small[3] - small[1])
+        and small[2] - small[0] >= 0.7 * (large[2] - large[0])
+    )
+
+
 def visible_keypoint_count(keypoints: Keypoints | None, min_visibility: float) -> int:
     """Count keypoints with a coordinate pair and visibility at or above the threshold."""
     if keypoints is None:

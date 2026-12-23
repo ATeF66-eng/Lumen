@@ -54,8 +54,13 @@
     },
     "PhoneConfirmation": {
       "additionalProperties": false,
-      "description": "Temporal confirmation attached to a raw phone detection.\n\nConfirmation never changes the phone class, bbox, or confidence. It records that the same\nperson track and wrist side produced a plausible phone in at least ``hits`` of the last\n``window`` processed phone frames.",
+      "description": "Temporal confirmation attached to a raw phone detection.\n\nConfirmation never changes the phone class, bbox, or confidence. It records that the same\nperson track and wrist side produced a plausible phone in at least ``hits`` of the last\n``window`` processed phone frames. ``contested`` means somebody else could be holding it.",
       "properties": {
+        "contested": {
+          "default": false,
+          "title": "Contested",
+          "type": "boolean"
+        },
         "hits": {
           "minimum": 1,
           "title": "Hits",
@@ -103,7 +108,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "A single object detection inside a :class:`FrameResult`.\n\n``phone_confirmation`` is optional and only present on raw cell-phone detections that reached\nthe temporal confirmation threshold. The raw class name, bbox, and confidence stay unchanged.\n\n``stitched_from`` is optional and only present on person detections whose newly assigned\ntracker id was merged into a recently lost track by motion-only stitching. It records the\nreplaced (newer) id so offline evaluation can count tracklets before stitching. It is never\nan appearance embedding and never links tracks across cameras.",
+  "description": "A single object detection inside a :class:`FrameResult`.\n\n``phone_confirmation`` is optional and only present on raw cell-phone detections that reached\nthe temporal confirmation threshold. The raw class name, bbox, and confidence stay unchanged.\n\n``stitched_from`` is optional and only present on person detections whose newly assigned\ntracker id was merged into a recently lost track by motion-only stitching. It records the\nreplaced (newer) id so offline evaluation can count tracklets before stitching. It is never\nan appearance embedding and never links tracks across cameras.\n\n``worker_id`` is present only on a person whose printed worker tag is currently confirmed.\n``None`` means unknown. It never comes from a face or from appearance.",
   "properties": {
     "bbox": {
       "maxItems": 4,
@@ -188,6 +193,19 @@
       ],
       "default": null,
       "title": "Track Id"
+    },
+    "worker_id": {
+      "anyOf": [
+        {
+          "pattern": "^W-[0-9]{3,8}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Worker Id"
     }
   },
   "required": [

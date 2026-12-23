@@ -40,8 +40,24 @@ features:
       - "src/lumen/perception/stitching.py"
       - "src/lumen/features/movement.py"
     limitations: >
-      Track IDs are temporary per camera and per run; no cross-camera re-identification or face
+      Track IDs are temporary per camera and per run; no appearance-based re-identification or face
       recognition is performed.
+
+  - id: worker_tag_identity
+    name: "Worker Identity by Printed Tag"
+    category: "Perception"
+    status: implemented
+    phase: "Phase 1.5"
+    summary: >
+      Registered workers get a permanent ID and a printed chest and back tag. Confirmed IDs appear on
+      video and safety events, and reviewers can correct them with an audit entry.
+    evidence_paths:
+      - "src/lumen/perception/worker_id.py"
+      - "src/lumen/storage/workers.py"
+      - "src/lumen/dashboard/app_pages/workers.py"
+    limitations: >
+      Measured only with simulated tags so far. A tag must be large and sharp enough to read, any
+      doubt shows as unknown, and a tag proves which tag was worn, not who wore it.
 
   - id: native_pixel_zones_and_restricted
     name: "Native-Pixel Polygon Zones & Restricted-Zone Entry"

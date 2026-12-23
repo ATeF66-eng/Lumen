@@ -230,6 +230,47 @@ class WorkerAliasRow(Base):
     updated_at: Mapped[str] = mapped_column(String(40))
 
 
+class WorkerRow(Base):
+    """A registered worker. Erased workers keep only their ID so it is never issued again."""
+
+    __tablename__ = "workers"
+
+    worker_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    employee_number: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_erased: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[str] = mapped_column(String(40))
+    updated_at: Mapped[str] = mapped_column(String(40))
+
+
+class WorkerTagRow(Base):
+    """One printed tag code. Codes are issued once and stay retired when replaced."""
+
+    __tablename__ = "worker_tags"
+
+    tag_code: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.worker_id"), index=True)
+    issued_at: Mapped[str] = mapped_column(String(40))
+    issued_by: Mapped[str] = mapped_column(String(64))
+    retired_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class EventWorkerRow(Base):
+    """The worker linked to an event, set by a tag reading or corrected by a reviewer."""
+
+    __tablename__ = "event_workers"
+
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("events.event_id", ondelete="CASCADE"), primary_key=True,
+    )
+    worker_id: Mapped[str] = mapped_column(ForeignKey("workers.worker_id"), index=True)
+    source: Mapped[str] = mapped_column(String(16))
+    updated_by: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[str] = mapped_column(String(40))
+
+
 class AuthSessionRow(Base):
     """Server-side authenticated session for dashboard or API bearer tokens."""
 

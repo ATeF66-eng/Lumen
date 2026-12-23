@@ -51,7 +51,7 @@ from lumen.dashboard.runtime import (
     set_run_selection,
 )
 from lumen.schemas import Event, EventType, ReviewStatus
-from lumen.storage import EventFilter, Repository, StoredRun
+from lumen.storage import EventFilter, Repository, StorageError, StoredRun
 from lumen.storage.repository import REVIEW_NOTE_MAX_LENGTH, EventCursor
 
 PAGE = next(page for page in PAGES if page.slug == "events-review")
@@ -322,6 +322,61 @@ def _render_review(repository: Repository, event: Event) -> bool:
     return False
 
 
+def _audit_value(value: dict | None) -> str:
+    """Show the review status or, for identity corrections, the worker."""
+    if value is not None and "worker_id" in value:
+        return value["worker_id"] or "Unknown"
+    return (value or {}).get("review_status", "n/a")
+
+
+def _render_worker(repository: Repository, event: Event) -> bool:
+    """Show who the event concerns and let a reviewer correct it. Returns true after a change."""
+    auth_ctx = current_auth_context()
+    workers = repository.workers.list()
+    linked = repository.get_event_worker(event.event_id)
+    if event.track_id is None or not (workers or linked or event.worker):
+        return False
+    can_name = auth_ctx.can(Permission.WORKERS_READ)
+    with panel("Worker", eyebrow="Identity", key="worker-card"):
+        if linked is None:
+            st.write("**Unknown** — no tag was read with certainty for the whole event.")
+        else:
+            st.write(f"**{linked.worker_id}**" + (f" · {linked.name}" if can_name else ""))
+            reads = event.worker.tag_reads if event.worker is not None else 0
+            st.caption(
+                f"Confirmed by {reads} readings of the printed tag"
+                if linked.source == "tag"
+                else f"Set by reviewer {linked.updated_by}"
+            )
+        if not can_name or not auth_ctx.can(Permission.EVENTS_REVIEW) or repository.read_only:
+            return False
+        with st.expander("Correct the worker"):
+            names = {worker.worker_id: worker.name for worker in workers}
+            options = [None, *names]
+            current = linked.worker_id if linked is not None else None
+            choice = st.selectbox(
+                "Worker in this event",
+                options,
+                index=options.index(current) if current in options else 0,
+                format_func=lambda item: "Unknown" if item is None else f"{item} · {names[item]}",
+                key=f"event_worker_{event.event_id}",
+            )
+            reason = st.text_input("Reason (required)", key=f"event_worker_note_{event.event_id}")
+            if st.button("Save worker", key="event_worker_save"):
+                try:
+                    require_backend_permission(auth_ctx, Permission.WORKERS_READ)
+                    require_backend_permission(auth_ctx, Permission.EVENTS_REVIEW)
+                    repository.correct_event_worker(
+                        event.event_id, choice, note=reason, actor=auth_ctx.actor_label
+                    )
+                except (StorageError, PermissionError) as exc:
+                    st.error(f"Not saved: {exc}")
+                else:
+                    st.session_state[_FLASH_KEY] = f"Worker updated for event {event.event_id}."
+                    return True
+    return False
+
+
 def _render_audit(repository: Repository, event: Event, *, can_review: bool) -> None:
     with panel(
         "Audit history",
@@ -335,8 +390,8 @@ def _render_audit(repository: Repository, event: Event, *, can_review: bool) -> 
                 "When": entry.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
                 "Action": entry.action,
                 "Actor": entry.actor,
-                "Previous": (entry.previous_value or {}).get("review_status", "n/a"),
-                "New": (entry.new_value or {}).get("review_status", "n/a"),
+                "Previous": _audit_value(entry.previous_value),
+                "New": _audit_value(entry.new_value),
                 "Note": entry.note or "",
             }
             for entry in entries
@@ -408,7 +463,7 @@ def _render_event_detail(
     with evidence_col:
         _render_evidence(event, run, clip_path)
     with review_col:
-        if _render_review(repository, event):
+        if _render_review(repository, event) or _render_worker(repository, event):
             return True
         _render_audit(repository, event, can_review=can_review)
 

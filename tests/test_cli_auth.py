@@ -54,7 +54,7 @@ def test_cli_auth_and_db_lifecycle(
     assert status_res.exit_code == 0, status_res.output
     assert (
         "Pending: 0001_core_tables, 0002_auth_rbac_audit, 0003_evidence_deletion_outbox, "
-        "0004_live_and_camera_scope"
+        "0004_live_and_camera_scope, 0005_worker_identity"
         in status_res.output
     )
 

@@ -37,6 +37,8 @@ class Permission(StrEnum):
     API_KEYS_READ_SELF = "api_keys:read_self"
     API_KEYS_MANAGE = "api_keys:manage"
     AUDIT_SECURITY_READ = "audit_security:read"
+    WORKERS_READ = "workers:read"
+    WORKERS_WRITE = "workers:write"
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +214,20 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_ADMIN_ONLY,
         api_operations=("GET /admin/audit-security",),
         dashboard_actions=("View Security Audit Log on Settings & Access",),
+    ),
+    PermissionSpec(
+        permission=Permission.WORKERS_READ,
+        description="See the names behind worker IDs. Other roles see only the ID.",
+        allowed_roles=_OPERATOR_UP | {Role.REVIEWER},
+        api_operations=(),
+        dashboard_actions=("View worker names on Events & Review", "Correct the worker on an event"),
+    ),
+    PermissionSpec(
+        permission=Permission.WORKERS_WRITE,
+        description="Register workers, print or replace tags, deactivate, and erase workers.",
+        allowed_roles=_ADMIN_ONLY,
+        api_operations=(),
+        dashboard_actions=("Access Workers page",),
     ),
 )
 

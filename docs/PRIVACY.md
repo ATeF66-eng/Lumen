@@ -1,15 +1,16 @@
 # Privacy and safety
 
 Lumen is a local, offline review tool for recorded industrial video. It is designed to surface
-candidate events for a human reviewer, not to monitor, score, or identify workers. This document
+candidate safety events for a human reviewer, not to score workers or measure productivity.
+Registered workers can be identified by a printed tag so a safety event reaches the right person. This document
 states the Phase 1 guarantees, the data flows, and the limits a reviewer must keep in mind.
 
 ## 1. Non-goals
 
 Lumen Phase 1 does **not** provide:
 
-- face recognition, face embeddings, face matching, or identity storage;
-- cross-camera re-identification;
+- face recognition, face embeddings, or face matching;
+- identification or cross-camera matching by appearance;
 - audio capture, transcription, or analysis;
 - activity recognition, intent inference, distraction detection, or fatigue detection;
 - worker scores, productivity metrics, performance ranking, or discipline support;
@@ -17,7 +18,8 @@ Lumen Phase 1 does **not** provide:
 - integration with safety systems, access control, or payroll systems.
 
 Track ids are temporary, per-camera, and reset for each run. A track id is not a person id and must
-never be treated as one.
+never be treated as one. A worker ID (`W-001`) is a person id: it is permanent and is personal data
+even without the name.
 
 ## 2. Data flow
 
@@ -42,6 +44,8 @@ recorded video -> local process -> frames, detections, tracks, features, events
   video, config snapshot, and manifest. Gitignored.
 - `lumen.db` (or the configured PostgreSQL database) — run/event/clip projections and append-only
   review audit rows. Gitignored when SQLite.
+- The same database holds the worker register: name, optional employee number, worker ID, tag codes,
+  and links from events to workers. Video and JSONL artifacts carry the worker ID, never the name.
 - `data/annotations/` — evaluation labels. Only the synthetic demo label is committed; all other
   annotation files are gitignored.
 - `reports/eval_report.md` — the committed sample is synthetic. Real reports are local unless a
@@ -53,7 +57,7 @@ environment variables. Model weights are never committed.
 Phone-only tiled and hand-ROI inference crops, including wrist crops, are created in memory and are
 never written to disk. Runs store detections, confirmation metadata, events, and the rendered
 evidence. No appearance embedding, face crop, or identity template is produced by
-these passes.
+these passes. Crops used to read worker tags are also held in memory only.
 
 ## 4. Evidence and head blur
 
@@ -110,12 +114,20 @@ Before sharing a database, report, or evidence directory, check for:
 - annotation notes that contain names or free-text personal data;
 - database rows or audit notes that contain unnecessary personal information.
 
+Worker identities have no automatic expiry. When someone leaves or asks for removal, an
+administrator uses **Erase identity** on the Workers page. It deletes the name, employee number, and
+event links and retires the tag. The bare worker ID remains so it is never issued again, and it can
+still be visible in recorded video until those files are purged. Backups need separate handling.
+
 ## 7. Candidate events are not facts
 
 Every event name is cautious: `possible_phone_use`, `inactivity_candidate`,
 `unexpected_absence`. Confidence values are detection/rule aggregates, not calibrated
 probabilities. A candidate can be wrong because of perspective, occlusion, missed detections,
 track switches, a clock mismatch, or a threshold that does not fit the site.
+
+A worker ID shows which tag was read. Somebody else may be wearing it, so confirm the person before
+acting on an event.
 
 A reviewer must inspect the evidence and may confirm, dismiss, or mark the event uncertain. Do not
 use Lumen output as the sole basis for discipline, safety action, or a claim about a person's
@@ -134,7 +146,8 @@ behavior.
 Before a pilot:
 
 1. Confirm that recording and review are lawful and covered by site policy and worker
-   consultation.
+   consultation. Tell workers that their tag identifies them, what is stored, who can see it, and
+   how to have it removed.
 2. Point the camera only at the work area needed for the review use case.
 3. Use the smallest evidence pre/post-roll that still supports review.
 4. Keep raw video, outputs, and databases on access-controlled local storage.

@@ -46,6 +46,7 @@ from lumen.storage.models import (
     AuditRow,
     ClipRow,
     EventRow,
+    EventWorkerRow,
     EvidenceDeletionOutboxRow,
     LiveEventReceiptRow,
     LiveRunRow,
@@ -53,6 +54,7 @@ from lumen.storage.models import (
     RunRow,
     WorkerAliasRow,
 )
+from lumen.storage.workers import EventWorker, WorkerRegister, link_event
 
 logger = logging.getLogger(__name__)
 
@@ -646,6 +648,7 @@ class Repository:
                 for event in event_list:
                     if event.evidence.clip_path is not None:
                         session.add(_clip_row(event, now))
+                    link_event(session, event)
         except (DuplicateRunError, StorageError):
             raise
         except SQLAlchemyError as exc:
@@ -718,6 +721,7 @@ class Repository:
                 session.add(_event_row(event))
                 if event.evidence.clip_path is not None:
                     session.add(_clip_row(event, _iso(utcnow()) or ""))
+                link_event(session, event)
                 session.add(LiveEventReceiptRow(
                     event_id=event.event_id, run_id=event.run_id, digest=digest,
                 ))
@@ -907,6 +911,24 @@ class Repository:
                 camera_id=row.camera_id, run_id=row.run_id, track_id=row.track_id,
                 alias=row.alias, updated_by=row.updated_by, updated_at=_parse_iso(row.updated_at),
             )
+
+    @property
+    def workers(self) -> WorkerRegister:
+        """The worker register in this database."""
+        return WorkerRegister(self._database, read_only=self.read_only)
+
+    def get_event_worker(self, event_id: str) -> EventWorker | None:
+        """Return the worker linked to an event the caller may access."""
+        return self.workers.for_event(event_id) if self.get_event(event_id) is not None else None
+
+    def correct_event_worker(
+        self, event_id: str, worker_id: str | None, *, note: str, actor: str,
+    ) -> None:
+        """Correct the worker linked to an event the caller may access."""
+        self._ensure_writable("correct_event_worker")
+        if self.get_event(event_id) is None:
+            raise EventNotFoundError(f"event not found: {event_id}")
+        self.workers.correct_event(event_id, worker_id, note=note, actor=actor)
 
     def review_event(
         self,
@@ -1552,6 +1574,7 @@ class Repository:
         with self._database.write_session() as session:
             deleted_runs = int(session.scalar(select(func.count()).select_from(RunRow)) or 0)
             session.execute(delete(ClipRow))
+            session.execute(delete(EventWorkerRow))
             session.execute(delete(AuditRow))
             session.execute(delete(EventRow))
             session.execute(delete(MachineStateRow))

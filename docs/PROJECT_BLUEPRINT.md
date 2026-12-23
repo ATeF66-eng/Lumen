@@ -28,7 +28,8 @@ Strategy remains **"Vision wide, MVP narrow"**: validate an explainable, privacy
 - **No `standing still == inactivity` fallacy:** Stationary operator work and machine-cycle waiting are excluded via `WorkstationProfile` flags (`stationary_task`, `allowed_wait`, `rule_overrides`).
 - **No safety-rated machine control:** Vision candidates never replace physical E-stops, light curtains, or PLC interlocks.
 - **Pixel polygons vs. ground-plane coordinates (§5 Clarification):** Phase 1 uses **static-camera native-pixel polygons** (`lumen zones draw`) rather than 3D world coordinates. Perspective/homography and multi-view fusion belong to **Phase 3** after camera mounts and calibration are standardized.
-- **Phase 1 non-claims:** No face recognition, no cross-camera re-identification, no audio capture, no automated productivity metrics, and no unvalidated 3D reconstruction.
+- **Phase 1 non-claims:** No face recognition, no appearance-based re-identification, no audio capture, no automated productivity metrics, and no unvalidated 3D reconstruction.
+- **Worker identity:** Registered workers are identified only by a printed tag; doubt shows as unknown. Names are stored for safety follow-up under restricted access. See [Worker identity](WORKER_IDENTITY.md).
 - **Evidence in the MVP:** Head blur is outside the business acceptance criteria. The authenticated
   local Windows pilot uses clear preview and evidence. Hosted dashboard deployments retain their
   rendering policy. Evidence access and retention follow site policy. See [Privacy and safety](PRIVACY.md#4-evidence-and-head-blur).
@@ -47,7 +48,7 @@ The original 7-dataset shortlist focuses on multi-camera tracking, 3D pose, and 
 | **FPI-Det + Site Validation** | Fine-tuned upper-body/hand phone detector (`fpi_phone_yolo11s_v2.pt` in `person_upper` mode) | `person_upper` torso/arm crops preserve head gaze + hands context while keeping shop-floor FPs low |
 | **Ultralytics Construction-PPE** | Person-crop 4-class PPE (`helmet`, `no_helmet`, `vest`, `no_vest`, `ppe_yolo11s.pt`) | `CC BY 4.0` — compatible with commercial pilots (subject to YOLO runtime licensing) |
 | **Empty Factory Background Negatives** | False-positive suppression on machinery, panels, cables, and aisles | Essential per-site negative sampling before enabling unattended alerts |
-| **CrowdHuman** | `crowdhuman_person_yolo11s.pt` local demo and occlusion benchmark | The dataset publisher limits data use to noncommercial research and education. Record checkpoint provenance and complete deployment clearance before choosing commercial weights. [CrowdHuman terms](https://www.crowdhuman.org/download.html) |
+| **CrowdHuman** | `person_yolo11s_v2.pt` (also trained on COCO, PREWID, and Construction-PPE) and the earlier `crowdhuman_person_yolo11s.pt` | The dataset publisher limits data use to noncommercial research and education. Record checkpoint provenance and complete deployment clearance before choosing commercial weights. [CrowdHuman terms](https://www.crowdhuman.org/download.html) |
 
 ### Tier 2 — Post-Pilot Roadmap Datasets (Phases 2–4 Only)
 

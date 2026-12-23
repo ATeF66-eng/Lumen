@@ -126,6 +126,7 @@ class DetectorConfig(_ConfigModel):
 
     ``edge_min_confidence`` is opt-in. When set, person boxes that touch or lie within
     ``edge_margin_px`` native pixels of a frame border are dropped below that confidence.
+    ``merge_nested_persons`` keeps one box when two describe the same partly hidden person.
     """
 
     backend: Literal["yolo", "fake"] = "yolo"
@@ -146,6 +147,7 @@ class DetectorConfig(_ConfigModel):
     ignore_regions: list[list[tuple[float, float]]] = Field(default_factory=list)
     edge_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     edge_margin_px: int = Field(default=8, ge=0)
+    merge_nested_persons: bool = False
 
     @field_validator("classes")
     @classmethod
@@ -375,6 +377,54 @@ class PpeConfig(_ConfigModel):
         return value
 
 
+class PersonCheckConfig(_ConfigModel):
+    """Independent confirmation of new person tracks. Opt-in and memory-only.
+
+    A track is shown once a person detection reaches ``trust_confidence``, once pose finds at least
+    ``min_body_points`` on a box taller than ``close_up_height_ratio`` of the frame, or once
+    ``model`` recognizes a person in ``required_hits`` of five enlarged crops of a smaller box.
+    """
+
+    enabled: bool = False
+    backend: Literal["yolo", "fake"] | None = None
+    model: str | None = None
+    imgsz: int = Field(default=320, ge=32)
+    device: str | None = None
+    half: HalfPrecision | None = None
+    confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    trust_confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    close_up_height_ratio: float = Field(default=0.33, gt=0.0, le=1.0)
+    min_body_points: int = Field(default=3, ge=1, le=17)
+    required_hits: int = Field(default=2, ge=1, le=5)
+    quick_looks: int = Field(default=15, ge=1)
+    retry_every_n_frames: int = Field(default=5, ge=1)
+
+    @field_validator("device")
+    @classmethod
+    def _valid_device(cls, value: str | None) -> str | None:
+        return _validate_device_str(value) if value is not None else None
+
+    @field_validator("half", mode="before")
+    @classmethod
+    def _valid_half(cls, value: Any) -> Any:
+        return _normalize_half(value)
+
+
+class WorkerIdConfig(_ConfigModel):
+    """Recognition of registered workers by printed tag. Opt-in, and idle without registered tags.
+
+    ``min_reads`` matching readings confirm a worker. After people overlap by ``overlap_ratio`` of
+    the smaller box, the tag must be read again within ``fresh_s`` or the worker becomes unknown. A
+    person unseen for ``max_gap_s`` also becomes unknown.
+    """
+
+    enabled: bool = False
+    min_reads: int = Field(default=3, ge=2)
+    fresh_s: float = Field(default=1.0, gt=0.0, le=5.0)
+    max_gap_s: float = Field(default=0.5, gt=0.0, le=5.0)
+    overlap_ratio: float = Field(default=0.3, gt=0.0, le=1.0)
+
+
 class PerceptionConfig(_ConfigModel):
     """Perception backend configuration."""
 
@@ -383,6 +433,8 @@ class PerceptionConfig(_ConfigModel):
     pose: PoseConfig = Field(default_factory=PoseConfig)
     phone_detection: PhoneDetectionConfig = Field(default_factory=PhoneDetectionConfig)
     ppe: PpeConfig = Field(default_factory=PpeConfig)
+    person_check: PersonCheckConfig = Field(default_factory=PersonCheckConfig)
+    worker_id: WorkerIdConfig = Field(default_factory=WorkerIdConfig)
     features: FeatureConfig = Field(default_factory=FeatureConfig)
 
     @model_validator(mode="after")
@@ -401,6 +453,10 @@ class PerceptionConfig(_ConfigModel):
             ppe_backend = self.ppe.backend or self.detector.backend
             if ppe_backend == "yolo" and self.ppe.model is None:
                 raise ValueError("perception.ppe.model is required when perception.ppe.enabled")
+        check = self.person_check
+        check_backend = check.backend or self.detector.backend
+        if check.enabled and check_backend == "yolo" and check.model is None:
+            raise ValueError("perception.person_check.model is required when it is enabled")
         return self
 
 

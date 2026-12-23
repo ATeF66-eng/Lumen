@@ -299,8 +299,8 @@ occupancy and whether stillness is allowed.
 8. Update `docs/CONTRACTS.md`, `docs/ANNOTATION_GUIDELINES.md`, and the schema export if public
    records change.
 
-Rules must be observation-only. If a proposed rule needs identity, face recognition, audio,
-cross-camera re-identification, worker scores, or machine/safety integration, it is out of scope
+Rules must be observation-only and must not depend on who the worker is. If a proposed rule needs
+identity, face recognition, audio, cross-camera re-identification, worker scores, or machine/safety integration, it is out of scope
 for Phase 1.
 
 ## 10. Evaluation and tuning

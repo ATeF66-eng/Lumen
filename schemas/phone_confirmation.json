@@ -1,8 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Temporal confirmation attached to a raw phone detection.\n\nConfirmation never changes the phone class, bbox, or confidence. It records that the same\nperson track and wrist side produced a plausible phone in at least ``hits`` of the last\n``window`` processed phone frames.",
+  "description": "Temporal confirmation attached to a raw phone detection.\n\nConfirmation never changes the phone class, bbox, or confidence. It records that the same\nperson track and wrist side produced a plausible phone in at least ``hits`` of the last\n``window`` processed phone frames. ``contested`` means somebody else could be holding it.",
   "properties": {
+    "contested": {
+      "default": false,
+      "title": "Contested",
+      "type": "boolean"
+    },
     "hits": {
       "minimum": 1,
       "title": "Hits",

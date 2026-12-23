@@ -123,7 +123,7 @@ def test_automatic_default_upload_uses_occlusion_weights_and_disables_local_blur
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / "models").mkdir()
-    person = tmp_path / "models" / "crowdhuman_person_yolo11s.pt"
+    person = tmp_path / "models" / "person_yolo11s_v2.pt"
     for weights in (person, tmp_path / "yolo11n.pt", tmp_path / "yolo11n-pose.pt"):
         weights.touch()
     monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "local")
@@ -158,10 +158,11 @@ def test_windows_upload_and_live_share_the_full_safety_pipeline(
     (configs / "default.yaml").touch()
     monkeypatch.setattr("lumen.dashboard.usb_camera._CONFIGS", configs)
     checkpoints = {
-        "detector": "models/crowdhuman_person_yolo11s.pt",
+        "detector": "models/person_yolo11s_v2.pt",
         "pose": "yolo11n-pose.pt",
         "phone_detection": "models/fpi_phone_yolo11s_v7.pt",
         "ppe": "models/ppe_yolo11s.pt",
+        "person_check": "models/yolo11s.pt",
     }
     (tmp_path / "models").mkdir()
     for weight in checkpoints.values():

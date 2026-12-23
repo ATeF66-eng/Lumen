@@ -405,6 +405,7 @@ def test_non_destructive_migration_upgrades_legacy_phase1_database(tmp_path: Pat
         "0002_auth_rbac_audit",
         "0003_evidence_deletion_outbox",
         "0004_live_and_camera_scope",
+        "0005_worker_identity",
     ]
     assert apply_migrations(inspect_engine) == []
     status_after = get_migration_status(inspect_engine)

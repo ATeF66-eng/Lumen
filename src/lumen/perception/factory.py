@@ -5,6 +5,7 @@ from __future__ import annotations
 from lumen.config import (
     DetectorConfig,
     HalfPrecision,
+    PersonCheckConfig,
     PhoneDetectionConfig,
     PoseConfig,
     PpeConfig,
@@ -96,6 +97,25 @@ def build_ppe_detector(
         imgsz=ppe_config.imgsz,
         device=ppe_config.device,
         half=ppe_config.half,
+        detector_config=detector_config,
+    )
+
+
+def build_person_checker(
+    check_config: PersonCheckConfig,
+    detector_config: DetectorConfig,
+) -> Detector | None:
+    """Create the optional independent detector that confirms new person tracks."""
+    if not check_config.enabled:
+        return None
+    return _build_aux_detector(
+        role="person check",
+        model=check_config.model,
+        backend_override=check_config.backend,
+        class_names=["person"],
+        imgsz=check_config.imgsz,
+        device=check_config.device,
+        half=check_config.half,
         detector_config=detector_config,
     )
 

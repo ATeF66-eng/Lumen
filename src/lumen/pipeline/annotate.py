@@ -303,6 +303,7 @@ def annotate_frame(
     compact_overlay: bool = False,
     person_only_overlay: bool = False,
     alerts: Mapping[int, frozenset[EventType]] | None = None,
+    show_workers: bool = False,
 ) -> np.ndarray:
     """Render boxes, ids, confidence, zones, and time onto a native frame.
 
@@ -311,7 +312,8 @@ def annotate_frame(
     zone and person box renders green while a person foot point is inside a zone and red otherwise.
     Person-only overlays attach missing PPE and confirmed phones to each person's label and outline
     confirmed phones. People with an open event in ``alerts`` turn red with a filled label.
-    When enabled, unconfirmed phones appear as a frame-wide count.
+    When enabled, unconfirmed phones appear as a frame-wide count. ``show_workers`` replaces the
+    temporary track number with the worker ID, or ``Unknown``.
     """
     should_blur = head_blur.apply_to_annotated_video if apply_blur is None else apply_blur
     rendered = (
@@ -395,7 +397,10 @@ def annotate_frame(
             elif has_zones and color == _OUTSIDE_ZONE_COLOR:
                 # Red is reserved for alerts in this view.
                 color = _OUTSIDE_PERSON_COLOR
-            name = label = f"#{track_id}" if track_id is not None else "Person"
+            if show_workers:
+                name = label = detection.worker_id or "Unknown"
+            else:
+                name = label = f"#{track_id}" if track_id is not None else "Person"
             if alert_names:
                 label += " " + " + ".join(alert_names)
             else:
@@ -412,7 +417,8 @@ def annotate_frame(
         cv2.rectangle(rendered, (x1, y1), (x2, y2), color, max(1, int(round(scale * 2))))
         _draw_label(
             rendered,
-            _label(detection, ppe_tag, compact=compact_overlay),
+            (f"{detection.worker_id} " if detection.worker_id else "")
+            + _label(detection, ppe_tag, compact=compact_overlay),
             x1,
             y1,
             color,

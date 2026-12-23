@@ -108,7 +108,8 @@ nothing. File modification time and run start time are not used as wall-clock an
 ### 4.4 Identity and privacy
 
 - `track_id` is an integer assigned by the tracker, valid only inside one run/camera.
-- No face embeddings, no face crops, no cross-camera matching, no identity table.
+- No face embeddings, face crops, or appearance matching. Registered workers are identified by
+  printed tag and stored under [D-052](DECISIONS.md#d-052---registered-workers-are-identified-by-printed-tags).
 - The MVP business plan does not require head blur. The local Windows pilot and local uploads
   default to clear playback and evidence. Uploads can opt in. The standard CLI profile enables
   head blur, and hosted dashboard deployments enforce it. See [D-051](DECISIONS.md#d-051---head-blur-is-deployment-specific).
@@ -488,13 +489,13 @@ Baseline rules for this upgrade:
   result. Missing ground truth is reported as `not evaluated`, never inferred from anecdotal clips.
 - New behavior is off by default or selected by a preset. `configs/default.yaml` changes only after
   explicit approval.
-- No appearance embeddings, face recognition, cross-camera matching, identity storage, audio, or
-  worker scoring. Track stitching is motion/position/time only and stays inside one camera.
+- No appearance embeddings, face recognition, appearance-based cross-camera matching, audio, or
+  worker scoring. Worker identity comes only from printed tags (D-052). Track stitching is motion/position/time only and stays inside one camera.
 - Hand/person crops used for inference are held in memory only. The saved annotated video and
   evidence follow the profile's rendering policy.
 - Prefer small OpenCV/NumPy implementations. Ask before adding SAHI, onnxruntime, or another heavy
   dependency.
-- If a schema changes, bump `schema_version` additively (currently `1.3`) and regenerate
+- If a schema changes, bump `schema_version` additively (currently `1.4`) and regenerate
   `schemas/*.json`. Update README, `docs/RULES.md`, and `docs/CONTRACTS.md` with each changed
   contract.
 
@@ -794,7 +795,7 @@ weakening privacy or reviewability constraints.
 1. One fixed camera per run; zones are static native-pixel polygons.
 2. Phase 1 is offline recorded-video processing, not live streaming.
 3. Classes are person and cell phone only; pose is COCO-17.
-4. Track IDs are temporary, per-camera, reset per run; no re-identification.
+4. Track IDs are temporary, per-camera, reset per run. Permanent worker IDs come from tags (D-052).
 5. Dashboard reads the shared database directly; the API is the integration surface.
 6. Head blur is deployment-specific. See [D-051](DECISIONS.md#d-051---head-blur-is-deployment-specific).
 7. API auth is optional and disabled when `LUMEN_API_KEY` is unset; local use only.
@@ -847,7 +848,7 @@ Constraints:
 - No new heavy dependencies without asking (reuse Streamlit `st.components.v1.html`, FastAPI, Pydantic, PyYAML, OpenCV, SQLite/PostgreSQL).
 - Keep the existing 8 core pages (`PAGES` in `src/lumen/dashboard/registry.py`, `EXPECTED_PAGE_COUNT = 8`) intact; register Demo Mode pages under a separate `DEMO_PAGES` group in `st.navigation`.
 - Videos stay gitignored; `demo/demo.yaml` points to local sample clips or runs cleanly with fallback synthetic generator for CI/offline environments.
-- No invented capabilities, worker scores, face recognition, or cross-camera identities.
+- No invented capabilities, worker scores, or face recognition. The public demo stores no identities.
 - Build order: **D0 -> D4 first**, then **D5 -> D7**. After each step: run `pytest` and `ruff check .`, add a `DECISIONS.md` entry, commit, push, and provide run instructions.
 
 ### D0 - Multi-Camera Demo Manifest & Shared-Timeline Seeder

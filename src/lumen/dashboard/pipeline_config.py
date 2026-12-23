@@ -64,6 +64,7 @@ def resolve_local_checkpoints(loaded: LoadedConfig, roots: tuple[Path, ...]) -> 
         ("pose", perception.pose, perception.pose.enabled),
         ("phone", perception.phone_detection, True),
         ("PPE", perception.ppe, perception.ppe.enabled),
+        ("person check", perception.person_check, perception.person_check.enabled),
     )
     for name, stage, enabled in stages:
         if not enabled or not stage.model:

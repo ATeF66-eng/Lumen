@@ -1,6 +1,6 @@
 """Pydantic contracts shared by ingestion, perception, events, storage, and the API.
 
-Phase 1 emits schema version ``1.3``. Records are intentionally explicit: unknown values are
+Phase 1 emits schema version ``1.4``. Records are intentionally explicit: unknown values are
 ``null`` rather than guessed, and every record that describes a moment in a video carries its
 camera, video time, and timestamp provenance.
 """
@@ -25,8 +25,9 @@ from pydantic import (
     model_validator,
 )
 
-SCHEMA_VERSION = "1.3"
-SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3"]
+SCHEMA_VERSION = "1.4"
+SchemaVersion = Literal["1.0", "1.1", "1.2", "1.3", "1.4"]
+WORKER_ID_PATTERN = r"^W-[0-9]{3,8}$"
 DEFAULT_MOTION_THRESHOLD_PX = 3.0
 
 COCO_KEYPOINT_NAMES: tuple[str, ...] = (
@@ -230,7 +231,7 @@ class PhoneConfirmation(LumenModel):
 
     Confirmation never changes the phone class, bbox, or confidence. It records that the same
     person track and wrist side produced a plausible phone in at least ``hits`` of the last
-    ``window`` processed phone frames.
+    ``window`` processed phone frames. ``contested`` means somebody else could be holding it.
     """
 
     mode: Literal["full_frame", "tiled", "hand_roi", "person_upper"]
@@ -238,6 +239,7 @@ class PhoneConfirmation(LumenModel):
     wrist: Literal["left", "right"]
     hits: int = Field(ge=1)
     window: int = Field(ge=1)
+    contested: bool = False
 
     @model_validator(mode="after")
     def _hits_within_window(self) -> PhoneConfirmation:
@@ -256,6 +258,9 @@ class Detection(LumenModel):
     tracker id was merged into a recently lost track by motion-only stitching. It records the
     replaced (newer) id so offline evaluation can count tracklets before stitching. It is never
     an appearance embedding and never links tracks across cameras.
+
+    ``worker_id`` is present only on a person whose printed worker tag is currently confirmed.
+    ``None`` means unknown. It never comes from a face or from appearance.
     """
 
     class_id: int | None = Field(default=None, ge=0)
@@ -266,6 +271,7 @@ class Detection(LumenModel):
     stitched_from: int | None = Field(default=None, ge=0)
     model: ModelInfo
     phone_confirmation: PhoneConfirmation | None = None
+    worker_id: str | None = Field(default=None, pattern=WORKER_ID_PATTERN)
 
     @field_validator("bbox")
     @classmethod
@@ -488,8 +494,21 @@ class EventEvidence(LumenModel):
         return self
 
 
+class WorkerIdentity(LumenModel):
+    """A registered worker recognized by repeated readings of their printed tag."""
+
+    worker_id: str = Field(pattern=WORKER_ID_PATTERN)
+    method: Literal["tag"] = "tag"
+    tag_code: int = Field(ge=0)
+    tag_reads: int = Field(ge=1)
+
+
 class Event(LumenModel):
-    """A reviewable candidate event. Never a conclusion about a person."""
+    """A reviewable candidate event. Never a conclusion about a person.
+
+    ``worker`` is set only when one worker was confirmed for the whole event. ``None`` means
+    unknown. Reviewer corrections are stored separately and never change this automatic result.
+    """
 
     schema_version: SchemaVersion = SCHEMA_VERSION
     event_id: str = Field(min_length=1)
@@ -512,6 +531,7 @@ class Event(LumenModel):
     params: dict[str, Any] = Field(default_factory=dict)
     explanation: str = Field(min_length=1)
     evidence: EventEvidence = Field(default_factory=EventEvidence)
+    worker: WorkerIdentity | None = None
     review_status: ReviewStatus = ReviewStatus.PENDING
     review_note: str | None = None
     reviewed_at: datetime | None = None
@@ -1133,6 +1153,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "phone_confirmation": PhoneConfirmation,
     "run_manifest": RunManifest,
     "worker_alias_binding": WorkerAliasBinding,
+    "worker_identity": WorkerIdentity,
     "workstation_profile": WorkstationProfile,
     "zone": Zone,
     "zones_file": ZonesFile,

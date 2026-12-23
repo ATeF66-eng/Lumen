@@ -5,14 +5,16 @@ update the schemas, this document, and the tests together.
 
 ## 1. Schema version and provenance
 
-Phase 1 emits `schema_version: "1.3"` records. Readers accept `"1.0"`, `"1.1"`, `"1.2"`, and
-`"1.3"`; the bumps are additive. Public contracts live in `src/lumen/schemas.py` and are exported
+Phase 1 emits `schema_version: "1.4"` records. Readers accept `"1.0"` through `"1.4"`; the bumps
+are additive. Public contracts live in `src/lumen/schemas.py` and are exported
 to `schemas/*.json` by `lumen export-schemas`. The `1.1` additions are camera motion fields on
 `CameraMetadata` and the optional `camera_motion` statistics object on `RunManifest`. The `1.2`
 addition is the optional `phone_confirmation` object on `Detection` and `DetectionRecord`; the raw
 class name, bbox, and confidence are unchanged. The `1.3` addition is the optional `stitched_from`
 id on `Detection` and `DetectionRecord`; it records a motion-only tracklet merge and is never an
-appearance embedding. Current readers accept manifests written before these additions. Older
+appearance embedding. The `1.4` additions are the optional `worker_id` on `Detection` and
+`DetectionRecord` and the optional `worker` object on `Event`; both come only from printed tags, and
+`null` means unknown. `phone_confirmation.contested` marks a phone somebody else may be holding. Current readers accept manifests written before these additions. Older
 strict readers reject fields they do not recognize. The optional `rule_coverage` object on
 `RunManifest` has its own schema version, independent of the outer manifest version.
 
@@ -64,6 +66,12 @@ event.
   by bbox height. `ignore_regions` are native-pixel polygons; a person is dropped when its foot
   point lies inside one, including the boundary. The filters run after native mapping and before
   tracking, affect only `person`, and never change other classes.
+- Double boxes: `perception.detector.merge_nested_persons` is opt-in. Before tracking, it keeps the
+  larger of two person boxes that start at the same head, are about equally wide, and are nested.
+- Person check: `perception.person_check` is opt-in. After pose association, a new track is withheld
+  from storage, annotation, phone, PPE, and event processing until pose or an independent detector
+  supports it. Partly hidden or very distant real people can be withheld. Confirmation lasts for the
+  life of the track, and crops are memory-only.
 - Detector edge filter: `perception.detector.edge_min_confidence` is opt-in (default `null`). When
   set, person boxes that touch or lie within `edge_margin_px` native pixels of a border are dropped
   below the threshold. The filter runs after native mapping and before tracking, and non-person
@@ -733,8 +741,9 @@ The dashboard reads the same repository. It does not bypass review/audit logic.
 
 ## 10. Privacy and safety invariants
 
-- No face recognition, face embeddings, face crops, audio, or cross-camera re-identification.
-- Track IDs are temporary, per-camera, and reset per run.
+- No face recognition, face embeddings, face crops, audio, or appearance-based re-identification.
+- Track IDs are temporary, per-camera, and reset per run. Worker IDs are permanent, come only from a
+  printed tag, and are `null` whenever the worker is not certain. Names never appear in artifacts.
 - Head blur follows the profile and deployment. The standard CLI profile enables it. The local
   Windows pilot and local dashboard uploads default to clear footage. Hosted dashboard deployments
   enforce head blur for operational video produced by the dashboard. See [Privacy and safety](PRIVACY.md#4-evidence-and-head-blur).
