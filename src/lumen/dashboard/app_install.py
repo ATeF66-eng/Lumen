@@ -23,6 +23,8 @@ from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS
 _FOLDER = Path(__file__).parent / "assets" / "app"
 _PREFIX = "/_lumen/app"
 _ICONS = ("icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png")
+#: The font of the reports. It has Arabic letters, which the font of the dashboard does not have.
+_FONT = Path(__file__).parents[1] / "reporting" / "fonts" / "Cairo-Regular.ttf"
 _PUBLIC = {"X-Content-Type-Options": "nosniff"}
 _enabled = False
 
@@ -81,11 +83,26 @@ def _serve(request: Request) -> Response:
     return Response(status_code=404, headers=_PUBLIC)
 
 
+def _serve_font(_request: Request) -> Response:
+    return Response(_FONT.read_bytes(), media_type="font/ttf", headers={**_PUBLIC, "Cache-Control": "public, max-age=31536000, immutable"})
+
+
+def arabic_font() -> str | None:
+    """Return the address of the font for Arabic, or ``None`` where the launcher does not serve it."""
+    return f"{_PREFIX}/font/{_font_version()}.ttf" if _enabled else None
+
+
+@lru_cache(maxsize=1)
+def _font_version() -> str:
+    return hashlib.sha256(_FONT.read_bytes()).hexdigest()[:12]
+
+
 def app_install_routes() -> list[Route]:
     """Serve the public files. Only the full launcher does this, so a plain ``streamlit run`` has no installed app."""
     global _enabled
     _enabled = True
     return [
+        Route(f"{_PREFIX}/font/{_font_version()}.ttf", _serve_font, methods=["GET"]),
         Route(f"{_PREFIX}/{{name}}", _serve, methods=["GET"]),
         Route(f"{_PREFIX}/{{version}}/{{name}}", _serve, methods=["GET"]),
     ]
@@ -111,4 +128,4 @@ def render_install_help() -> None:
             "Install Lumen</button><p hidden></p></div>")
 
 
-__all__ = ["app_install_routes", "manifest", "render_app_install", "render_install_help", "service_worker", "version"]
+__all__ = ["app_install_routes", "arabic_font", "manifest", "render_app_install", "render_install_help", "service_worker", "version"]

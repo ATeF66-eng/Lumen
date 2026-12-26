@@ -306,7 +306,8 @@ def _render_steps(
     upright = st.checkbox("Up is up: people stand upright, and nothing is mirrored", key=f"{key}upright")
     still = st.checkbox("The camera is mounted firmly and stays like this", key=f"{key}still")
     fit = st.checkbox(
-        f"The saved zones are where they belong: {names}" if names else "It is right that this camera has no zones", key=f"{key}fit",
+        f"The saved zones are where they belong: {names}" if names else "The saved zones do not fit this picture" if problem
+        else "It is right that this camera has no zones", key=f"{key}fit",
         disabled=problem is not None or bool(outside))
     points, plane, complete = _render_floor(image, drawn, old, key)
     if moved:

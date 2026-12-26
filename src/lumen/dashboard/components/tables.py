@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from lumen.dashboard.components.emptystate import empty_state
+from lumen.dashboard.i18n import translate_frame
 
 __all__ = ["data_table", "selectable_table"]
 
@@ -60,6 +61,7 @@ def data_table(
         empty_state(empty_title, empty_description, tone=empty_tone)
         return False
 
+    data = translate_frame(data)
     if wrap:
         # The static table treats string cells as Markdown. Keep stored labels literal.
         literal_cells = data.map(

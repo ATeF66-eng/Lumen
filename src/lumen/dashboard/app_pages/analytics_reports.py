@@ -38,6 +38,7 @@ from lumen.dashboard.data import (
     run_source_notice,
     scoped_events,
 )
+from lumen.dashboard.i18n import t
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.model_drift import render_drift_panel
 from lumen.dashboard.registry import PAGES
@@ -228,8 +229,8 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
             counts_df = pd.DataFrame(
                 [
                     {
-                        "Rule": event_display_title(event.event_type),
-                        "Review status": REVIEW_STATUS_LABELS[event.review_status],
+                        "Rule": t(event_display_title(event.event_type)),
+                        "Review status": t(REVIEW_STATUS_LABELS[event.review_status]),
                     }
                     for event in events
                 ]
@@ -243,14 +244,18 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
                 alt.Chart(grouped)
                 .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
                 .encode(
-                    x=alt.X("Candidates:Q", title="Candidate count", axis=alt.Axis(tickMinStep=1)),
+                    x=alt.X("Candidates:Q", title=t("Candidate count"), axis=alt.Axis(tickMinStep=1)),
                     y=alt.Y("Rule:N", title=None, axis=alt.Axis(labelLimit=240)),
                     color=alt.Color(
                         "Review status:N",
-                        scale=alt.Scale(domain=_REVIEW_DOMAIN, range=[_chart_colors()[name] for name in _REVIEW_COLORS]),
-                        title="Review status",
+                        scale=alt.Scale(domain=[t(name) for name in _REVIEW_DOMAIN], range=[_chart_colors()[name] for name in _REVIEW_COLORS]),
+                        title=t("Review status"),
                     ),
-                    tooltip=["Rule:N", "Review status:N", "Candidates:Q"],
+                    tooltip=[
+                        alt.Tooltip("Rule:N", title=t("Rule")),
+                        alt.Tooltip("Review status:N", title=t("Review status")),
+                        alt.Tooltip("Candidates:Q", title=t("Candidate count")),
+                    ],
                 )
                 .properties(height=280, background="transparent")
             )
@@ -339,12 +344,12 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
                     alt.Chart(timing_df)
                     .mark_line(color=_chart_colors()["blue_dark"], strokeWidth=2)
                     .encode(
-                        x=alt.X("video_time_s:Q", title="Video time (s)"),
-                        y=alt.Y("processing_ms:Q", title="Processing latency (ms)"),
+                        x=alt.X("video_time_s:Q", title=t("Video time (s)")),
+                        y=alt.Y("processing_ms:Q", title=t("Processing latency (ms)")),
                         tooltip=[
-                            alt.Tooltip("frame_index:Q", title="Frame"),
-                            alt.Tooltip("video_time_s:Q", title="Video time (s)", format=".2f"),
-                            alt.Tooltip("processing_ms:Q", title="Latency (ms)", format=".2f"),
+                            alt.Tooltip("frame_index:Q", title=t("Frame")),
+                            alt.Tooltip("video_time_s:Q", title=t("Video time (s)"), format=".2f"),
+                            alt.Tooltip("processing_ms:Q", title=t("Latency (ms)"), format=".2f"),
                         ],
                     )
                     .properties(height=240, background="transparent")

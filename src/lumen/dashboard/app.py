@@ -13,6 +13,7 @@ from pathlib import Path
 
 import streamlit as st
 from pydantic import ValidationError
+from streamlit.delta_generator import DeltaGenerator
 
 _SRC_ROOT = Path(__file__).resolve().parents[2]
 if _SRC_ROOT.name == "src" and (_SRC_ROOT / "lumen").is_dir():
@@ -24,7 +25,7 @@ from lumen import __version__  # noqa: E402
 from lumen.auth.context import AuthContext  # noqa: E402
 from lumen.auth.rbac import Permission  # noqa: E402
 from lumen.config import ConfigError, get_settings  # noqa: E402
-from lumen.dashboard.app_install import render_app_install, render_install_help  # noqa: E402
+from lumen.dashboard.app_install import arabic_font, render_app_install, render_install_help  # noqa: E402
 from lumen.dashboard.auth import (  # noqa: E402
     dashboard_password_matches,
     enforce_dashboard_auth,
@@ -32,6 +33,8 @@ from lumen.dashboard.auth import (  # noqa: E402
     reset_auth_context_for_rerun,
 )
 from lumen.dashboard.components import status_indicator  # noqa: E402
+from lumen.dashboard.i18n import install, render_direction, set_language  # noqa: E402
+from lumen.dashboard.i18n.choice import chosen_language, render_language_choice  # noqa: E402
 from lumen.dashboard.palette import render_palette  # noqa: E402
 from lumen.dashboard.registry import (  # noqa: E402
     DEFAULT_PAGE_SLUG,
@@ -59,6 +62,7 @@ _DASHBOARD_DIR = Path(__file__).resolve().parent
 _APP_PAGES_DIR = _DASHBOARD_DIR / "app_pages"
 _ICON_LOGO_PATH = _DASHBOARD_DIR / "assets" / "logo" / "logo-07.png"
 logger = logging.getLogger(__name__)
+install()
 
 
 def _to_st_page(
@@ -159,6 +163,12 @@ def _render_footer() -> None:
     )
 
 
+def _quiet(name: str) -> DeltaGenerator:
+    """Return a place for scripts and styles that takes no room on the page."""
+    st.html(f"<style>.st-key-lumen_quiet_{name} {{ position: absolute; }}</style>")
+    return st.container(key=f"lumen_quiet_{name}")
+
+
 def _run_guest_page(auth_ctx: AuthContext) -> None:
     """Run the product trial by itself: no sidebar, no repository, and nothing about the site."""
     current_page = st.navigation(build_navigation(auth_context=auth_ctx), position="hidden")
@@ -167,6 +177,7 @@ def _run_guest_page(auth_ctx: AuthContext) -> None:
         horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
         render_install_help()
+        render_language_choice(auth_ctx)
         st.caption(f"Guest session · **{auth_ctx.display_name}**", width="content")
         if st.button("Sign out", key="lumen_dashboard_sign_out"):
             logout_dashboard_session()
@@ -188,7 +199,8 @@ def main() -> None:
 
     inject_global_styles()
     inject_effects()
-    render_app_install()
+    with _quiet("install"):
+        render_app_install()
     try:
         settings = get_settings()
     except (ValidationError, ConfigError):
@@ -216,6 +228,10 @@ def main() -> None:
     auth_ctx = enforce_dashboard_auth(settings, on_login_required=_register_login_navigation)
 
     public_demo = settings.is_public_demo
+    if not public_demo:
+        set_language(chosen_language(auth_ctx))
+        with _quiet("direction"):
+            render_direction(arabic_font())
     if not public_demo and is_guest(auth_ctx):
         _run_guest_page(auth_ctx)
         return
@@ -249,6 +265,7 @@ def main() -> None:
         st.caption(f"Persisted runs: {len(runs)}")
         if not public_demo:
             render_tour_start(auth_ctx, menu)
+            render_language_choice(auth_ctx)
         render_install_help()
         if auth_ctx.is_authenticated:
             st.divider()

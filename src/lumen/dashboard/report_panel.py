@@ -20,6 +20,7 @@ from lumen.dashboard.auth import (
     get_dashboard_auth_service,
 )
 from lumen.dashboard.components import data_table, panel
+from lumen.dashboard.i18n import current_language
 from lumen.dashboard.reports import ReportRefused, ReportRequest, check_report, make_report
 from lumen.dashboard.runtime import load_repository
 from lumen.reporting.export import export
@@ -154,7 +155,7 @@ def _panel() -> None:
             "Cameras", sorted(seen), key=f"{_KEY}cameras", placeholder="All cameras you may see")
     with right:
         language = st.segmented_control(
-            "Language of the report", list(_LANGUAGES), default="en", format_func=_LANGUAGES.__getitem__,
+            "Language of the report", list(_LANGUAGES), default=current_language(), format_func=_LANGUAGES.__getitem__,
             key=f"{_KEY}language") or "en"
     who = context.user_id or context.actor_label
     if st.button("Make report", type="primary", key=f"{_KEY}make", disabled=period is None, icon=":material/summarize:"):

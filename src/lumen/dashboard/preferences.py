@@ -12,7 +12,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import ConfigDict, Field, ValidationError
@@ -46,6 +46,8 @@ class Preferences(LumenModel):
     overview: tuple[CardChoice, ...] | None = Field(default=None, max_length=40)
     #: The name of the step to go on with. Names stay right when steps are added.
     tour_step: str | None = Field(default=None, max_length=40)
+    #: ``None`` until somebody chooses. Then it is English.
+    language: Literal["en", "ar"] | None = None
     #: Whether the tour was finished or refused. Then it is not offered again.
     tour_done: bool = False
 
