@@ -1,0 +1,34 @@
+# When Lumen warns that a model, its input, or its camera behaves differently than in the reference period.
+# These are starting values, not values proven for your site. Raise rules_version when you change one: every result
+# names the version it was made with, and results of different versions are not compared.
+rules_version: '1'
+# The recent period, and how far back checks are repeated to see how long a change lasted. One check a day, at 00:00 UTC.
+recent_days: 7
+history_days: 21
+# Less than this is "not enough", never "steady". Recordings count for predictions, watched hours for light and sharpness.
+min_recordings: 6
+min_newest_recordings: 3
+min_hours: 1.0
+min_boxes: 200
+# For labelled recordings. Only recordings chosen by chance count.
+min_labelled_recordings: 3
+min_labelled_objects: 20
+# A change must be there in this many checks in a row before there is a warning.
+persistence_checks: 3
+# A warning ends after this many checks in a row without the change.
+recovery_checks: 3
+# After a warning ended, the same kind of warning does not come back sooner than this.
+cooldown_days: 7
+# The smallest change that counts, and only if chance alone hardly explains it. "relative" is a share of the reference.
+limits:
+  brightness: {change: 30}                          # levels of 0-255
+  sharpness: {change: 0.4, relative: true}
+  person_size: {change: 0.2, relative: true}
+  pictures_missing: {change: 0.1, only: up}         # share of the pictures that should have been analyzed
+  camera_silent: {change: 0.1, only: up}            # share of the watched time without pictures
+  camera_moved: {change: 0.3, only: up}             # share of recordings in which the camera moved
+  confidence: {change: 0.05}
+  class_share: {change: 0.1}
+  phones_per_person: {change: 0.5, relative: true}
+  recall: {change: 0.1, only: down}
+  false_alarms: {change: 1.0, only: up}             # per labelled hour

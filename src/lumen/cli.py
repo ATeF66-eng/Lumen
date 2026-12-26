@@ -1502,6 +1502,47 @@ def shadow_models(
         typer.echo(line)
 
 
+@app.command("label-recording")
+def label_recording_command(
+    run: Annotated[str, typer.Option("--run", help="The finished recording that was labelled.")],
+    model: Annotated[str, typer.Option("--model", help="phone, ppe, or person.")],
+    event_labels: Annotated[
+        Path, typer.Option("--event-labels", exists=True, dir_okay=False, help="Event label file of this recording."),
+    ],
+    labelled: Annotated[
+        list[str], typer.Option("--labelled", help="Completely labelled seconds, such as 0-600. Can be repeated."),
+    ],
+    by_chance: Annotated[
+        bool, typer.Option("--by-chance/--picked", help="Whether the recording was chosen by chance or a fixed plan."),
+    ] = False,
+) -> None:
+    """Count a labelled recording for model drift. Only recordings chosen by chance can show a change in quality."""
+    from lumen.cli_auth import _cli_actor
+    from lumen.dashboard.model_drift import authorized_drift_reader
+    from lumen.eval.annotations import load_event_annotations
+    from lumen.eval.errors import EvalError
+    from lumen.eval.review_learning import RECIPES
+
+    if model not in RECIPES:
+        _fail(f"--model must be one of: {', '.join(RECIPES)}")
+    settings = _load_settings()
+    repository = Repository.from_url(settings.effective_database_url)
+    try:
+        repository.initialize()
+        stretches = [tuple(float(part) for part in text.split("-")) for text in labelled]
+        if any(len(item) != 2 for item in stretches):
+            _fail("--labelled needs seconds such as 0-600.")
+        result = authorized_drift_reader(_cli_actor(), repository).add_labels(
+            run, model, load_event_annotations(event_labels), stretches, by_chance=by_chance)
+    except (ConfigError, StorageError, EvalError, ValueError, OSError, PermissionError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+    typer.echo(f"{result.found} found, {result.missed} missed, {result.false} false in {result.hours:.2f} labelled hours.")
+    if not by_chance:
+        typer.echo("It was picked, not chosen by chance, so it does not count for a change in quality.")
+
+
 @data_app.command("export-reviews")
 def data_export_reviews(
     out: Annotated[

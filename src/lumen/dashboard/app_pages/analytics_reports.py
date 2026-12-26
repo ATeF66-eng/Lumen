@@ -39,6 +39,7 @@ from lumen.dashboard.data import (
     scoped_events,
 )
 from lumen.dashboard.illustrations import illustration
+from lumen.dashboard.model_drift import render_drift_panel
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import (
     get_run_runtime,
@@ -147,6 +148,7 @@ def render() -> None:
         return
     _render_analytics(repository, runs)
     render_spatial_panel()
+    render_drift_panel()
     _render_training_export(repository, auth_ctx)
 
 
