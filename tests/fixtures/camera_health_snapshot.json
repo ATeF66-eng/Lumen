@@ -1,0 +1,482 @@
+{
+  "description": "Made with synthetic pictures: a healthy camera, the same camera after it was moved, and a camera whose stream stopped.",
+  "snapshots": [
+    {
+      "schema_version": "1.0",
+      "camera_id": "cam01",
+      "source_id": "usb",
+      "generated_at": "2026-01-05T08:02:05Z",
+      "availability": "online",
+      "severity": "ok",
+      "generation": 0,
+      "observed_from": "2026-01-05T08:01:41Z",
+      "window_s": 60.0,
+      "last_frame_at": "2026-01-05T08:02:05Z",
+      "last_sample_at": "2026-01-05T08:02:05Z",
+      "conditions": [
+        {
+          "condition": "stream_lost",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "pictures_arrive",
+          "since": "2026-01-05T08:01:44Z"
+        },
+        {
+          "condition": "low_rate",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "expected_rate",
+          "since": "2026-01-05T08:01:51Z"
+        },
+        {
+          "condition": "dark",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "enough_light",
+          "since": "2026-01-05T08:01:46Z"
+        },
+        {
+          "condition": "overexposed",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "not_too_bright",
+          "since": "2026-01-05T08:01:46Z"
+        },
+        {
+          "condition": "soft",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "sharp",
+          "since": "2026-01-05T08:01:56Z"
+        },
+        {
+          "condition": "suspected_obstruction",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "view_is_clear",
+          "since": "2026-01-05T08:01:56Z"
+        },
+        {
+          "condition": "possible_freeze",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "pictures_change",
+          "since": "2026-01-05T08:01:42Z"
+        },
+        {
+          "condition": "shaking",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "view_is_still",
+          "since": "2026-01-05T08:01:58Z"
+        },
+        {
+          "condition": "view_changed",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "matches_reference",
+          "since": "2026-01-05T08:01:56Z"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "brightness",
+          "value": 121.69,
+          "unit": "level_0_255",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "contrast",
+          "value": 33.004,
+          "unit": "level_0_255",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "sharpness",
+          "value": 174.425,
+          "unit": "variance",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "view_offset",
+          "value": 0.0,
+          "unit": "px",
+          "samples": 24,
+          "reason": null
+        },
+        {
+          "name": "arrival_rate",
+          "value": 1.1,
+          "unit": "fps",
+          "samples": 11,
+          "reason": null
+        },
+        {
+          "name": "frame_age",
+          "value": 0.0,
+          "unit": "s",
+          "samples": 1,
+          "reason": null
+        },
+        {
+          "name": "missing_pictures",
+          "value": 0.0,
+          "unit": "ratio",
+          "samples": 11,
+          "reason": null
+        },
+        {
+          "name": "capture_to_arrival",
+          "value": 120.0,
+          "unit": "ms",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "capture_to_processed",
+          "value": null,
+          "unit": "ms",
+          "samples": 0,
+          "reason": "processing_not_reported"
+        },
+        {
+          "name": "measuring_cost",
+          "value": 25.0,
+          "unit": "ms",
+          "samples": 25,
+          "reason": null
+        }
+      ],
+      "geometry": {
+        "status": "steady",
+        "warning": false,
+        "reason": "matches_reference",
+        "reference_id": "session-0",
+        "reference_origin": "session",
+        "trusted_from": "2026-01-05T08:01:51Z",
+        "trusted_until": "2026-01-05T08:02:05Z"
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "camera_id": "cam01",
+      "source_id": "usb",
+      "generated_at": "2026-01-05T08:02:30Z",
+      "availability": "online",
+      "severity": "warning",
+      "generation": 0,
+      "observed_from": "2026-01-05T08:01:41Z",
+      "window_s": 60.0,
+      "last_frame_at": "2026-01-05T08:02:30Z",
+      "last_sample_at": "2026-01-05T08:02:30Z",
+      "conditions": [
+        {
+          "condition": "stream_lost",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "pictures_arrive",
+          "since": "2026-01-05T08:01:44Z"
+        },
+        {
+          "condition": "low_rate",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "expected_rate",
+          "since": "2026-01-05T08:01:51Z"
+        },
+        {
+          "condition": "dark",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "enough_light",
+          "since": "2026-01-05T08:01:46Z"
+        },
+        {
+          "condition": "overexposed",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "not_too_bright",
+          "since": "2026-01-05T08:01:46Z"
+        },
+        {
+          "condition": "soft",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "view_changed",
+          "since": "2026-01-05T08:02:22Z"
+        },
+        {
+          "condition": "suspected_obstruction",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "view_changed",
+          "since": "2026-01-05T08:02:22Z"
+        },
+        {
+          "condition": "possible_freeze",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "pictures_change",
+          "since": "2026-01-05T08:01:42Z"
+        },
+        {
+          "condition": "shaking",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "view_is_still",
+          "since": "2026-01-05T08:01:58Z"
+        },
+        {
+          "condition": "view_changed",
+          "state": "active",
+          "severity": "warning",
+          "reason": "stays_away_from_reference",
+          "since": "2026-01-05T08:02:21Z"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "brightness",
+          "value": 121.376,
+          "unit": "level_0_255",
+          "samples": 50,
+          "reason": null
+        },
+        {
+          "name": "contrast",
+          "value": 32.711,
+          "unit": "level_0_255",
+          "samples": 50,
+          "reason": null
+        },
+        {
+          "name": "sharpness",
+          "value": 173.475,
+          "unit": "variance",
+          "samples": 50,
+          "reason": null
+        },
+        {
+          "name": "view_offset",
+          "value": 65.009,
+          "unit": "px",
+          "samples": 49,
+          "reason": null
+        },
+        {
+          "name": "arrival_rate",
+          "value": 1.1,
+          "unit": "fps",
+          "samples": 11,
+          "reason": null
+        },
+        {
+          "name": "frame_age",
+          "value": 0.0,
+          "unit": "s",
+          "samples": 1,
+          "reason": null
+        },
+        {
+          "name": "missing_pictures",
+          "value": 0.0,
+          "unit": "ratio",
+          "samples": 11,
+          "reason": null
+        },
+        {
+          "name": "capture_to_arrival",
+          "value": 120.0,
+          "unit": "ms",
+          "samples": 50,
+          "reason": null
+        },
+        {
+          "name": "capture_to_processed",
+          "value": null,
+          "unit": "ms",
+          "samples": 0,
+          "reason": "processing_not_reported"
+        },
+        {
+          "name": "measuring_cost",
+          "value": 25.0,
+          "unit": "ms",
+          "samples": 50,
+          "reason": null
+        }
+      ],
+      "geometry": {
+        "status": "moved",
+        "warning": true,
+        "reason": "stays_away_from_reference",
+        "reference_id": "session-0",
+        "reference_origin": "session",
+        "trusted_from": "2026-01-05T08:01:51Z",
+        "trusted_until": "2026-01-05T08:02:05Z"
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "camera_id": "cam01",
+      "source_id": "usb",
+      "generated_at": "2026-01-05T08:02:25Z",
+      "availability": "lost",
+      "severity": "critical",
+      "generation": 0,
+      "observed_from": "2026-01-05T08:01:41Z",
+      "window_s": 60.0,
+      "last_frame_at": "2026-01-05T08:02:05Z",
+      "last_sample_at": "2026-01-05T08:02:05Z",
+      "conditions": [
+        {
+          "condition": "stream_lost",
+          "state": "active",
+          "severity": "critical",
+          "reason": "pictures_stopped",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "low_rate",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "pictures_do_not_arrive",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "dark",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "overexposed",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "soft",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "suspected_obstruction",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "possible_freeze",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "shaking",
+          "state": "unknown",
+          "severity": "unknown",
+          "reason": "stream_lost",
+          "since": "2026-01-05T08:02:25Z"
+        },
+        {
+          "condition": "view_changed",
+          "state": "inactive",
+          "severity": "ok",
+          "reason": "matches_reference",
+          "since": "2026-01-05T08:01:56Z"
+        }
+      ],
+      "metrics": [
+        {
+          "name": "brightness",
+          "value": 121.69,
+          "unit": "level_0_255",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "contrast",
+          "value": 33.004,
+          "unit": "level_0_255",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "sharpness",
+          "value": 174.425,
+          "unit": "variance",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "view_offset",
+          "value": 0.0,
+          "unit": "px",
+          "samples": 24,
+          "reason": null
+        },
+        {
+          "name": "arrival_rate",
+          "value": 0.0,
+          "unit": "fps",
+          "samples": 0,
+          "reason": null
+        },
+        {
+          "name": "frame_age",
+          "value": 20.0,
+          "unit": "s",
+          "samples": 1,
+          "reason": null
+        },
+        {
+          "name": "missing_pictures",
+          "value": null,
+          "unit": "ratio",
+          "samples": 0,
+          "reason": "no_recent_picture"
+        },
+        {
+          "name": "capture_to_arrival",
+          "value": 120.0,
+          "unit": "ms",
+          "samples": 25,
+          "reason": null
+        },
+        {
+          "name": "capture_to_processed",
+          "value": null,
+          "unit": "ms",
+          "samples": 0,
+          "reason": "processing_not_reported"
+        },
+        {
+          "name": "measuring_cost",
+          "value": 25.0,
+          "unit": "ms",
+          "samples": 25,
+          "reason": null
+        }
+      ],
+      "geometry": {
+        "status": "unverified",
+        "warning": true,
+        "reason": "stream_lost",
+        "reference_id": "session-0",
+        "reference_origin": "session",
+        "trusted_from": "2026-01-05T08:01:51Z",
+        "trusted_until": "2026-01-05T08:02:05Z"
+      }
+    }
+  ]
+}
