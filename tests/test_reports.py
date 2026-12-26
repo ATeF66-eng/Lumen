@@ -91,7 +91,9 @@ def add(repository, root: Path, run_id: str, at: datetime | None, *, camera="cam
             event_id=f"{run_id}-{number}", run_id=run_id, camera_id=camera, event_type=kind, zone_id=zone,
             start_timestamp=started + timedelta(seconds=offset), review_status=status,
             reviewed_at=None if status is R.PENDING else started + timedelta(hours=2))
-        events.append(event.model_copy(update={"created_at": started + timedelta(hours=hours), "params": params or {}}))
+        events.append(event.model_copy(update={
+            "created_at": started + timedelta(hours=hours), "params": params or {}, "start_video_time_s": float(offset),
+            "end_video_time_s": offset + event.end_video_time_s}))
     repository.save_run(manifest, root / run_id, events=events)
 
 

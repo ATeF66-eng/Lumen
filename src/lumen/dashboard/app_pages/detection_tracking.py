@@ -26,6 +26,7 @@ from lumen.dashboard.data import (
     run_source,
     run_source_notice,
 )
+from lumen.dashboard.playback import render_playback
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository, render_run_selector
 
@@ -122,6 +123,13 @@ def render() -> None:
         ),
         key_prefix="detection_tracking_kpi",
     )
+
+    if artifact_path(selected_run, manifest.outputs.get("annotated_video")) is not None:
+        with panel(
+            "Playback", eyebrow="Annotated video", key="detection_playback_panel",
+            description="The analyzed video with its observations on a time line.",
+        ):
+            render_playback(repository, selected_run, key="detections")
 
     classes = sorted({item.class_name for item in detections})
     tracks = sorted({item.track_id for item in detections if item.track_id is not None})

@@ -16,6 +16,20 @@
   let deadline;
   let stopped = false;
   let authorized = false;
+  // Looking back uses the same player and address. When it ends, the live picture comes back by itself.
+  const replay = root.querySelector("[data-replay]");
+  let lookBack = false;
+  let playing = "Streaming";
+  let busy = false;
+  replay?.addEventListener("click", () => {
+    if (lookBack || !authorized) return;
+    lookBack = true;
+    replay.disabled = true;
+    clearTimeout(retry);
+    controller?.abort();
+    // While waiting for the next try nothing runs that could go on with it.
+    if (!busy) connect();
+  });
 
   function unavailable(message = "Live feed unavailable") {
     canvas.hidden = true;
@@ -66,7 +80,7 @@
           context.drawImage(frame, 0, 0);
           canvas.hidden = false;
           offline.hidden = true;
-          if (status.textContent !== "Streaming") status.textContent = "Streaming";
+          if (status.textContent !== playing) status.textContent = playing;
           extendDeadline();
         } finally {
           frame.close();
@@ -77,6 +91,7 @@
 
   async function connect() {
     if (stopped || !root.isConnected) return;
+    busy = true;
     controller = new AbortController();
     const options = {credentials: "same-origin", signal: controller.signal};
     extendDeadline();
@@ -96,23 +111,32 @@
       }
 
       // This GET is the player. A grant or response header is insufficient to show streaming.
-      const response = await fetch(root.dataset.path, options);
-      if (response.status === 401 || response.status === 403) {
+      const past = lookBack;
+      lookBack = false;
+      playing = past ? "The last seconds, not live" : "Streaming";
+      const response = await fetch(root.dataset.path + (past ? "?replay=1" : ""), options);
+      if (!past && (response.status === 401 || response.status === 403)) {
         unavailable("Live feed unavailable · Reopen this page to renew camera access");
         return;
       }
-      if (!response.ok || !response.body ||
-          response.headers.get("Content-Type") !== "multipart/x-mixed-replace; boundary=lumen-frame") {
-        throw new Error("Camera stream unavailable");
-      }
-      await displayFrames(response.body.getReader(), options.signal);
+      const streams = response.ok && response.body &&
+          response.headers.get("Content-Type") === "multipart/x-mixed-replace; boundary=lumen-frame";
+      // Nothing to look back at is no problem of the live picture.
+      if (!streams && !past) throw new Error("Camera stream unavailable");
+      if (streams) await displayFrames(response.body.getReader(), options.signal);
     } catch {
       // The same compact status covers worker downtime, missing frames, and invalid video.
     } finally {
       clearTimeout(deadline);
       controller.abort();
+      busy = false;
     }
     if (stopped || !root.isConnected) return;
+    if (lookBack || playing !== "Streaming") {
+      if (!lookBack && replay) replay.disabled = false;
+      connect();
+      return;
+    }
     unavailable();
     retry = setTimeout(connect, retryMs);
   }

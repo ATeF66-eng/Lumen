@@ -157,6 +157,14 @@ def evidence_media_routes() -> list[Route]:
     ]
 
 
+def issue_evidence(path: Path, *, permission: Permission, camera_id: str | None) -> tuple[str, str, str] | None:
+    """Return the exchange address, the address, and the proof of one private file for this session."""
+    media_type, session_token = _MEDIA_TYPES.get(path.suffix.lower()), current_dashboard_session_token()
+    if media_type is None or not session_token or get_settings().is_public_demo:
+        return None
+    return _issue_asset(_Asset(path, media_type, permission, camera_id), session_token)
+
+
 def render_evidence_media(
     path: Path, *, alt: str, permission: Permission = Permission.EVENTS_READ,
     camera_id: str | None = None,

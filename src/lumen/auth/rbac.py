@@ -23,6 +23,7 @@ class Permission(StrEnum):
 
     RUNS_READ = "runs:read"
     RUNS_WRITE = "runs:write"
+    RUNS_ORIGINAL = "runs:original"
     LIVE_WATCH = "live:watch"
     LIVE_OWN_CAMERA = "live:own_camera"
     GUESTS_MANAGE = "guests:manage"
@@ -101,6 +102,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
             "PUT /live/runs/{run_id}/finish",
         ),
         dashboard_actions=(),
+    ),
+    PermissionSpec(
+        permission=Permission.RUNS_ORIGINAL,
+        description="Watch the original video of a recording. It has no blur, so fewer people may than see the annotated one.",
+        allowed_roles=_ENGINEER_UP,
+        api_operations=("GET /_lumen/evidence/{grant_id}/{asset_id} (originals)",),
+        dashboard_actions=("Compare the annotated video with the original",),
     ),
     PermissionSpec(
         permission=Permission.LIVE_WATCH,

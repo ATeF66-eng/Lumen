@@ -15,7 +15,9 @@ import numpy as np
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Role
+from lumen.config import get_settings
 from lumen.dashboard.inference_resources import gate, register_live_session
+from lumen.dashboard.live_replay import ReplayBuffer
 from lumen.dashboard.model_training import running_job
 from lumen.dashboard.usb_camera import LiveDetection
 from lumen.ingestion.latest_frame import LatestFrameBuffer
@@ -43,10 +45,17 @@ class CameraSession:
         self.preview = Preview()
         # Base64 JPEGs of the current run. Each run gets its own buffer.
         self.frames: LatestFrameBuffer[str] = LatestFrameBuffer()
+        #: The last seconds of this run, if the site allows looking back.
+        self.replay: ReplayBuffer | None = None
         self.has_video = False
         self.stopping = False
         self.running = False
         register_live_session(self)
+
+    def _forget_replay(self) -> None:
+        if self.replay is not None:
+            self.replay.close()
+            self.replay = None
 
     def prepare(self, account: AuthContext) -> None:
         if not account.is_authenticated or account.role is not Role.ADMIN:
@@ -146,6 +155,9 @@ class CameraSession:
             self.stopping = False
             self.frames.close()
             self.frames = LatestFrameBuffer()
+            self._forget_replay()
+            if seconds := get_settings().live_replay_seconds:
+                self.replay = ReplayBuffer(device.camera_id, seconds)
             self.has_video = False
             self.preview = Preview("Opening camera…", self.preview.model_status, camera_id=device.camera_id)
 
@@ -165,6 +177,8 @@ class CameraSession:
                             )
                             if detection is not None:
                                 self.frames.publish(detection["jpeg"])
+                                if self.replay is not None and not self.stopping:
+                                    self.replay.add(detection["jpeg"])
                                 self.has_video = True
         except (OSError, ValueError, KeyError, TypeError):
             logger.exception("Camera preview connection failed")
@@ -178,6 +192,7 @@ class CameraSession:
                     self._worker = None
                     self.running = False
                     self.frames.close()
+                    self._forget_replay()
                     if self._idle_timer is not None:
                         self._idle_timer.cancel()
                         self._idle_timer = None
@@ -194,6 +209,7 @@ class CameraSession:
             if not self.running or self.stopping or worker is None:
                 return
             self.stopping = True
+            self._forget_replay()
             if worker.stdin is not None:
                 try:
                     worker.stdin.write("s")

@@ -8,6 +8,7 @@ import streamlit as st
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission, Role
+from lumen.config import get_settings
 from lumen.dashboard.auth import current_dashboard_session_token, enforce_dashboard_auth
 from lumen.dashboard.registry import GUEST_PAGE
 from lumen.dashboard.usb_camera import SAVE_INTERVAL_SECONDS
@@ -69,7 +70,8 @@ def _preview() -> None:
         # The browser streams frames itself. Reruns send the same player, which stays mounted.
         grant = issue_usb_media(token, run)
         if grant is not None:
-            render_live_player(grant)
+            seconds = get_settings().live_replay_seconds if account.can(Permission.RUNS_READ) else 0
+            render_live_player(grant, look_back=seconds)
             return
     st.html(f"{_PREVIEW_STYLE}<div class='lumen-camera'><span>Camera preview</span></div>")
 

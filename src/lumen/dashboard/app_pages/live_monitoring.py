@@ -17,18 +17,17 @@ from lumen.dashboard.components import panel, render_page_header
 from lumen.dashboard.data import (
     OVERVIEW_REVIEW_TARGET_KEY,
     REVIEW_STATUS_LABELS,
-    artifact_path,
     event_display_title,
     format_wall_clock,
     run_label,
 )
-from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.live_media import (
     issue_live_media,
     live_delivery_health,
     live_media_configuration_issue,
 )
+from lumen.dashboard.playback import render_playback
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.usb_media import render_live_player
@@ -63,14 +62,7 @@ def render_recorded_playback(repository: Repository) -> None:
             "Recording", list(runs), format_func=lambda run_id: run_label(runs[run_id]),
         )
         run = runs[selected]
-        artifact = artifact_path(run, run.manifest.outputs.get("annotated_video"))
-        if artifact:
-            render_evidence_media(
-                artifact, alt=f"Annotated run {selected}", permission=Permission.RUNS_READ,
-                camera_id=run.manifest.camera_id,
-            )
-        else:
-            st.caption("This recording is no longer available.")
+        render_playback(repository, run, key="live")
 
 
 @st.fragment(run_every=10)

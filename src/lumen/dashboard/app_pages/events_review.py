@@ -47,6 +47,7 @@ from lumen.dashboard.event_search import render_event_search
 from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.needs_review import choose_queue, render_needs_review
+from lumen.dashboard.playback import render_playback
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.review_reasons import (
     REASON_LABELS,
@@ -202,18 +203,13 @@ def _render_evidence(
                     path, alt=f"Keyframe for event {event.event_id}", camera_id=event.camera_id,
                 )
 
-        _render_annotated_run_video(run)
+        _render_annotated_run_video(run, focus=event.event_id)
 
 
-def _render_annotated_run_video(run: StoredRun) -> None:
-    annotated = artifact_path(run, run.manifest.outputs.get("annotated_video"))
-    if annotated is not None:
+def _render_annotated_run_video(run: StoredRun, *, focus: str | None = None) -> None:
+    if artifact_path(run, run.manifest.outputs.get("annotated_video")) is not None:
         with st.expander("Annotated run video", expanded=False):
-            render_evidence_media(
-                annotated,
-                alt=f"Annotated run video for run {run.manifest.run_id}",
-                permission=Permission.RUNS_READ, camera_id=run.manifest.camera_id,
-            )
+            render_playback(load_repository(), run, key="review", focus=focus)
 
 
 def _render_review(repository: Repository, event: Event) -> bool:

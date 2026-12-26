@@ -1363,6 +1363,8 @@ class Settings(BaseSettings):
     site_timezone: str = "UTC"
     site_week_starts: Literal["monday", "saturday", "sunday"] = "monday"
     site_shifts: dict[str, str] = Field(default_factory=dict)
+    # 0: off. Up to 30: people who may watch the live camera can look back this many seconds. Only in memory.
+    live_replay_seconds: int = Field(default=0, ge=0, le=30)
     # Off: schedules can be planned, but no report is made. Notices go only to the chats named here, such as
     # {"Safety team": -1001234567890}, and never to the chat for alerts. See docs/REPORT_SCHEDULES.md.
     report_schedules: bool = False

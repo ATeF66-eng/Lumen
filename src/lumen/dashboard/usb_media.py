@@ -22,6 +22,7 @@ from lumen.auth.rbac import Permission
 from lumen.auth.tokens import hash_token
 from lumen.config import get_settings
 from lumen.dashboard.camera_wall_media import media_cookie, media_session_status, read_media_proof
+from lumen.dashboard.live_replay import ReplayBuffer
 from lumen.dashboard.usb_session import CameraSession
 from lumen.live_stream import BOUNDARY, CONTENT_TYPE, MEDIA_HEADERS
 
@@ -62,16 +63,21 @@ def issue_usb_media(session_token: str, camera: CameraSession) -> tuple[str, str
     return f"{_PREFIX}/{grant_id}", proof
 
 
-def render_live_player(grant: tuple[str, str]) -> None:
-    """Mount the shared MJPEG player for an authorized stream."""
+def render_live_player(grant: tuple[str, str], *, look_back: int = 0) -> None:
+    """Mount the shared MJPEG player for an authorized stream. ``look_back`` offers that many last seconds."""
     path, proof = map(escape, grant)
     script = _PLAYER.read_text(encoding="utf-8")
+    button = (
+        '<button type="button" data-replay style="min-height:40px;margin-top:8px;padding:0 16px;cursor:pointer;'
+        'border:1px solid var(--lumen-line);border-radius:20px;background:var(--lumen-surface);color:var(--lumen-ink)">'
+        f"Last {look_back} seconds</button>") if look_back else ""
     st.html(
         f'<div id="lumen-live-camera" data-path="{path}" data-proof="{proof}">'
         '<p role="status">Connecting to live camera…</p>'
         '<p data-offline hidden>Live camera delivery is currently unavailable.</p>'
         '<canvas hidden aria-label="Live camera with Lumen detections" role="img" '
         'style="width:100%;max-height:600px;object-fit:contain;border-radius:12px"></canvas>'
+        f"{button}"
         f"</div><script>{script}</script>",
         unsafe_allow_javascript=True,
     )
@@ -99,6 +105,36 @@ async def _stream(grant: _Grant) -> AsyncIterator[bytes]:
         if item is None:
             continue
         cursor, encoded = item
+        jpeg = base64.b64decode(encoded)
+        yield (
+            f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
+            f"Content-Length: {len(jpeg)}\r\n\r\n"
+        ).encode() + jpeg + b"\r\n"
+
+
+def _replay_status(grant: _Grant, camera_id: str) -> int:
+    """Looking back needs the right to watch this very camera live and the right to watch recordings."""
+    if grant.expires_at <= monotonic() or not get_settings().live_replay_seconds:
+        return 401
+    statuses = (media_session_status(grant.session_token, permission, camera_id=camera_id)
+                for permission in (Permission.LIVE_WATCH, Permission.RUNS_READ))
+    return next((status for status in statuses if status != 204), 204)
+
+
+async def _replay(grant: _Grant, buffer: ReplayBuffer) -> AsyncIterator[bytes]:
+    """Send the last seconds once, as fast as they were. They stay in this buffer and go nowhere else."""
+    pictures = buffer.pictures()
+    began, first = monotonic(), pictures[0][0] if pictures else 0.0
+    check_at = began + 2
+    for moment, encoded in pictures:
+        await anyio.sleep(max(0.0, moment - first - (monotonic() - began)))
+        # Stopped, or another camera started: what is left belongs to nobody any more.
+        if buffer.closed:
+            return
+        if monotonic() >= check_at:
+            if await anyio.to_thread.run_sync(_replay_status, grant, buffer.camera_id) != 204:
+                return
+            check_at = monotonic() + 2
         jpeg = base64.b64decode(encoded)
         yield (
             f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
@@ -134,6 +170,14 @@ async def serve_usb_media(request: Request) -> Response:
         return Response(status_code=status, headers=MEDIA_HEADERS)
     if request.method == "POST":
         return media_cookie(request, _COOKIE, proof)
+    if "replay" in request.query_params and request.method == "GET":
+        buffer = grant.camera.replay
+        if buffer is None:
+            return Response(status_code=404, headers=MEDIA_HEADERS)
+        status = await anyio.to_thread.run_sync(_replay_status, grant, buffer.camera_id)
+        if status != 204:
+            return Response(status_code=status, headers=MEDIA_HEADERS)
+        return _CameraResponse(_replay(grant, buffer), media_type=CONTENT_TYPE, headers=MEDIA_HEADERS)
     if request.method == "HEAD":
         return Response(status_code=204, headers=MEDIA_HEADERS)
     return _CameraResponse(_stream(grant), media_type=CONTENT_TYPE, headers=MEDIA_HEADERS)
