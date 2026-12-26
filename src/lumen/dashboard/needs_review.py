@@ -28,6 +28,7 @@ from lumen.dashboard.data import (
     event_time_label,
     run_source,
 )
+from lumen.dashboard.event_search import FIND_REQUEST_KEY
 from lumen.dashboard.model_comparison import authorized_comparison_reader
 from lumen.eval.review_eligibility import export_for_training, read_sides
 from lumen.eval.review_priority import (
@@ -43,6 +44,7 @@ from lumen.storage import EventFilter, Repository, StorageError, StoredRun
 _KEY = "needs_review_"
 _QUEUE_KEY = "events_review_queue"
 _NORMAL, _SUGGESTED = "In order of time", "Needs review"
+_FIND = "Find in all recordings"
 _LIST_KEY = "_lumen_needs_review"
 _DONE_KEY = "_lumen_needs_review_done"
 _NEWS_KEY = "_lumen_needs_review_news"
@@ -54,15 +56,17 @@ _SUBJECTS = {"active", "inactive", "moved", "unsteady"}
 Detail = Callable[[Event, StoredRun], bool]
 
 
-def choose_queue() -> bool:
-    """Ask for the queue and return whether the suggested list was chosen. A direct link opens the normal one."""
+def choose_queue() -> str:
+    """Ask for the queue: "normal", "suggested", or "find". A direct link opens the normal one, a search the last."""
     if OVERVIEW_REVIEW_TARGET_KEY in st.session_state:
         st.session_state[_QUEUE_KEY] = _NORMAL
+    elif FIND_REQUEST_KEY in st.session_state:
+        st.session_state[_QUEUE_KEY] = _FIND
     chosen = st.segmented_control(
-        "Queue", [_NORMAL, _SUGGESTED], default=_NORMAL, key=_QUEUE_KEY,
+        "Queue", [_NORMAL, _SUGGESTED, _FIND], default=_NORMAL, key=_QUEUE_KEY,
         help="The suggested list helps the models most. It never changes the normal queue.",
     )
-    return chosen == _SUGGESTED
+    return {_SUGGESTED: "suggested", _FIND: "find"}.get(chosen, "normal")
 
 
 def _newest(repository: Repository, status: ReviewStatus) -> tuple[list[Event], int]:

@@ -75,7 +75,57 @@
     root.style.setProperty("--lumen-reveal-y", `${box.y + box.height / 2}px`);
     document.startViewTransition(() => chooseInMenu(theme));
   };
+  // ---------- Search dialog ----------
+  // Streamlit opens and closes it. This adds the arrow keys, Enter for the first result, and gives the focus back.
+  const hits = () => [...document.querySelectorAll('[class*="st-key-lumen_palette_hit_"] button')];
+  const resultsFor = () => document.querySelector(".lumen-palette-for")?.dataset.query;
+  const searchInput = () => document.querySelector(".st-key-lumen_palette_box input");
+  let following = false;
+  const followSearch = async (from) => {
+    if (following) return;
+    following = true;
+    try {
+      for (let tries = 0; tries < 100 && !searchInput(); tries += 1) await wait(50);
+      searchInput()?.focus();
+      while (searchInput()) await wait(150);
+      // Closed without going anywhere: back to where the person was.
+      const lost = !document.activeElement || document.activeElement === document.body;
+      const button = document.querySelector(".st-key-lumen_palette button");
+      if (lost) (from?.isConnected && from !== document.body ? from : button)?.focus({ preventScroll: true });
+    } finally {
+      following = false;
+    }
+  };
+  document.addEventListener("keydown", (event) => {
+    const box = event.target.closest?.(".st-key-lumen_palette_box");
+    if (!box) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === "KeyK") followSearch(document.activeElement);
+      return;
+    }
+    const input = box.querySelector("input");
+    const list = hits();
+    const place = list.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" && list.length) (list[place + 1] ?? list[0]).focus();
+    else if (event.key === "ArrowUp" && place > 0) list[place - 1].focus();
+    else if (event.key === "ArrowUp" && place === 0) input?.focus();
+    else if (event.key === "Enter" && event.target === input) openFirst(input);
+    else return;
+    if (event.key !== "Enter") event.preventDefault();
+  });
+  const openFirst = async (input) => {
+    // Never open a result of what was typed before.
+    for (let tries = 0; tries < 60; tries += 1) {
+      if (!input.isConnected) return;
+      if (resultsFor() === input.value.trim()) {
+        hits()[0]?.click();
+        return;
+      }
+      await wait(50);
+    }
+  };
+
   document.addEventListener("click", (event) => {
+    if (event.target.closest?.(".st-key-lumen_palette button")) followSearch(null);
     const button = event.target.closest?.(".lumen-theme-switch");
     if (button) switchTheme(button);
   });

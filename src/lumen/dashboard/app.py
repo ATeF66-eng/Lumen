@@ -31,6 +31,7 @@ from lumen.dashboard.auth import (  # noqa: E402
     reset_auth_context_for_rerun,
 )
 from lumen.dashboard.components import status_indicator  # noqa: E402
+from lumen.dashboard.palette import render_palette  # noqa: E402
 from lumen.dashboard.registry import (  # noqa: E402
     DEFAULT_PAGE_SLUG,
     DEMO_PAGES,
@@ -217,11 +218,12 @@ def main() -> None:
     if public_demo:
         _render_public_demo_banner()
 
-    current_page = st.navigation(
-        build_navigation(public_demo=public_demo, auth_context=auth_ctx),
-        position="sidebar",
-        expanded=True,
-    )
+    groups = build_navigation(public_demo=public_demo, auth_context=auth_ctx)
+    current_page = st.navigation(groups, position="sidebar", expanded=True)
+    if not public_demo:
+        titles = {page.title for pages in groups.values() for page in pages if page.visibility == "visible"}
+        menu = [page for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES, GUEST_PAGE) if page.title in titles]
+        render_palette(auth_ctx, menu)
 
     repository = load_repository()
     with st.sidebar:

@@ -77,6 +77,17 @@ REVIEW_NOTE_MAX_LENGTH = 2000
 
 
 @dataclass(frozen=True)
+class SearchWord:
+    """One typed word and everything it can mean. An observation fits if at least one meaning does."""
+
+    text: str
+    event_types: tuple[EventType, ...] = ()
+    statuses: tuple[ReviewStatus, ...] = ()
+    start: datetime | None = None
+    before: datetime | None = None
+
+
+@dataclass(frozen=True)
 class EventFilter:
     """Filters for listing candidate events."""
 
@@ -94,6 +105,8 @@ class EventFilter:
     start_before: datetime | None = None
     reviewed_from: datetime | None = None
     reviewed_before: datetime | None = None
+    #: Every word must fit.
+    words: tuple[SearchWord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -838,8 +851,52 @@ class Repository:
                 conditions.append(column >= _iso(first))
             if last is not None:
                 conditions.append(column < _iso(last))
+        for word in filters.words:
+            fits = [
+                column.icontains(word.text, autoescape=True)
+                for column in (EventRow.camera_id, EventRow.zone_id, EventRow.workstation_id, EventRow.event_id, EventRow.run_id)
+            ]
+            if word.event_types:
+                fits.append(EventRow.event_type.in_([item.value for item in word.event_types]))
+            if word.statuses:
+                fits.append(EventRow.review_status.in_([item.value for item in word.statuses]))
+            if word.start is not None and word.before is not None:
+                fits.append(and_(
+                    EventRow.start_timestamp >= _iso(word.start), EventRow.start_timestamp < _iso(word.before)))
+            conditions.append(or_(*fits))
 
         return conditions
+
+    def camera_ids(self) -> list[str]:
+        """Return every camera with a recording in this scope."""
+        with self._database.session() as session:
+            return list(session.scalars(
+                select(RunRow.camera_id).where(*self._camera_conditions(RunRow.camera_id)).distinct().order_by(RunRow.camera_id)))
+
+    def zone_ids(self, camera_id: str | None = None) -> list[str]:
+        """Return the zones that have observations in this scope, of one camera or of all."""
+        with self._database.session() as session:
+            return [zone for zone in session.scalars(
+                select(EventRow.zone_id).where(
+                    *self._camera_conditions(EventRow.camera_id), EventRow.zone_id.is_not(None),
+                    *([] if camera_id is None else [EventRow.camera_id == camera_id]),
+                ).distinct().order_by(EventRow.zone_id)) if zone]
+
+    def search_runs(self, words: Sequence[SearchWord], *, limit: int = 20) -> tuple[list[StoredRun], int]:
+        """Find recordings by camera, number, or day, newest first, and count them all. File names are not searched."""
+        conditions = self._camera_conditions(RunRow.camera_id)
+        for word in words:
+            fits = [column.icontains(word.text, autoescape=True) for column in (RunRow.camera_id, RunRow.run_id)]
+            if word.start is not None and word.before is not None:
+                fits.append(and_(RunRow.started_at >= _iso(word.start), RunRow.started_at < _iso(word.before)))
+            conditions.append(or_(*fits))
+        with self._database.session() as session:
+            total = session.scalar(select(func.count()).select_from(RunRow).where(*conditions))
+            rows = session.scalars(
+                select(RunRow).where(*conditions).order_by(RunRow.started_at.desc(), RunRow.run_id).limit(limit)).all()
+            return [StoredRun(
+                manifest=RunManifest.model_validate_json(row.manifest_json), output_dir=Path(row.output_dir),
+            ) for row in rows], int(total or 0)
 
     def list_events(self, filters: EventFilter | None = None) -> tuple[list[Event], int]:
         """Return matching events and the total count before limit/offset."""

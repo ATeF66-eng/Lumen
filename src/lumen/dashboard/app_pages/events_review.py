@@ -43,6 +43,7 @@ from lumen.dashboard.data import (
     run_source,
     run_source_notice,
 )
+from lumen.dashboard.event_search import render_event_search
 from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.needs_review import choose_queue, render_needs_review
@@ -538,7 +539,7 @@ def render() -> None:
         )
         return
 
-    suggested = not public_demo and choose_queue()
+    queue = "normal" if public_demo else choose_queue()
 
     linked_event = None
     target = st.session_state.pop(OVERVIEW_REVIEW_TARGET_KEY, None)
@@ -568,8 +569,9 @@ def render() -> None:
     if not public_demo and flash:
         st.success(flash, icon=":material/check_circle:")
 
-    if suggested:
-        render_needs_review(repository, auth, lambda event, run: _render_event_detail(
+    if queue != "normal":
+        render = render_needs_review if queue == "suggested" else render_event_search
+        render(repository, auth, lambda event, run: _render_event_detail(
             repository, event, run, run_location_names(run),
             can_review=auth.can(Permission.EVENTS_REVIEW), role=auth.role,
         ))

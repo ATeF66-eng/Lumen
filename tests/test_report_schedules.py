@@ -692,7 +692,7 @@ def test_reading_on_the_page(site, tmp_path) -> None:
         connection.execute("UPDATE reports SET expires = ?", (datetime.now(UTC).timestamp() + 9999,))
     at = show(site, "rae")
     # Reviewers read their reports here, and plan nothing.
-    assert [item.key for item in at.button] == ["lumen_dashboard_sign_out"]
+    assert not any((item.key or "").startswith("report_plan_") for item in at.button)
     box = at.selectbox(key="report_plan_open")
     box.set_value(box.options and site.store.inbox(site.ids["rae"], DUE)[0].report_id).run()
     assert not at.exception, at.exception
