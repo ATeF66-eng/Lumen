@@ -33,6 +33,7 @@ class Permission(StrEnum):
     PIPELINE_RUN = "pipeline:run"
     ZONES_READ = "zones:read"
     ZONES_WRITE = "zones:write"
+    RULES_DRAFT = "rules:draft"
     TELEMETRY_READ = "telemetry:read"
     TELEMETRY_WRITE = "telemetry:write"
     SETTINGS_READ = "settings:read"
@@ -181,6 +182,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_ENGINEER_UP,
         api_operations=(),
         dashboard_actions=("Access Draw Zones page", "Save zone YAML files"),
+    ),
+    PermissionSpec(
+        permission=Permission.RULES_DRAFT,
+        description="Write drafts of safety-rule settings. A draft changes nothing that runs.",
+        allowed_roles=_ENGINEER_UP,
+        api_operations=(),
+        dashboard_actions=("Access Rule Builder page", "Create, change, copy, and discard own rule drafts"),
     ),
     PermissionSpec(
         permission=Permission.TELEMETRY_READ,

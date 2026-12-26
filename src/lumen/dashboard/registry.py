@@ -129,6 +129,14 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         group="Workspace",
     ),
     PageDefinition(
+        slug="rule-builder",
+        module_name="rule_builder",
+        title="Rule Builder",
+        icon=":material/rule_settings:",
+        purpose="Write and check drafts of the safety rules. A draft changes nothing that runs.",
+        group="Workspace",
+    ),
+    PageDefinition(
         slug="assistant",
         module_name="assistant",
         title="Assistant",
@@ -218,6 +226,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "settings-access": Permission.SETTINGS_READ,
     "upload-run": Permission.PIPELINE_RUN,
     "draw-zones": Permission.ZONES_WRITE,
+    "rule-builder": Permission.RULES_DRAFT,
     "assistant": Permission.ASSISTANT_USE,
     "train-models": Permission.MODELS_MANAGE,
     "alerts": Permission.ALERTS_MANAGE,
