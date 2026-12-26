@@ -20,6 +20,7 @@ from lumen.dashboard.auth import (
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.rule_drafts import RuleDrafts, authorized_rule_drafts
+from lumen.dashboard.rule_replay import render_replay
 from lumen.dashboard.runtime import load_repository
 from lumen.rule_builder.check import CapabilitySummary, preview
 from lumen.rule_builder.draft import (
@@ -295,6 +296,7 @@ def _render_draft(drafts: RuleDrafts, revision: Revision) -> None:
     summary = st.session_state.get(f"{_KEY}result")
     if isinstance(summary, CapabilitySummary) and summary.draft_digest == revision.digest:
         _render_summary(drafts, revision, summary)
+    render_replay(revision)
     if mine:
         st.markdown("**Change it**")
         _render_editor(revision)
