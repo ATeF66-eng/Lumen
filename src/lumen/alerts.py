@@ -65,6 +65,8 @@ _WORDS: dict[Language, dict[str, str]] = {
         "helmet": "helmet", "vest": "vest",
         "check": "This can be wrong. Check it before you act.",
         "more": "Similar events since the last alert: {count}",
+        "summary": "Summary: {title}", "count": "More events, held back", "between": "Between",
+        "why": "Repeats within {minutes} minutes are sent as one summary.",
         "test": "Test from Lumen. Alerts will arrive in this chat.",
     },
     "ar": {
@@ -73,6 +75,8 @@ _WORDS: dict[Language, dict[str, str]] = {
         "helmet": "الخوذة", "vest": "السترة",
         "check": "قد يكون التنبيه خاطئًا. تحقق منه قبل اتخاذ أي إجراء.",
         "more": "أحداث مشابهة منذ آخر تنبيه: {count}",
+        "summary": "ملخص: {title}", "count": "أحداث أخرى لم تُرسل وحدها", "between": "بين",
+        "why": "التكرار خلال {minutes} دقيقة يُرسل في ملخص واحد.",
         "test": "رسالة تجريبية من Lumen. ستصل التنبيهات إلى هذه المحادثة.",
     },
 }
@@ -100,6 +104,9 @@ class AlertRules(BaseModel):
         EventType.RESTRICTED_ZONE_ENTRY, EventType.UNEXPECTED_ABSENCE,
     ])
     repeat_minutes: int = Field(default=10, ge=1, le=240)
+    #: Off: repeats are only counted in the next alert, as always. On: they also get a summary once it is quiet, and missing
+    #: helmets and missing vests are separate groups.
+    summaries: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +126,19 @@ class Alert:
     def key(self) -> tuple[str, EventType, str | None]:
         """Alerts with the same key count as repeats."""
         return self.camera_id, self.event_type, self.zone_id
+
+
+@dataclass(frozen=True)
+class Held:
+    """Repeats of one group that were not sent. ``first`` and ``last`` are the first and the newest of them."""
+
+    count: int
+    first: Alert
+    last: Alert
+
+    def plus(self, other: Held) -> Held:
+        """Join what was held before with what was held later."""
+        return Held(self.count + other.count, self.first, other.last)
 
 
 def _folder(settings: Settings) -> Path:
@@ -206,6 +226,26 @@ def format_alert(alert: Alert, language: Language, held: int = 0) -> str:
     return "\n".join([*lines, "", words["check"]])
 
 
+def format_summary(held: Held, language: Language, minutes: int) -> str:
+    """Write what was held back: how many, from when to when, and why. No pictures and no names."""
+    words, alert = _WORDS[language], held.last
+
+    def moment(item: Alert) -> str:
+        if item.video_time_s is None:
+            return f"{item.at.astimezone():%Y-%m-%d %H:%M:%S}"
+        return "{}:{:02d}".format(*divmod(int(item.video_time_s), 60))
+
+    lines = [f"\U0001f4cb {words['summary'].format(title=TITLES[language][alert.event_type])}",
+             f"{words['camera' if alert.video_time_s is None else 'video']}: {alert.camera_name}"]
+    if alert.zone_id:
+        lines.append(f"{words['zone']}: {alert.zone_id}")
+    if alert.missing_items:
+        lines.append(f"{words['missing']}: {', '.join(words.get(item, item) for item in alert.missing_items)}")
+    lines.append(f"{words['count']}: {held.count}")
+    lines.append(f"{words['between']}: {moment(held.first)} \u2013 {moment(held.last)}")
+    return "\n".join([*lines, words["why"].format(minutes=minutes), "", words["check"]])
+
+
 class Telegram:
     """The three Telegram calls Lumen needs. Errors never contain the token."""
 
@@ -277,8 +317,22 @@ def send_test(settings: Settings, rules: AlertRules) -> None:
     client.send(rules.chat_id, _WORDS[rules.language]["test"])
 
 
+@dataclass(frozen=True)
+class _Message:
+    """An alert that waits to be sent, or, with ``summary``, only what was held back after one."""
+
+    alert: Alert
+    held: Held | None = None
+    summary: bool = False
+
+
 class AlertSender:
-    """Queue alerts from detection, hold repeats, and deliver the rest."""
+    """Queue alerts from detection, hold repeats, and deliver the rest.
+
+    The first alert of a group goes out at once. A group is one camera or video, one kind, and one zone or workstation. What
+    repeats within the chosen time is held and counted. It is told in the next alert of the group or, if summaries are on, in a
+    summary when the time is over. Nothing is counted twice: what one message told, the next one does not.
+    """
 
     def __init__(
         self,
@@ -292,11 +346,13 @@ class AlertSender:
         self._client = client if client is not None else telegram(settings)
         self._clock = clock
         self._wait = wait
-        self._queue: Queue[tuple[Alert, AlertRules, int] | None] = Queue()
+        self._queue: Queue[_Message | None] = Queue()
+        # Detection adds, and the thread that sends takes away.
+        self._lock = Lock()
         self._last: dict[tuple, float] = {}
-        self._held: dict[tuple, int] = {}
+        self._held: dict[tuple, Held] = {}
         self._thread: Thread | None = None
-        self._sending: Alert | None = None
+        self._sending: _Message | None = None
 
     def __call__(self, alert: Alert) -> None:
         """Take one alert. Never raises and never waits for the network."""
@@ -305,74 +361,131 @@ class AlertSender:
         except Exception:
             logger.exception("alert could not be queued")
 
+    @staticmethod
+    def _group(alert: Alert, rules: AlertRules) -> tuple:
+        return (*alert.key, alert.missing_items) if rules.summaries else alert.key
+
     def _accept(self, alert: Alert) -> None:
         if self._client is None:
             return
         rules = load_rules(self._settings)
         if not rules.enabled or rules.chat_id is None or alert.event_type not in rules.event_types:
             return
+        group = self._group(alert, rules)
         # Videos are analyzed faster or slower than they were filmed, so repeats use video time.
         now = self._clock() if alert.video_time_s is None else alert.video_time_s
-        last = self._last.get(alert.key)
-        if last is not None and now - last < rules.repeat_minutes * 60:
-            self._held[alert.key] = self._held.get(alert.key, 0) + 1
-            _record(self._settings, alert, "held", "Repeat")
-            return
-        if self._queue.qsize() >= _MAX_WAITING:
-            _record(self._settings, alert, "failed", "Too many alerts were waiting.")
-            return
-        self._last[alert.key] = now
-        self._queue.put_nowait((alert, rules, self._held.pop(alert.key, 0)))
+        if alert.video_time_s is not None:
+            self.release(video_time_s=now)
+        with self._lock:
+            last = self._last.get(group)
+            if last is not None and now - last < rules.repeat_minutes * 60:
+                one = Held(1, alert, alert)
+                self._held[group] = self._held[group].plus(one) if group in self._held else one
+                _record(self._settings, alert, "held", "Repeat")
+                return
+            if self._queue.qsize() >= _MAX_WAITING:
+                _record(self._settings, alert, "failed", "Too many alerts were waiting.")
+                return
+            self._last[group] = now
+            self._queue.put_nowait(_Message(alert, self._held.pop(group, None)))
         if self._thread is None:
             self._thread = Thread(target=self._deliver, name="lumen-alerts", daemon=True)
             self._thread.start()
 
+    def release(self, *, video_time_s: float | None = None, everything: bool = False) -> None:
+        """Queue a summary for every group whose time is over, or for all when detection ends."""
+        if not self._held:
+            return
+        rules = load_rules(self._settings)
+        if not rules.enabled or not rules.summaries or rules.chat_id is None:
+            return
+        with self._lock:
+            for group, held in list(self._held.items()):
+                filmed = held.last.video_time_s is not None
+                now = video_time_s if filmed else self._clock()
+                over = now is not None and now - self._last.get(group, 0.0) >= rules.repeat_minutes * 60
+                if not (everything or over) or self._queue.qsize() >= _MAX_WAITING:
+                    # Without room it stays held and gets its turn later.
+                    continue
+                del self._held[group]
+                if held.last.event_type in rules.event_types:
+                    self._queue.put_nowait(_Message(held.last, held, summary=True))
+
+    def _give_back(self, message: _Message) -> None:
+        """Hold again what a message could not tell, so the next one does."""
+        if message.held is None:
+            return
+        with self._lock:
+            group = self._group(message.alert, load_rules(self._settings))
+            self._held[group] = message.held.plus(self._held[group]) if group in self._held else message.held
+
     def _deliver(self) -> None:
         while True:
-            item = self._queue.get()
-            if item is None:
+            try:
+                message = self._queue.get(timeout=1.0)
+            except Empty:
+                try:
+                    self.release()
+                except Exception:
+                    logger.exception("alert summaries failed")
+                continue
+            if message is None:
                 self._queue.task_done()
                 return
-            alert, rules, held = item
-            self._sending = alert
+            self._sending = message
             try:
-                self._deliver_one(alert, rules, held)
+                self._deliver_one(message)
             except Exception:
                 logger.exception("alert delivery failed")
             finally:
                 self._sending = None
                 self._queue.task_done()
 
-    def _deliver_one(self, alert: Alert, rules: AlertRules, held: int) -> None:
-        assert self._client is not None and rules.chat_id is not None
+    def _deliver_one(self, message: _Message) -> None:
+        assert self._client is not None
+        alert, held = message.alert, message.held
+        began = monotonic() if message.summary else alert.created
         while True:
-            if not load_rules(self._settings).enabled:
-                _record(self._settings, alert, "failed", "Alerts were turned off.")
+            # What is right now counts, not what was chosen when the alert began to wait.
+            rules = load_rules(self._settings)
+            problem = ("Alerts were turned off." if not rules.enabled or rules.chat_id is None
+                       else "This kind of alert was turned off." if alert.event_type not in rules.event_types else "")
+            if problem:
+                _record(self._settings, alert, "failed", problem)
                 return
+            assert rules.chat_id is not None
             try:
-                self._client.send(rules.chat_id, format_alert(alert, rules.language, held))
+                if message.summary and held is not None:
+                    self._client.send(rules.chat_id, format_summary(held, rules.language, rules.repeat_minutes))
+                else:
+                    self._client.send(rules.chat_id, format_alert(alert, rules.language, held.count if held else 0))
             except AlertError as exc:
                 # A late alert about something long over would only mislead.
                 if (
                     exc.retry_after is not None
-                    and monotonic() - alert.created + exc.retry_after < _MAX_AGE_S
+                    and monotonic() - began + exc.retry_after < _MAX_AGE_S
                 ):
                     self._wait(exc.retry_after)
                     continue
                 _record(self._settings, alert, "failed", str(exc))
-                # Let the next event of this kind try again at once.
-                self._last.pop(alert.key, None)
+                self._give_back(message)
+                if not message.summary:
+                    # Let the next event of this kind try again at once.
+                    with self._lock:
+                        self._last.pop(self._group(alert, rules), None)
                 return
-            _record(self._settings, alert, "sent")
+            _record(self._settings, alert, "sent", f"Summary of {held.count} held back" if message.summary and held else "")
             return
 
     def finish(self) -> None:
         """Take no more alerts. Waiting ones are still delivered while the program runs."""
         if self._thread is not None:
+            self.release(everything=True)
             self._queue.put(None)
 
     def flush(self, timeout: float) -> None:
         """Give waiting alerts a moment before the process ends, then log what was lost."""
+        self.release(everything=True)
         end = monotonic() + timeout
         while self._queue.unfinished_tasks and monotonic() < end:
             sleep(0.05)
@@ -383,7 +496,7 @@ class AlertSender:
             except Empty:
                 break
             if item is not None:
-                lost.append(item[0])
+                lost.append(item)
             self._queue.task_done()
-        for alert in lost:
-            _record(self._settings, alert, "failed", "Detection stopped before it was sent.")
+        for message in lost:
+            _record(self._settings, message.alert, "failed", "Detection stopped before it was sent.")

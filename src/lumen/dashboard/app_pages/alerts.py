@@ -149,11 +149,16 @@ def _render_rules(rules: AlertRules, auth: AuthContext) -> None:
                 "Language", list(_LANGUAGES), index=list(_LANGUAGES).index(rules.language),
                 format_func=_LANGUAGES.__getitem__, key="alerts_language",
             )
+            summaries = st.toggle(
+                "Send a summary of the repeats", value=rules.summaries, key="alerts_summaries",
+                help="Off: repeats are only counted in the next alert. On: when the waiting time is over, one more message says how "
+                "many there were and from when to when. Missing helmets and missing vests are then counted apart.",
+            )
             saved = st.form_submit_button("Save", type="primary", key="alerts_save")
         if saved:
             updated = rules.model_copy(update={
                 "enabled": enabled, "event_types": types, "repeat_minutes": int(minutes),
-                "language": chosen,
+                "language": chosen, "summaries": summaries,
             })
             _apply(auth, "alerts.changed", lambda: save_rules(settings, updated), "Saved.")
         example = LiveAlert(
