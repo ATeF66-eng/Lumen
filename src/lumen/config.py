@@ -1332,6 +1332,11 @@ class Settings(BaseSettings):
     dashboard_live_stream_enabled: bool = False
     data_root: Path = Path("data")
     dashboard_usb_camera: bool = False
+    # Camera health: measure the site's running cameras, show them on System Health, and keep the summaries.
+    # Hiding the panel does not stop the measuring.
+    camera_health_monitoring: bool = True
+    camera_health_panel: bool = True
+    camera_health_retention_days: int = Field(default=30, ge=1, le=3650)
     # Visitor camera (Try Lumen). How many people may use detection at once; 0 turns it off.
     guest_cameras: int = Field(default=1, ge=0, le=4)
     guest_session_seconds: int = Field(default=600, ge=30, le=7200)

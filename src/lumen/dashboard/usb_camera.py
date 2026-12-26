@@ -15,6 +15,7 @@ from time import monotonic
 import numpy as np
 
 from lumen.alerts import Alert, AlertSender
+from lumen.camera.observer import watch_camera
 from lumen.config import (
     AppConfig,
     ConfigError,
@@ -34,7 +35,14 @@ from lumen.dashboard.pipeline_config import (
 from lumen.events import OpenedEvent
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import wait_for_live_reader
-from lumen.ingestion.usb_camera import HEIGHT, WIDTH, CameraDevice, UsbCapture, encode_preview
+from lumen.ingestion.usb_camera import (
+    CAPTURE_FPS,
+    HEIGHT,
+    WIDTH,
+    CameraDevice,
+    UsbCapture,
+    encode_preview,
+)
 from lumen.ingestion.video import VideoError, resize_for_inference
 from lumen.perception.base import Detector
 from lumen.perception.detector import YoloDetector
@@ -278,7 +286,10 @@ class CameraRun:
             ))
 
         try:
-            with UsbCapture(device, self._stop) as capture:
+            with UsbCapture(device, self._stop) as capture, watch_camera(
+                device.camera_id, "usb", capture=capture, label=device.label, kind="usb",
+                expected_fps=CAPTURE_FPS, stopped=self._stop.is_set,
+            ) as health:
                 self.status = "Opening camera and preparing protected preview…"
                 loaded, models = self._warm_models.result()
                 if self._stop.is_set():
@@ -305,6 +316,9 @@ class CameraRun:
                         phone_detector=models.phone, ppe_detector=models.ppe,
                         person_checker=self._person_checker,
                         on_frame=self._publish_detection,
+                        on_progress=lambda _, at, reader=reader: health.analysed(
+                            reader.frame_age(monotonic(), at)
+                        ),
                         on_event_opened=alert,
                     )
                     samples += result.processed_frames

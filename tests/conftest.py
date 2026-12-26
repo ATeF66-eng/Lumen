@@ -30,6 +30,12 @@ def _ignore_project_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(DotEnvSettingsSource, "_read_env_file", read_unless_project)
 
 
+@pytest.fixture(autouse=True)
+def _keep_camera_health_out_of_the_real_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend cameras must not write health into the developer's own output folder."""
+    monkeypatch.setenv("LUMEN_CAMERA_HEALTH_MONITORING", "false")
+
+
 @pytest.fixture
 def database_url(tmp_path: Path) -> str:
     """A file-backed SQLite database URL, so WAL and cross-session reads are exercised."""

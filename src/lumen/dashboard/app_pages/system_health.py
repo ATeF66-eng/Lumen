@@ -8,6 +8,7 @@ import streamlit as st
 from lumen.auth.rbac import Permission
 from lumen.config import get_settings
 from lumen.dashboard.auth import require_dashboard_access
+from lumen.dashboard.camera_health import render_camera_health_panel, render_recorded_camera_state
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -84,6 +85,11 @@ def render() -> None:
             ),
         )
     )
+
+    show_camera_health = settings.camera_health_panel and not public_demo
+    if show_camera_health:
+        render_camera_health_panel()
+        render_recorded_camera_state(recorded_ml_runs(runs))
 
     with panel(
         "Repository & service connectivity",
@@ -311,12 +317,13 @@ def render() -> None:
             empty_description="Source details appear after a recording is processed.",
             alt="Cameras observed across stored runs",
         )
-        empty_state(
-            "Live camera connection telemetry unavailable",
-            "Worker and camera reachability are unmonitored here. "
-            "Live Monitoring shows stream delivery independently of live event ingestion.",
-            tone="warning",
-        )
+        if not show_camera_health:
+            empty_state(
+                "Live camera connection telemetry unavailable",
+                "Worker and camera reachability are unmonitored here. "
+                "Live Monitoring shows stream delivery independently of live event ingestion.",
+                tone="warning",
+            )
 
 
 if __name__ == "__main__":

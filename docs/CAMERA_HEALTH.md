@@ -1,9 +1,11 @@
-# Camera health core
+# Camera health
 
-`lumen.camera.health` watches running cameras: light, sharpness, arrival of pictures, and viewpoint. It is a
-library only. No page, alert, report, run, or live camera uses it yet, and nothing is stored.
+`lumen.camera.health` measures running cameras: light, sharpness, arrival of pictures, and viewpoint.
+`lumen.camera.observer` connects it to the cameras Lumen reads, `lumen.camera.history` keeps the summaries, and
+**System Health** shows them. The first part of this page is about the core, the second about
+[running cameras](#running-cameras).
 
-## Use
+## Use the core
 
 ```python
 from lumen.camera.health import CameraHealthRegistry, FrameTiming
@@ -97,6 +99,54 @@ originals, and all six moves were reported 16 seconds after the picture was shif
 distance was within 0.5 pixels. The shifts were made by cutting the picture, so a real push, which also turns the
 camera, still needs a test on site. The limits are starting values, not values proven for a factory.
 
-## Remove
+## Running cameras
 
-Nothing uses the module. Delete `health.py`, `viewpoint.py`, `quality.py`, their test, and the fixture.
+| Source | Connected in | Known limits |
+|---|---|---|
+| Windows USB camera | `dashboard/usb_camera.py` | no camera counter, so missing pictures are unavailable |
+| Linux camera worker (V4L2) | `live_worker.py` | the rate is judged only when `camera.fps` is set |
+| Network stream (`lumen run` with an address) | `ingestion/stream.py` | pictures are read as fast as they are analyzed, so the rate is not judged |
+
+The observer reads the buffer that detection already uses. It opens no camera and runs no model. Two threads of
+its own measure and write, and any error is logged and stays there. Files, uploads, camera tests in Draw Zones, and
+visitor cameras are not watched.
+
+**Settings:** `LUMEN_CAMERA_HEALTH_MONITORING` (default on), `LUMEN_CAMERA_HEALTH_PANEL` (default on; hides only the
+panel), and `LUMEN_CAMERA_HEALTH_RETENTION_DAYS` (default 30). They need a restart.
+
+**Storage:** `<output>/camera-health/health.db`, a SQLite file apart from the main database. It holds states, changes,
+watched stretches, and one median per minute. There are no pictures, detections, or stream addresses. Old rows are
+deleted when a camera starts and once an hour. *Clear Database* and `lumen purge` do not touch the file. It can be
+deleted while no camera runs.
+
+**A worker on another computer** answers `GET /camera-health?hours=24` with the same token as its video. The
+dashboard asks for the last 24 hours only.
+
+### Read it from another module
+
+```python
+from lumen.dashboard.camera_health import authorized_health_reader
+
+reader = authorized_health_reader(context)          # from a freshly checked account, for every request
+for item in reader.intervals(since, until, kind="camera"):
+    print(item.camera_id, item.state, item.seconds)  # "arriving" or "not_arriving"
+for warning in reader.geometry_warnings():
+    print(warning.camera_id, warning.status, warning.trusted_until, warning.live)
+```
+
+- `current()`: newest state of each camera. Only `is_live` describes the present.
+- `intervals()`: `camera`, `analysis` (AI results), and `geometry`, cut to the asked time.
+- `transitions()`: every change, not joined. `samples()`: one measurement over time.
+- The reader refuses Guests and the public demo, and holds only the cameras of the account.
+
+**What the words mean**
+
+- *Not watched any more*: no value for 20 seconds without a stop by a person. The camera may work or not.
+- *Stopped by a person*: somebody ended live detection.
+- Time without a `camera` interval was not watched. Never count it as working or as broken.
+- Lumen has no timetable of planned pauses. A report must not call a stop "planned".
+
+### Turn off or remove
+
+Set `LUMEN_CAMERA_HEALTH_MONITORING=false` and restart. To remove the code, revert the change and delete
+`<output>/camera-health/`. The main database has no migration for this.

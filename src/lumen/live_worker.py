@@ -13,6 +13,7 @@ import signal
 import socket
 import ssl
 from contextlib import nullcontext
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from tempfile import mkdtemp
@@ -32,6 +33,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from lumen.camera.history import HealthHistory, export_json, history_path
+from lumen.camera.observer import watch_camera
 from lumen.config import LoadedConfig, get_settings, load_config, with_config
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.ingestion.live import CameraCapture, LatestFrameBuffer, LiveReader
@@ -48,7 +51,7 @@ from lumen.perception.factory import (
     build_ppe_detector,
 )
 from lumen.pipeline.run import run_ingestion
-from lumen.schemas import FrameResult, RunManifest, TimestampSource
+from lumen.schemas import FrameResult, RunManifest, TimestampSource, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +80,7 @@ def _publish_jpeg(
 
 def origin_app(
     frames: LatestFrameBuffer[bytes], token: str, *, delivery: EventDelivery | None = None,
+    health: HealthHistory | None = None,
 ) -> Starlette:
     """Require the dashboard's upstream credential and bound concurrent viewers."""
     slots = anyio.Semaphore(8)
@@ -109,7 +113,24 @@ def origin_app(
         health = delivery.health() if delivery else {"delivery": "disabled", "pending": 0}
         return JSONResponse(health, headers=MEDIA_HEADERS)
 
-    return Starlette(routes=[Route("/video", serve), Route("/delivery", delivery_status)])
+    async def camera_health(request: Request) -> Response:
+        """Camera health of the last ``hours``, for a dashboard that cannot read this computer's files."""
+        if not hmac.compare_digest(
+            request.headers.get("authorization", "").encode(), f"Bearer {token}".encode(),
+        ):
+            return Response(status_code=401, headers=MEDIA_HEADERS)
+        hours = request.query_params.get("hours", "24")
+        if health is None or not hours.isascii() or not hours.isdigit() or not 1 <= int(hours) <= 24 * 31:
+            return Response(status_code=404 if health is None else 400, headers=MEDIA_HEADERS)
+        now = utcnow()
+        text = await anyio.to_thread.run_sync(
+            export_json, health, now - timedelta(hours=int(hours)), now + timedelta(minutes=1)
+        )
+        return Response(text, headers=MEDIA_HEADERS, media_type="application/json")
+
+    return Starlette(routes=[
+        Route("/video", serve), Route("/delivery", delivery_status), Route("/camera-health", camera_health),
+    ])
 
 
 def _live_target_fps(value: str) -> float:
@@ -243,7 +264,10 @@ def main() -> None:
         spool = args.weights.parent / "spool" / args.camera.name
         delivery = EventDelivery(client, spool) if args.api_url else None
         camera = CameraCapture(args.camera, stop, runtime_dir / "lumen" / "locks", metrics=metrics)
-        app = origin_app(frames, token.get_secret_value(), delivery=delivery)
+        app = origin_app(
+            frames, token.get_secret_value(), delivery=delivery,
+            health=HealthHistory(history_path(settings)) if settings.camera_health_monitoring else None,
+        )
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
         web = Thread(target=server.run, kwargs={"sockets": [sock]}, name="lumen-live-origin")
         web.start()
@@ -252,6 +276,11 @@ def main() -> None:
                 metrics.reporting() if metrics is not None else nullcontext(),
                 camera,
                 delivery if delivery is not None else nullcontext(),
+                watch_camera(
+                    camera_id, "v4l2", capture=camera, label=loaded.config.camera.name, kind="network",
+                    expected_fps=loaded.config.camera.fps,
+                    expected_static=loaded.config.camera.expected_static, stopped=stop.is_set,
+                ) as health,
             ):
                 spool.mkdir(mode=0o700, parents=True, exist_ok=True)
                 while (reader := camera.next_run(source)) is not None:
@@ -270,6 +299,7 @@ def main() -> None:
                         now, age = _publish_jpeg(frames, frame, reader, result.video_time_s, metrics)
                         samples += 1
                         latency_sum += age
+                        health.analysed(age)
                         tracks.update(
                             item.track_id for item in result.detections
                             if item.class_name == "person" and item.track_id is not None

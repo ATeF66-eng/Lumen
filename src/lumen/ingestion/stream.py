@@ -56,7 +56,9 @@ class StreamReader:
         max_duration_s: float | None = None,
         fallback_fps: float = 15.0,
         capture_factory: Callable[[str], Any] | None = None,
+        on_read: Callable[[np.ndarray, int], None] | None = None,
     ) -> None:
+        """Open the stream. ``on_read`` gets every decoded picture and the number of the connection."""
         if reconnect_attempts < 0:
             raise ValueError("reconnect_attempts must be non-negative")
         if reconnect_backoff_s < 0.0:
@@ -81,6 +83,8 @@ class StreamReader:
         self._max_duration_s = max_duration_s
         self._fallback_fps = fallback_fps
         self._capture_factory = capture_factory or cv2.VideoCapture
+        self._on_read = on_read
+        self._connection = 0
         self._closed = False
         self._iterated = False
         self.decoded_frames = 0
@@ -132,6 +136,7 @@ class StreamReader:
             candidate = self._capture_factory(str(self.source))
             if candidate.isOpened():
                 self._capture = candidate
+                self._connection += 1
                 return True
             candidate.release()
         return False
@@ -178,6 +183,8 @@ class StreamReader:
                 break
 
             self.decoded_frames += 1
+            if self._on_read is not None:
+                self._on_read(frame, self._connection)
             video_time_s = frame_index / self.metadata.fps
             if self._max_duration_s is not None and video_time_s > self._max_duration_s:
                 self.termination_reason = (
@@ -264,6 +271,7 @@ def run_stream(
     repository: Any = None,
 ) -> StreamRunReport:
     """Run the Lumen pipeline on a live RTSP URI or bounded video stream."""
+    from lumen.camera.observer import watch_camera
     from lumen.pipeline.run import run_ingestion
 
     if get_settings().is_public_demo:
@@ -277,8 +285,17 @@ def run_stream(
         if start_time is not None
         else TimestampAnchor(wall_clock=utcnow(), source=TimestampSource.CLI)
     )
-    with StreamReader(
+    # A file is a recording, not a camera. The address may hold a password, so it is not passed on.
+    camera = loaded_config.config.camera
+    health = (
+        watch_camera(
+            camera_id, "network", label=camera.name, kind="network", expected_static=camera.expected_static,
+        )
+        if is_stream_uri(source) else None
+    )
+    with health or nullcontext(), StreamReader(
         source,
+        on_read=health.offer if health else None,
         reconnect_attempts=reconnect_attempts,
         reconnect_backoff_s=reconnect_backoff_s,
         max_duration_s=max_duration_s,
@@ -299,6 +316,7 @@ def run_stream(
             tracker=tracker,
             pose_estimator=pose_estimator,
             repository=repository,
+            on_progress=(lambda *_: health.analysed()) if health else None,
         )
     elapsed_s = max(time.perf_counter() - started, 1e-6)
     fps = result.processed_frames / elapsed_s
