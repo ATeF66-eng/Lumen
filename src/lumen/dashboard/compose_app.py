@@ -10,6 +10,7 @@ from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 from streamlit.file_util import get_static_dir
 
+from lumen.dashboard.app_install import app_install_routes
 from lumen.dashboard.camera_wall_media import enable_wall_media_route
 from lumen.dashboard.evidence_media import RetiredEvidenceVideoMiddleware, evidence_media_routes
 from lumen.dashboard.guest_camera import enable_guest_camera_route
@@ -51,6 +52,7 @@ app = st.App(
     Path(__file__).with_name("app.py"),
     middleware=[Middleware(RetiredEvidenceVideoMiddleware)],
     routes=[
+        *app_install_routes(),
         *evidence_media_routes(),
         enable_wall_media_route(),
         enable_live_media_route(),

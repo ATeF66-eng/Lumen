@@ -24,6 +24,7 @@ from lumen import __version__  # noqa: E402
 from lumen.auth.context import AuthContext  # noqa: E402
 from lumen.auth.rbac import Permission  # noqa: E402
 from lumen.config import ConfigError, get_settings  # noqa: E402
+from lumen.dashboard.app_install import render_app_install, render_install_help  # noqa: E402
 from lumen.dashboard.auth import (  # noqa: E402
     dashboard_password_matches,
     enforce_dashboard_auth,
@@ -165,6 +166,7 @@ def _run_guest_page(auth_ctx: AuthContext) -> None:
     with st.container(
         horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
     ):
+        render_install_help()
         st.caption(f"Guest session · **{auth_ctx.display_name}**", width="content")
         if st.button("Sign out", key="lumen_dashboard_sign_out"):
             logout_dashboard_session()
@@ -186,6 +188,7 @@ def main() -> None:
 
     inject_global_styles()
     inject_effects()
+    render_app_install()
     try:
         settings = get_settings()
     except (ValidationError, ConfigError):
@@ -246,6 +249,7 @@ def main() -> None:
         st.caption(f"Persisted runs: {len(runs)}")
         if not public_demo:
             render_tour_start(auth_ctx, menu)
+        render_install_help()
         if auth_ctx.is_authenticated:
             st.divider()
             st.caption(

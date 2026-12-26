@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen · No connection</title>
+<style>
+  :root { color-scheme: light dark; --page: #FAFCFF; --ink: #33415F; --soft: #66728F; --blue: #3F7FE6; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0B1224; --ink: #E3EAFB; --soft: #9DABCB; --blue: #5E9CFF; } }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--ink);
+    font: 1.05rem/1.6 system-ui, sans-serif; text-align: center; }
+  main { max-width: 26rem; padding: 24px; }
+  h1 { margin: 0 0 8px; font-size: 1.6rem; }
+  p { margin: 0 0 12px; color: var(--soft); }
+  button { min-height: 44px; margin-top: 8px; padding: 0 24px; border: 0; border-radius: 22px; background: var(--blue); color: #fff; font: inherit;
+    cursor: pointer; }
+  button:focus-visible { outline: 3px solid #FFC857; outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>No connection to Lumen</h1>
+  <p>Nothing is shown here, because it would not be current. Check that this device is online and that Lumen is running.</p>
+  <p lang="ar" dir="rtl">لا يوجد اتصال بـ Lumen. لا نعرض بيانات هنا لأنها لن تكون حديثة. تأكد من الإنترنت ومن أن Lumen يعمل.</p>
+  <button type="button" onclick="location.reload()">Try again · حاول مجددًا</button>
+</main>
+<script>addEventListener("online", () => location.reload());</script>
+</body>
+</html>
