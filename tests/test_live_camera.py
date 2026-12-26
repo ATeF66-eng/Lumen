@@ -137,6 +137,9 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         "processed_frames": 0, "timestamp_source": TimestampSource.CLI,
     })
     body = manifest.model_dump(mode="json")
+    assert client.post("/runs", headers=headers, json=body).status_code == 403
+    assert client.get("/auth/me", headers=headers).status_code == 403
+    assert repository.get_run(run_id) is None
     assert client.put(start, json=body).status_code == 401
     assert client.put(start, headers={"X-API-Key": read_key}, json=body).status_code == 403
     off = create_app(settings=settings.model_copy(update={"live_ingestion_enabled": False}),
@@ -172,6 +175,10 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         "files": {clip: b64encode(local_clip.read_bytes()).decode(),
                   keyframe: b64encode(jpeg.tobytes()).decode()},
     }
+    training = {"training_frames": [{"path": "training/frame.jpg", "frame_index": 0}]}
+    assert client.put(events, headers=headers, json={
+        "event": {**payload["event"], "evidence": training}, "files": {},
+    }).status_code == 422
     broken = {**payload, "files": {**payload["files"], clip: "c29tZXRoaW5n"}}
     assert client.put(events, headers=headers, json=broken).status_code == 422
     broken["files"] = {**payload["files"], keyframe: "aW52YWxpZA=="}

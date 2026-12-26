@@ -67,6 +67,30 @@ def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("setting", ["enabled", "apply_to_annotated_video", "apply_to_evidence", "kernel"])
+@pytest.mark.parametrize("lock", ["0", "invalid", "1", "dotenv"])
+def test_locked_blur_rejects_unsafe_run(config_path, tmp_path, monkeypatch, setting, lock):
+    if lock == "dotenv":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", raising=False)
+        (tmp_path / ".env").write_text("LUMEN_ALLOW_HEAD_BLUR_DISABLE=0\n", encoding="utf-8")
+        get_settings.cache_clear()
+    else:
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", lock)
+    if lock == "1":
+        monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "production")
+        monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+        monkeypatch.setenv("LUMEN_AUTH_SECRET", "isolated-test-only" * 3)
+        get_settings.cache_clear()
+    loaded = load_config(config_path)
+    setattr(loaded.config.evidence.head_blur, setting, 1 if setting == "kernel" else False)
+    output = tmp_path / "blocked"
+    with pytest.raises(ConfigError, match="head blur"):
+        run_ingestion(video_path=tmp_path / "unused.avi", camera_id="cam01",
+                      loaded_config=loaded, output_dir=output)
+    assert not output.exists()
+
+
 def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:
     loaded = load_config(config_path)
     result = run_ingestion(

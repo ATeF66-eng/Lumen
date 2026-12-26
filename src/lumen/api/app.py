@@ -553,7 +553,9 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip file not found: {clip_id}",
             )
-        return FileResponse(path, media_type="video/mp4")
+        return FileResponse(
+            path, media_type="video/mp4", headers={"Cache-Control": "private, no-store"},
+        )
 
     @app.post("/retention/purge", response_model=PurgeResponse)
     def purge_retention(

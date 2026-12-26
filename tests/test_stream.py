@@ -23,6 +23,7 @@ from lumen.ingestion.stream import (
     run_multi_stream,
     run_stream,
 )
+from lumen.ingestion.video import VideoError
 from lumen.perception import FakeDetector, FakePose, FakeTracker
 from lumen.schemas import TimestampSource
 
@@ -97,6 +98,25 @@ def _write_stream_config(
     return path
 
 
+def test_capture_error_hides_network_source():
+    def fail(uri):
+        raise RuntimeError(uri)
+
+    with pytest.raises(VideoError, match="^cannot open network stream$"):
+        StreamReader("rtsp://example.invalid/private?query", capture_factory=fail)
+
+
+def test_network_decode_error_does_not_echo_source():
+    class BrokenCapture(_FakeCapture):
+        def read(self):
+            raise RuntimeError("private path")
+
+    with StreamReader("rtsp://example.invalid/private", capture_factory=lambda _: BrokenCapture()) as reader:
+        with pytest.raises(VideoError, match="^network stream decode failed$"):
+            next(reader.iter_sampled(10))
+        assert reader.termination_reason == "decode_exception"
+
+
 def test_is_stream_uri_detects_network_protocols() -> None:
     assert is_stream_uri("rtsp://camera.local/stream1")
     assert is_stream_uri("https://example.com/feed.mjpg")
@@ -104,11 +124,12 @@ def test_is_stream_uri_detects_network_protocols() -> None:
     assert not is_stream_uri(Path("video.mp4"))
 
 
-def test_stream_reader_reconnects_after_transient_read_failure() -> None:
+def test_stream_reader_reconnects_after_transient_read_failure(caplog) -> None:
     attempts = 0
 
     def factory(_uri: str) -> _FakeCapture:
         nonlocal attempts
+        assert _uri == "rtsp://camera.local/bay1"
         attempts += 1
         return _FakeCapture(fps=0.0, drop_on_read=2 if attempts == 1 else None)
 
@@ -122,6 +143,7 @@ def test_stream_reader_reconnects_after_transient_read_failure() -> None:
         samples = list(reader.iter_sampled(target_fps=10.0, max_frames=3))
 
     assert attempts == 2
+    assert caplog.records[-1].context["source"] == "stream://redacted"
     assert len(samples) == 3
     assert reader.metadata.fps == 10.0
     assert [sample.frame_index for sample in samples] == [0, 1, 2]
@@ -148,7 +170,9 @@ def test_run_stream_and_multi_stream_offline(
     assert single.result.processed_frames == 4
     assert single.processing_fps > 0.0
     manifest_text = single.result.manifest_path.read_text(encoding="utf-8")
-    assert "rtsp://127.0.0.1:8554/cam_a" in manifest_text
+    assert "127.0.0.1" not in manifest_text
+    assert single.source == "stream://redacted"
+    assert single.source in manifest_text
     assert TimestampSource.CLI.value in manifest_text
 
     summary = run_multi_stream(

@@ -32,7 +32,9 @@ _SOURCE = "live://camera/"
 router = APIRouter(prefix="/live")
 _upload_slots = anyio.Semaphore(2)
 Writer = Annotated[
-    AuthContext, Depends(require_permission(Permission.RUNS_WRITE, require_authenticated=True))
+    AuthContext, Depends(require_permission(
+        Permission.RUNS_WRITE, require_authenticated=True, allow_live_worker=True,
+    ))
 ]
 
 
@@ -178,6 +180,8 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
     event_id = upload.event.event_id
     clip = f"clips/{event_id}.mp4"
     keyframes = set(evidence.keyframe_paths)
+    if evidence.training_frames:
+        raise ValueError("live evidence cannot reference training frames")
     if evidence.clip_path is None and not keyframes and not upload.files:
         if evidence.frame_count or evidence.start_frame is not None or evidence.end_frame is not None:
             raise ValueError("invalid frame references without live evidence")
@@ -186,7 +190,6 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
         evidence.clip_path != clip or not evidence.frame_count
         or len(keyframes) != len(evidence.keyframe_paths)
         or not keyframes <= {f"keyframes/{event_id}_{part}.jpg" for part in ("start", "peak", "end")}
-        or evidence.training_frames
         or set(upload.files) != {clip, *keyframes}
     ):
         raise ValueError("invalid live evidence paths or frame count")

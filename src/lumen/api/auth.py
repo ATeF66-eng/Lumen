@@ -288,6 +288,7 @@ def authenticate_context(
     *,
     permission: Permission | None = None,
     require_authenticated: bool = False,
+    allow_live_worker: bool = False,
 ) -> AuthContext:
     """Authenticate caller and optionally enforce ``permission``."""
     settings = _settings(request)
@@ -316,6 +317,15 @@ def authenticate_context(
             request_id=request_id,
         )
 
+    if not allow_live_worker and ctx.api_key_id in (settings.live_worker_camera_keys or {}):
+        auth_service.record_audit_event(
+            actor=ctx, action="authz.denied", outcome="denied", target_type="endpoint",
+            target_id=f"{request.method} {request.url.path}",
+            metadata={"reason": "live_worker_only"}, source_ip=source_ip,
+            request_id=request_id, fail_closed=False,
+        )
+        raise HTTPException(status_code=403, detail="camera key restricted to live ingestion")
+
     if permission is not None and not ctx.can(permission):
         auth_service.record_audit_event(
             actor=ctx,
@@ -342,6 +352,7 @@ def require_permission(
     permission: Permission,
     *,
     require_authenticated: bool = False,
+    allow_live_worker: bool = False,
 ) -> Callable[[Request], AuthContext]:
     """FastAPI dependency factory enforcing ``permission`` and returning :class:`AuthContext`."""
 
@@ -350,6 +361,7 @@ def require_permission(
             request,
             permission=permission,
             require_authenticated=require_authenticated,
+            allow_live_worker=allow_live_worker,
         )
 
     return _dependency

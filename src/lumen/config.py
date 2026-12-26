@@ -579,6 +579,14 @@ class EventsConfig(_ConfigModel):
         return self
 
 
+def head_blur_toggle_allowed() -> bool:
+    """Honor the process override and the settings file, locking on unknown values."""
+    flag = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", get_settings().allow_head_blur_disable)
+    return flag.strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 class HeadBlurConfig(_ConfigModel):
     """Head-blur privacy settings for rendered video and evidence clips."""
 
@@ -1331,6 +1339,7 @@ class Settings(BaseSettings):
     dashboard_camera_preview_enabled: bool = False
     dashboard_live_stream_enabled: bool = False
     data_root: Path = Path("data")
+    allow_head_blur_disable: str = "1"
     dashboard_usb_camera: bool = False
     usb_model_root: Path = Path(".")
     live_ingestion_enabled: bool = False

@@ -29,6 +29,7 @@ from lumen.config import (
     LoadedConfig,
     current_public_demo_seed_scope,
     get_settings,
+    head_blur_toggle_allowed,
 )
 from lumen.context.telemetry import MachineStateIndex
 from lumen.events import EventEngine, OpenedEvent
@@ -340,6 +341,11 @@ def run_ingestion(
         write_db=config.output.write_db,
         repository=repository,
     )
+    if get_settings().deployment_profile != "local" or not head_blur_toggle_allowed():
+        blur = config.evidence.head_blur
+        if not (blur.enabled and blur.apply_to_annotated_video and blur.apply_to_evidence
+                and blur.kernel > 1):
+            raise ConfigError("Deployment requires effective head blur for video and evidence")
     if camera_id != config.camera.id:
         raise ConfigError(
             f"--camera-id {camera_id!r} does not match config camera id {config.camera.id!r}"

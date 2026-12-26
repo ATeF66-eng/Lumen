@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from lumen.config import ConfigError, LoadedConfig, with_config
+from lumen.config import head_blur_toggle_allowed as head_blur_toggle_allowed
 
 WINDOWS_SAFETY_CONFIG = "final_config.yaml"
 #: Local and never committed. Deleting it returns every model to the configured checkpoint.
@@ -42,12 +42,6 @@ def at_source_fps(loaded: LoadedConfig, source_fps: float) -> LoadedConfig:
             scaled["confirmation_hits"] = scaled["confirmation_window"] // 2 + 1
         setattr(owner, stage, part.model_copy(update=scaled))
     return with_config(loaded, config)
-
-
-def head_blur_toggle_allowed() -> bool:
-    """Respect the deployment's explicit head-blur lock."""
-    raw = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
 
 
 def find_local_checkpoint(model: str, roots: tuple[Path, ...]) -> Path | None:

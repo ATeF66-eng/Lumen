@@ -283,6 +283,7 @@ def test_clip_serving_rejects_traversal_and_missing_files(
     response = client.get("/clips/event-1")
     assert response.status_code == 200
     assert response.content == b"lumen-evidence"
+    assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["content-type"] == "video/mp4"
     assert client.get("/clips/missing").status_code == 404
 

@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -72,7 +72,9 @@ class StreamReader:
                 "Stream ingestion is disabled in public demonstration mode. "
                 "Set LUMEN_DEMO_MODE=normal for local or production runs."
             )
-        self.source: str | Path = str(source).strip() if self._is_uri else Path(source).resolve()
+        # Credentials can occur anywhere in a signed URL, including the path.
+        self.source: str | Path = "stream://redacted" if self._is_uri else Path(source).resolve()
+        self._capture_source = str(source).strip() if self._is_uri else str(self.source)
         if not self._is_uri and not Path(self.source).exists():
             raise VideoError(f"stream source file does not exist: {self.source}")
 
@@ -88,8 +90,16 @@ class StreamReader:
         self._capture = self._open_capture()
         self._metadata = self._read_metadata()
 
+    def _new_capture(self) -> Any:
+        try:
+            return self._capture_factory(self._capture_source)
+        except Exception:
+            if self._is_uri:
+                raise VideoError("cannot open network stream") from None
+            raise
+
     def _open_capture(self) -> Any:
-        capture = self._capture_factory(str(self.source))
+        capture = self._new_capture()
         if not capture.isOpened():
             capture.release()
             raise VideoError(f"cannot open stream: {self.source}")
@@ -129,7 +139,7 @@ class StreamReader:
             self._capture.release()
             if self._reconnect_backoff_s > 0.0:
                 time.sleep(self._reconnect_backoff_s)
-            candidate = self._capture_factory(str(self.source))
+            candidate = self._new_capture()
             if candidate.isOpened():
                 self._capture = candidate
                 return True
@@ -165,6 +175,8 @@ class StreamReader:
                     ok, frame = self._capture.read()
             except Exception:
                 self.termination_reason = "decode_exception"
+                if self._is_uri:
+                    raise VideoError("network stream decode failed") from None
                 raise
             if not ok or frame is None or frame.size == 0:
                 if self._is_uri or 0 < frame_index < self.metadata.frame_count:
@@ -220,7 +232,7 @@ class StreamReader:
 class StreamRunSpec:
     """One camera stream assignment for :func:`run_multi_stream`."""
 
-    source: str | Path
+    source: str | Path = field(repr=False)
     camera_id: str
     loaded_config: LoadedConfig
     output_dir: Path | None = None
@@ -304,7 +316,7 @@ def run_stream(
     fps = result.processed_frames / elapsed_s
     return StreamRunReport(
         camera_id=camera_id,
-        source=str(source),
+        source=str(reader.source) if is_stream_uri(source) else str(source),
         result=result,
         elapsed_s=elapsed_s,
         processing_fps=fps,
