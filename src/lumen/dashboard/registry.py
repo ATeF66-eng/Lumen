@@ -197,6 +197,14 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
         group="Demo Mode",
     ),
     PageDefinition(
+        slug="demo-scenarios",
+        module_name="demo_scenarios",
+        title="Scenarios",
+        icon=":material/play_lesson:",
+        purpose="Try small simulated situations and see how Lumen decides.",
+        group="Demo Mode",
+    ),
+    PageDefinition(
         slug="demo-feature-map",
         module_name="demo_feature_map",
         title="Feature Map",
@@ -243,6 +251,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "try-lumen": Permission.LIVE_OWN_CAMERA,
     "demo-camera-wall": Permission.RUNS_READ,
     "demo-alert-center": Permission.EVENTS_READ,
+    "demo-scenarios": Permission.RUNS_READ,
     "demo-feature-map": Permission.RUNS_READ,
 }
 

@@ -35,7 +35,7 @@ _PAGE_WORDS = {
     "scheduled-reports": "التقارير المجدولة تقرير inbox", "assistant": "المساعد شات chat",
     "train-models": "تدريب النماذج model", "alerts": "التنبيهات تليجرام telegram", "workers": "العمال عامل بطاقات tags",
     "try-lumen": "جرب كاميرتك تجربة camera", "demo-camera-wall": "عرض الكاميرات تجريبي", "demo-alert-center": "مركز التنبيهات تجريبي",
-    "demo-feature-map": "خريطة المزايا",
+    "demo-feature-map": "خريطة المزايا", "demo-scenarios": "سيناريوهات تجريبية محاكاة simulation",
 }
 
 
