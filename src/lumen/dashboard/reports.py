@@ -243,8 +243,7 @@ class _Reader:
 
     def decisions(self, period: Period) -> int:
         """Count observations of any time whose newest decision until the cutoff was made in the period."""
-        end = min(period.end, self._cutoff)
-        if end <= period.start:
+        if min(period.end, self._cutoff) <= period.start:
             return 0
         total = 0
         # A decision that was changed after the cutoff is found by its newest time, so look until now.
@@ -255,7 +254,8 @@ class _Reader:
             if run is None or self._problem(run) in {"not_industrial", "not_finished"}:
                 continue
             _, decided_at, _ = self._as_of(event)
-            total += decided_at is not None and period.start <= decided_at < end
+            # Later than the cutoff was already left out above. One at that very moment counts, as everywhere else.
+            total += decided_at is not None and period.start <= decided_at < period.end
         return total
 
 

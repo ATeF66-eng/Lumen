@@ -290,6 +290,15 @@ def test_decisions_and_later_corrections(repository, tmp_path) -> None:
     assert today.totals.counts.total == 0 and today.decisions_made == 2 and after.decisions_made == 0
 
 
+def test_a_decision_at_the_very_moment_of_the_cutoff_counts_everywhere(repository, tmp_path) -> None:
+    add(repository, tmp_path, "run", DAY + timedelta(hours=8), reviews=(R.CONFIRMED,))
+    decided = DAY + timedelta(hours=10)
+    snapshot = report(repository, cutoff=decided)
+    assert (snapshot.totals.counts.confirmed, snapshot.decisions_made) == (1, 1)
+    snapshot = report(repository, cutoff=decided - timedelta(microseconds=1))
+    assert (snapshot.totals.counts.confirmed, snapshot.decisions_made) == (0, 0)
+
+
 def test_the_period_before_is_counted_the_same_way(repository, tmp_path) -> None:
     add(repository, tmp_path, "now", DAY + timedelta(hours=8), hours=2, reviews=(R.CONFIRMED,) * 4)
     add(repository, tmp_path, "then", DAY - timedelta(hours=8), hours=1, reviews=(R.DISMISSED,) * 4, config_hash="b" * 64)
