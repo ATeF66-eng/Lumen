@@ -204,6 +204,8 @@ def main() -> None:
     parser.add_argument("--segment-frames", type=int, default=600)
     parser.add_argument("--api-url")
     parser.add_argument("--api-ca", type=Path)
+    parser.add_argument("--queue-days", type=int, default=7, help="days an undelivered recording segment is kept")
+    parser.add_argument("--queue-gb", type=int, default=10, help="largest size of the delivery queue")
     args = parser.parse_args()
     settings = get_settings()
     token = settings.live_stream_upstream_token
@@ -211,6 +213,9 @@ def main() -> None:
         parser.error("normal mode and a live stream upstream token of at least 32 characters are required")
     if not 1 <= args.segment_frames <= 600 or not re.fullmatch(r"video[0-9]+", args.camera.name):
         parser.error("use a V4L2 camera and 1â€“600 frames per segment")
+
+    if not 1 <= args.queue_days <= 90 or not 1 <= args.queue_gb <= 1000:
+        parser.error("use 1 to 90 queue days and 1 to 1000 queue GB")
 
     api_key = os.environ.get("LUMEN_LIVE_WORKER_API_KEY")
     if args.api_url and (
@@ -262,7 +267,9 @@ def main() -> None:
     ) as client:
         runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
         spool = args.weights.parent / "spool" / args.camera.name
-        delivery = EventDelivery(client, spool) if args.api_url else None
+        delivery = EventDelivery(
+            client, spool, keep=timedelta(days=args.queue_days), limit_bytes=args.queue_gb * 1024**3,
+        ) if args.api_url else None
         camera = CameraCapture(args.camera, stop, runtime_dir / "lumen" / "locks", metrics=metrics)
         app = origin_app(
             frames, token.get_secret_value(), delivery=delivery,

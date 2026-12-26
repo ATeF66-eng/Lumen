@@ -313,7 +313,8 @@ def test_delivery_replays_journal_after_restart(tmp_path):
         deadline = monotonic() + 3
         while delivery.health()["delivery"] != "retrying" and monotonic() < deadline:
             sleep(0.02)
-        assert delivery.health() == {"delivery": "retrying", "pending": 1}
+        health = delivery.health()
+        assert (health["delivery"], health["pending"], health["reason"]) == ("retrying", 1, "server_busy")
     assert list((segment / ".delivery").glob("event-*.json"))
 
     client.available = True

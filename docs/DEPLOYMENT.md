@@ -396,4 +396,5 @@ The worker stages finalized candidates and media in its per-device spool. Failed
 retry in the background, and a worker restart resumes unacknowledged delivery. The Live
 Monitoring page exposes delivery status to operational users. Use a persistent, access-controlled
 spool volume with sufficient space for a sustained API outage. The worker removes an acknowledged
-segment once its terminal manifest is accepted.
+segment once its terminal manifest is accepted. Its limits and what happens when they are reached are in
+[Live delivery](LIVE_DELIVERY.md).

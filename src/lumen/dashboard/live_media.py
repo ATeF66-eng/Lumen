@@ -37,6 +37,19 @@ class Grant:
 _grants: dict[str, Grant] = {}
 
 
+#: What somebody can do about a stop. The worker sends only these short codes. See docs/LIVE_DELIVERY.md.
+DELIVERY_HINTS = {
+    "not_reachable": "The server cannot be reached. Check the network and the address.",
+    "server_busy": "The server is busy or has a problem. It is tried again by itself.",
+    "credential_refused": "The server refuses the worker's API key. Create a new key and restart the worker.",
+    "ingestion_off": "Live ingestion is off at the server, or the address is wrong.",
+    "destination_changed": "The server address changed. Older recordings are not sent to the new one.",
+    "queue_full": "The queue is full. New observations are not kept until older ones are delivered.",
+    "disk_full": "The camera computer has almost no free disk space. New observations are not kept.",
+    "damaged": "A queued recording cannot be read. See the worker's log.",
+}
+
+
 def live_delivery_health() -> str | None:
     """Read the configured worker's delivery status over its private authenticated route."""
     settings = get_settings()
@@ -59,7 +72,13 @@ def live_delivery_health() -> str | None:
         count = data.get("pending")
         state = data.get("delivery")
         if state in {"ready", "retrying", "disabled"} and type(count) is int and count >= 0:
-            return f"Alert delivery {state} · {count} queued"
+            parts = [f"Alert delivery {state} · {count} queued"]
+            if hint := DELIVERY_HINTS.get(data.get("reason")):
+                parts.append(hint)
+            for name, text in (("set_aside", "set aside"), ("expired", "expired"), ("not_queued", "not queued")):
+                if type(data.get(name)) is int and data[name] > 0:
+                    parts.append(f"{data[name]} {text}")
+            return " · ".join(parts)
     except (httpx.HTTPError, ValueError, AttributeError):
         return "Alert delivery status unavailable"
     return None
