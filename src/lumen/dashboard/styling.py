@@ -1055,6 +1055,271 @@ span.stMarkdownBadge {
   margin-inline: 0;
 }
 
+/* ---------- Visitor camera (guest-camera.js) ---------- */
+#lumen-guest-camera [hidden] {
+  display: none !important;
+}
+
+.lumen-guest__stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 300px;
+  overflow: hidden;
+  background: #111B2A;
+  border-radius: var(--lumen-radius-card);
+}
+
+/* The canvas takes the shape of the picture, so an upright phone is neither cut nor stretched. */
+.lumen-guest__screen {
+  display: block;
+  grid-area: 1 / 1;
+  width: 100%;
+  max-height: 74vh;
+  aspect-ratio: var(--lumen-guest-shape, 16 / 9);
+  object-fit: contain;
+}
+
+.lumen-guest__card {
+  grid-area: 1 / 1;
+  z-index: 1;
+  box-sizing: border-box;
+  max-width: min(30rem, 92%);
+  margin: var(--lumen-space-inline);
+  padding: var(--lumen-space-container);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-card);
+  text-align: center;
+}
+
+[data-state="active"] .lumen-guest__card {
+  display: none;
+}
+
+p.lumen-guest__title {
+  margin: 0;
+  color: var(--lumen-ink);
+  font-size: 1.25rem;
+  font-weight: var(--lumen-weight-extrabold);
+  line-height: 1.4;
+}
+
+p.lumen-guest__detail,
+p.lumen-guest__facts {
+  margin: var(--lumen-space-tight) 0 0;
+  color: var(--lumen-muted);
+  font-size: 0.95rem;
+  line-height: 1.6;
+}
+
+p.lumen-guest__facts {
+  min-height: 1.6em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lumen-guest__detail:empty,
+.lumen-guest__actions:empty {
+  display: none;
+}
+
+.lumen-guest__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--lumen-space-inline);
+  margin-top: var(--lumen-space-grid);
+}
+
+.lumen-guest__live,
+.lumen-guest__badge {
+  position: absolute;
+  z-index: 2;
+  /* Lumen writes the time and the number of people into the top of the picture. */
+  bottom: 12px;
+  padding: 4px 12px;
+  border-radius: var(--lumen-radius-chip);
+  font-size: 0.85rem;
+  font-weight: var(--lumen-weight-bold);
+}
+
+.lumen-guest__live {
+  inset-inline-start: 12px;
+  background: #A63A26;
+  color: #FFFFFF;
+}
+
+.lumen-guest__live::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.lumen-guest__badge {
+  inset-inline-end: 12px;
+  background: var(--lumen-amber);
+  color: #33240A;
+}
+
+p.lumen-guest__announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.lumen-guest__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lumen-space-inline);
+  margin-top: var(--lumen-space-inline);
+}
+
+.lumen-guest__button {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: var(--lumen-space-tight) var(--lumen-space-grid);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+  color: var(--lumen-ink);
+  font-family: inherit;
+  font-size: var(--lumen-text-button);
+  font-weight: var(--lumen-weight-bold);
+  cursor: pointer;
+}
+
+.lumen-guest__button:hover {
+  border-color: var(--lumen-blue);
+}
+
+.lumen-guest__button--main {
+  background: var(--lumen-blue);
+  border-color: var(--lumen-blue);
+  color: var(--lumen-on-accent);
+}
+
+.lumen-guest__button--stop {
+  background: #A63A26;
+  border-color: #A63A26;
+  color: #FFFFFF;
+}
+
+.lumen-guest__button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.lumen-guest__button:focus-visible {
+  outline: 3px solid var(--lumen-amber);
+  outline-offset: 2px;
+}
+
+.lumen-guest:fullscreen,
+.lumen-guest--full {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 12px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: #0B1224;
+}
+
+.lumen-guest--full {
+  position: fixed;
+  z-index: 9999999;
+  inset: 0;
+}
+
+:is(.lumen-guest:fullscreen, .lumen-guest--full) .lumen-guest__stage,
+:is(.lumen-guest:fullscreen, .lumen-guest--full) .lumen-guest__screen {
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+}
+
+dl.lumen-guest__numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: var(--lumen-space-inline);
+  margin: var(--lumen-space-grid) 0 0 !important;
+  padding: 0 !important;
+}
+
+.lumen-guest__number {
+  padding: var(--lumen-space-inline) var(--lumen-space-grid);
+  background: var(--lumen-surface);
+  border: 1px solid var(--lumen-line);
+  border-radius: var(--lumen-radius-button);
+}
+
+.lumen-guest__number dt {
+  color: var(--lumen-muted);
+  font-size: 0.85rem;
+  font-weight: var(--lumen-weight-semibold);
+}
+
+.lumen-guest__number dd {
+  margin: 0 !important;
+  color: var(--lumen-ink);
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--lumen-weight-extrabold);
+}
+
+h3.lumen-guest__heading {
+  margin: var(--lumen-space-grid) 0 0;
+  padding: 0;
+  color: var(--lumen-ink);
+  font-size: 1.05rem;
+}
+
+#lumen-guest-camera ul {
+  margin: var(--lumen-space-inline) 0 0 !important;
+  padding: 0 !important;
+  list-style: none;
+}
+
+ul.lumen-guest__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lumen-space-tight);
+}
+
+#lumen-guest-camera ul:empty {
+  display: none;
+}
+
+#lumen-guest-camera li {
+  margin: 0 !important;
+  padding: 4px var(--lumen-space-tag-x);
+  background: var(--lumen-sky);
+  border-radius: var(--lumen-radius-chip);
+  color: var(--lumen-ink);
+}
+
+#lumen-guest-camera .lumen-guest__events li {
+  margin-top: var(--lumen-space-tight) !important;
+  background: var(--lumen-amber-soft);
+  border-radius: var(--lumen-radius-button);
+  color: var(--lumen-amber-ink);
+}
+
+/* While a visitor's camera is on, only the picture moves. */
+:root[data-lumen-camera="on"] .stApp *,
+:root[data-lumen-camera="on"] .stApp *::before,
+:root[data-lumen-camera="on"] .stApp *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* ---------- Depth and motion ---------- */
 .stApp {
   background-image:

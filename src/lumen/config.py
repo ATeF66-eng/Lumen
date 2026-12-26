@@ -1332,6 +1332,31 @@ class Settings(BaseSettings):
     dashboard_live_stream_enabled: bool = False
     data_root: Path = Path("data")
     dashboard_usb_camera: bool = False
+    # Visitor camera (Try Lumen). How many people may use detection at once; 0 turns it off.
+    guest_cameras: int = Field(default=1, ge=0, le=4)
+    guest_session_seconds: int = Field(default=600, ge=30, le=7200)
+    guest_idle_seconds: int = Field(default=15, ge=5, le=120)
+    guest_queue_enabled: bool = True
+    guest_queue_max_size: int = Field(default=20, ge=1, le=200)
+    guest_queue_heartbeat_seconds: int = Field(default=10, ge=1, le=60)
+    guest_queue_timeout_seconds: int = Field(default=45, ge=5, le=600)
+    guest_reservation_seconds: int = Field(default=30, ge=10, le=300)
+    guest_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    guest_max_requests: int = Field(default=3, ge=1, le=4)
+    guest_max_fps: int = Field(default=20, ge=5, le=60)
+    guest_max_picture_bytes: int = Field(default=400_000, ge=50_000, le=2_000_000)
+    guest_max_side: int = Field(default=1920, ge=640, le=4096)
+    guest_max_pixels: int = Field(default=2_073_600, ge=230_400, le=8_294_400)
+    guest_starts_per_minute: int = Field(default=5, ge=1, le=60)
+    guest_default_quality: Literal["auto", "low", "medium", "high"] = "auto"
+    # Off: visitors wait while the site's own live detection runs.
+    guest_during_live: bool = False
+    # "shared" keeps one set of models for all visitors. It is optional; see docs/GUEST_EXPERIENCE.md.
+    guest_inference_mode: Literal["isolated", "shared"] = "isolated"
+    guest_shared_idle_seconds: int = Field(default=120, ge=0, le=3600)
+    # Do not start a visitor with less free memory than this. 0 skips the check.
+    guest_min_free_memory_mb: int = Field(default=4500, ge=0)
+    guest_min_free_gpu_mb: int = Field(default=1000, ge=0)
     usb_model_root: Path = Path(".")
     live_ingestion_enabled: bool = False
     live_worker_camera_keys: dict[str, str] | None = None
@@ -1515,6 +1540,11 @@ class Settings(BaseSettings):
                         raise ConfigError(
                             "LUMEN_AUTH_DATABASE_URL must not live under LUMEN_OUTPUT_DIR or demo output"
                         )
+        if self.guest_queue_timeout_seconds <= self.guest_queue_heartbeat_seconds:
+            raise ValueError(
+                "LUMEN_GUEST_QUEUE_TIMEOUT_SECONDS must be longer than "
+                "LUMEN_GUEST_QUEUE_HEARTBEAT_SECONDS"
+            )
         if self.session_idle_timeout_seconds > self.session_ttl_seconds:
             raise ValueError(
                 "LUMEN_SESSION_IDLE_TIMEOUT_SECONDS must not exceed LUMEN_SESSION_TTL_SECONDS"

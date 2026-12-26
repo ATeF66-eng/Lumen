@@ -1,8 +1,17 @@
 ## live
 Live Monitoring shows the USB camera with person, pose, phone, helmet and vest detection. Only an
-Admin can start it. Pick the camera, press Start, and Stop to save the recording. Events appear in
+Admin can start it, and Viewers cannot see it. To use the camera of your own phone or computer, open Try
+Lumen instead. For the shared USB camera: Pick the camera, press Start, and Stop to save the recording. Events appear in
 Events & Review. If the picture is slow, close other programs that use the graphics card. Live
 detection cannot start while a model is training.
+
+## visitors
+Try Lumen runs detection on the camera of your own phone or computer. Press Start my camera and allow it in
+the browser. Nothing is recorded, and no alerts are sent. One person at a time gets up to 10 minutes; others
+get a number and wait. An Admin creates an account with the role guest for outside visitors in Settings &
+Access. Guests see only Try Lumen. Make one account per person. The Visitor detection section there shows how
+many people use it or wait, and can pause it, end a turn, or change the length and quality. Training and the
+site camera come first: visitors then wait. Phones need the https address.
 
 ## alerts
 The Alerts page connects a Telegram chat, so a message arrives a moment after live detection, or
@@ -59,7 +68,7 @@ their pictures are removed with the command: lumen purge --older-than-days N. Th
 question and the event details it looks up to the configured AI service, but no pictures or names.
 
 ## accounts
-Admins manage users and roles in Settings & Access. Viewer can look, Reviewer and Operator can review,
+Admins manage users and roles in Settings & Access. Guest can only use Try Lumen, Viewer can look, Reviewer and Operator can review,
 Engineer can also run videos, draw zones and train models, and Admin can do everything.
 
 ## problems

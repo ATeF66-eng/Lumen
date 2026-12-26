@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from lumen.camera.motion import MotionMonitor, MotionSummary
 from lumen.camera.preprocess import Preprocessor
 from lumen.config import (
+    AppConfig,
     ConfigError,
     LoadedConfig,
     current_public_demo_seed_scope,
@@ -102,8 +103,8 @@ class RunResult:
     """Summary of a completed pipeline run."""
 
     run_id: str
-    output_dir: Path
-    manifest_path: Path
+    output_dir: Path | None
+    manifest_path: Path | None
     frames_path: Path | None
     processed_frames: int
     detections_path: Path | None = None
@@ -212,6 +213,21 @@ def _registered_tags(repository: Repository | None) -> dict[int, str]:
             storage.dispose()
 
 
+def _ensure_ephemeral(config: AppConfig, *, live: bool, connected: bool) -> None:
+    """Refuse a run that promises to store nothing but is configured to store or send something."""
+    if (
+        not live
+        or connected
+        or config.output.write_db
+        or config.output.write_jsonl
+        or config.output.annotated_video
+        or config.perception.worker_id.enabled
+    ):
+        raise ValueError(
+            "an ephemeral run needs a live source without storage, delivery, or worker recognition"
+        )
+
+
 def _ensure_run_ingestion_allowed(
     *,
     video_path: Path | str,
@@ -291,6 +307,7 @@ def run_ingestion(
     on_live_event: Callable[[Event], None] | None = None,
     live_metrics: LiveMetrics | None = None,
     on_event_opened: Callable[[OpenedEvent], None] | None = None,
+    ephemeral: bool = False,
 ) -> RunResult:
     """Read a video, run perception, write detections, zone events, evidence, and a manifest.
 
@@ -319,6 +336,8 @@ def run_ingestion(
         live_metrics: Optional live-worker stage telemetry.
         on_event_opened: Receive each candidate the moment it opens, before it is saved. It runs on
             the processing thread, so it must return at once.
+        ephemeral: Store nothing at all, not even a manifest or the configuration. Results exist
+            only in the callbacks. Fails when anything in the configuration would store or send data.
 
     Returns:
         A :class:`RunResult` describing the files written.
@@ -356,6 +375,14 @@ def run_ingestion(
     resolved_video: Path | str = (
         video_path if source_is_uri else Path(video_path).resolve()
     )
+    if ephemeral:
+        _ensure_ephemeral(
+            config, live=live_source,
+            connected=(
+                output_dir is not None or repository is not None
+                or on_live_event is not None or worker_tags is not None
+            ),
+        )
     started_at = utcnow()
     explicit_run_id = run_id is not None
     run_id = run_id or make_run_id(started_at)
@@ -622,8 +649,9 @@ def run_ingestion(
                 )
             evaluating = False
 
-            _write_run_config(loaded_config, out_dir)
-            outputs["config"] = "config.yaml"
+            if not ephemeral:
+                _write_run_config(loaded_config, out_dir)
+                outputs["config"] = "config.yaml"
             if frames_path is not None:
                 frames_writer = JsonlWriter(frames_path)
                 outputs["frames"] = frames_path.name
@@ -1184,6 +1212,13 @@ def run_ingestion(
             "evidence_pre_roll_frames": int(round(config.evidence.pre_roll_s * effective_fps)),
             "evidence_post_roll_frames": int(round(config.evidence.post_roll_s * effective_fps)),
         }
+        if ephemeral:
+            if error is not None:
+                raise error
+            return RunResult(
+                run_id=run_id, output_dir=None, manifest_path=None, frames_path=None,
+                processed_frames=processed_frames, event_count=len(closed_events),
+            )
         blocked = isinstance(error, RuleCoverageBlocked)
         if blocked:
             counts["evidence_pre_roll_frames"] = 0

@@ -12,12 +12,19 @@ from streamlit.file_util import get_static_dir
 
 from lumen.dashboard.camera_wall_media import enable_wall_media_route
 from lumen.dashboard.evidence_media import RetiredEvidenceVideoMiddleware, evidence_media_routes
+from lumen.dashboard.guest_camera import enable_guest_camera_route
 from lumen.dashboard.live_media import enable_live_media_route
-from lumen.dashboard.registry import DEFAULT_PAGE_SLUG, DEMO_PAGES, PAGES, TOOL_PAGES
+from lumen.dashboard.registry import (
+    DEFAULT_PAGE_SLUG,
+    DEMO_PAGES,
+    GUEST_PAGE,
+    PAGES,
+    TOOL_PAGES,
+)
 from lumen.dashboard.usb_media import enable_usb_media_route
 
 _PAGE_PATHS = tuple(
-    f"/{page.slug}" for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES)
+    f"/{page.slug}" for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES, GUEST_PAGE)
     if page.slug != DEFAULT_PAGE_SLUG
 )
 
@@ -48,6 +55,7 @@ app = st.App(
         enable_wall_media_route(),
         enable_live_media_route(),
         enable_usb_media_route(),
+        enable_guest_camera_route(),
         *(Route(path, _serve_page_shell) for path in _PAGE_PATHS),
         *(
             Route(f"{path}/_stcore/{endpoint}", _redirect_bootstrap_probe)

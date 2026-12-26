@@ -107,8 +107,10 @@ def render_live_alerts(repository: Repository) -> None:
 def render() -> None:
     """Render the Live Monitoring page."""
     context = require_dashboard_access(Permission.RUNS_READ)
+    settings = get_settings()
     token = current_dashboard_session_token() if context.is_authenticated else None
-    grant = issue_live_media(token) if token is not None else None
+    can_watch = context.can(Permission.LIVE_WATCH) or settings.is_public_demo
+    grant = issue_live_media(token) if token is not None and can_watch else None
 
     render_page_header(
         PAGE.title,
@@ -117,12 +119,14 @@ def render() -> None:
         show_logo=True,
         scene="camera",
     )
-    settings = get_settings()
     if settings.dashboard_usb_camera and sys.platform == "win32" and not settings.is_public_demo:
         render_usb_panel(context)
     else:
         with panel("Live AI Camera", key="live_monitoring_camera"):
-            render_live_feed(grant, configuration_issue=live_media_configuration_issue())
+            render_live_feed(grant, configuration_issue=(
+                live_media_configuration_issue() if can_watch
+                else "Your role does not include the site's live cameras."
+            ))
     if context.can(Permission.EVENTS_READ):
         st.page_link("app_pages/events_review.py", label="Review historical analyses")
     if context.is_authenticated and not get_settings().is_public_demo:

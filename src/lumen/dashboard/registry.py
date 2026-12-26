@@ -19,6 +19,7 @@ __all__ = [
     "DEFAULT_PAGE_SLUG",
     "DEMO_PAGES",
     "EXPECTED_PAGE_COUNT",
+    "GUEST_PAGE",
     "PAGES",
     "PAGE_PERMISSIONS",
     "TOOL_PAGES",
@@ -189,6 +190,16 @@ DEMO_PAGES: Final[tuple[PageDefinition, ...]] = (
     ),
 )
 
+#: The product trial. The only page a Guest account has, and it loads none of the site's data.
+GUEST_PAGE: Final[PageDefinition] = PageDefinition(
+    slug="try-lumen",
+    module_name="try_lumen",
+    title="Try Lumen",
+    icon=":material/photo_camera:",
+    purpose="Try real-time detection using your own camera.",
+    group="Product trial",
+)
+
 #: Number of registered pages. Kept explicit so a page-set change is deliberate.
 EXPECTED_PAGE_COUNT: Final[int] = 8
 
@@ -211,6 +222,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "train-models": Permission.MODELS_MANAGE,
     "alerts": Permission.ALERTS_MANAGE,
     "workers": Permission.WORKERS_WRITE,
+    "try-lumen": Permission.LIVE_OWN_CAMERA,
     "demo-camera-wall": Permission.RUNS_READ,
     "demo-alert-center": Permission.EVENTS_READ,
     "demo-feature-map": Permission.RUNS_READ,

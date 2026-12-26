@@ -34,6 +34,7 @@ from lumen.dashboard.data import (
     recorded_ml_runs,
     redact_database_url,
 )
+from lumen.dashboard.guest_admin import render_guest_admin
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
@@ -167,6 +168,8 @@ def _render_admin_panels(auth_ctx: AuthContext, auth_service: AuthService) -> No
                     new_role = st.selectbox(
                         "Role",
                         options=[r.value for r in Role],
+                        index=list(Role).index(Role.VIEWER),
+                        help="Guest is for outside visitors: only Try Lumen, with their own camera.",
                         key="admin_create_role",
                     )
                     new_password = st.text_input(
@@ -679,6 +682,7 @@ def render() -> None:
     auth_service = get_dashboard_auth_service(settings)
     if auth_service is not None and auth_ctx.is_authenticated:
         _render_self_account_panel(auth_ctx, auth_service)
+        render_guest_admin(auth_ctx)
         _render_admin_panels(auth_ctx, auth_service)
     else:
         with panel(
@@ -697,7 +701,7 @@ def render() -> None:
     with panel(
         "RBAC permission matrix",
         eyebrow="Centralized authorization policy",
-        description="Effective capabilities mapped to Viewer, Operator, Engineer, and Admin roles.",
+        description="Effective capabilities of every role.",
         key="settings_rbac_matrix_panel",
     ):
         matrix_rows = [
@@ -705,7 +709,7 @@ def render() -> None:
                 "Permission": spec.permission.value,
                 "Roles": ", ".join(
                     role.value
-                    for role in (Role.VIEWER, Role.OPERATOR, Role.ENGINEER, Role.ADMIN)
+                    for role in Role
                     if role in spec.allowed_roles
                 ),
                 "Description": spec.description,

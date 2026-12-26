@@ -22,6 +22,7 @@ if _SRC_ROOT.name == "src" and (_SRC_ROOT / "lumen").is_dir():
 
 from lumen import __version__  # noqa: E402
 from lumen.auth.context import AuthContext  # noqa: E402
+from lumen.auth.rbac import Permission  # noqa: E402
 from lumen.config import ConfigError, get_settings  # noqa: E402
 from lumen.dashboard.auth import (  # noqa: E402
     dashboard_password_matches,
@@ -33,6 +34,7 @@ from lumen.dashboard.components import status_indicator  # noqa: E402
 from lumen.dashboard.registry import (  # noqa: E402
     DEFAULT_PAGE_SLUG,
     DEMO_PAGES,
+    GUEST_PAGE,
     PAGES,
     TOOL_PAGES,
     PageDefinition,
@@ -81,6 +83,9 @@ def build_navigation(
     """Return the registered page groups, hiding unauthorized or public-disabled routes."""
     if public_demo is None:
         public_demo = get_settings().is_public_demo
+    if not public_demo and is_guest(auth_context):
+        # Nothing else is even registered, so the address of a site page opens the trial instead.
+        return {GUEST_PAGE.group: [_to_st_page(GUEST_PAGE, default=True)]}
     if not public_demo and auth_context is not None and auth_context.camera_scope is not None:
         return {"Camera & review": [
             _to_st_page(page, default=page.slug == "live-monitoring")
@@ -106,12 +111,24 @@ def build_navigation(
     if not public_demo and allowed_tool_pages:
         groups["Upload & Process"] = allowed_tool_pages
     groups["Demo Mode (Replay)"] = [_to_st_page(page) for page in DEMO_PAGES]
+    if (
+        not public_demo and auth_context is not None and auth_context.is_authenticated
+        and auth_context.can(Permission.LIVE_OWN_CAMERA)
+    ):
+        groups[GUEST_PAGE.group] = [_to_st_page(GUEST_PAGE)]
     return groups
+
+
+def is_guest(context: AuthContext | None) -> bool:
+    """Whether someone may use the product trial but may not read anything about the site."""
+    return context is not None and context.can(Permission.LIVE_OWN_CAMERA) and not (
+        context.can(Permission.RUNS_READ) or context.can(Permission.EVENTS_READ)
+    )
 
 
 def _register_login_navigation() -> None:
     """Resolve the requested page for this WebSocket without running its script."""
-    pages = [_to_st_page(page) for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES)]
+    pages = [_to_st_page(page) for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES, GUEST_PAGE)]
     st.navigation(pages, position="hidden")
 
 
@@ -135,6 +152,23 @@ def _render_footer() -> None:
             context_value="Public synthetic demo" if public_demo else "Local review",
         )
     )
+
+
+def _run_guest_page(auth_ctx: AuthContext) -> None:
+    """Run the product trial by itself: no sidebar, no repository, and nothing about the site."""
+    current_page = st.navigation(build_navigation(auth_context=auth_ctx), position="hidden")
+    st.html("<style>[data-testid='stSidebar'], [data-testid='stExpandSidebarButton'] {display: none}</style>")
+    with st.container(
+        horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"
+    ):
+        st.caption(f"Guest session · **{auth_ctx.display_name}**", width="content")
+        if st.button("Sign out", key="lumen_dashboard_sign_out"):
+            logout_dashboard_session()
+            st.rerun()
+    current_page.run()
+    st.html(render_footer_html(
+        identity=f"Lumen · v{__version__}", context_label="Mode", context_value="Product trial",
+    ))
 
 
 def main() -> None:
@@ -175,6 +209,9 @@ def main() -> None:
     auth_ctx = enforce_dashboard_auth(settings, on_login_required=_register_login_navigation)
 
     public_demo = settings.is_public_demo
+    if not public_demo and is_guest(auth_ctx):
+        _run_guest_page(auth_ctx)
+        return
     if public_demo:
         _render_public_demo_banner()
 

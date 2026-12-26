@@ -1,7 +1,7 @@
 """Run training from reviews in its own process, and switch models on or back.
 
 Training takes minutes and needs the graphics card, so it must survive page reloads and must never
-run beside live detection. One job runs at a time. Everything stays on this computer.
+run beside live detection or visitors. One job runs at a time. Everything stays on this computer.
 """
 
 from __future__ import annotations
@@ -20,6 +20,12 @@ from typing import Any
 import psutil
 
 from lumen.config import AppConfig, get_settings, load_config
+from lumen.dashboard.inference_resources import (
+    gate,
+    live_running,
+    release_idle_live,
+    training_slot,
+)
 from lumen.dashboard.pipeline_config import (
     MODEL_REPLACEMENTS,
     WINDOWS_SAFETY_CONFIG,
@@ -126,9 +132,14 @@ def start_training(model: str) -> Job:
     """Start one background job."""
     if model not in RECIPES:
         raise ValueError(f"unknown model: {model}")
-    with _start_lock:
+    with gate, _start_lock:
         if running_job() is not None:
             raise ValueError("Another model is already training.")
+        if live_running():
+            raise ValueError("Live detection is running. Stop it before training.")
+        release_idle_live()
+        # From here on the job counts as running. That keeps new visitors out and ends the others;
+        # the job itself waits until their memory is free.
         folder = _jobs_dir() / f"{utcnow():%Y%m%dT%H%M%S%f}-{model}"
         folder.mkdir(parents=True)
         _write(folder / "status.json", {
@@ -215,31 +226,9 @@ def run_job(repository: Repository, model: str, folder: Path | None) -> Job:
         _write(folder / "status.json", status)
 
     try:
-        progress("Checking the current model", 0.01)
-        root = get_settings().usb_model_root.resolve()
-        loaded = resolve_local_checkpoints(
-            load_config(_ROOT / "configs" / WINDOWS_SAFETY_CONFIG), (root, _ROOT)
-        )
-        stage, confidence = _stage(loaded.config, model)
-        report, candidate = learn_from_reviews(
-            repository, model, current=Path(stage.model), confidence=confidence,
-            base=get_settings().data_root / "external/review_base" / model, work=folder,
-            split_file=folder.parent.parent / "split.json", progress=progress,
-        )
-        status["report"] = report.to_dict()
-        if report.better:
-            checkpoint = root / "models" / f"{model}_reviews_{utcnow():%Y%m%dT%H%M%S}.pt"
-            checkpoint.parent.mkdir(exist_ok=True)
-            shutil.copyfile(candidate, checkpoint)
-            status["checkpoint"] = f"models/{checkpoint.name}"
-            progress("Preparing the new model for live speed", 0.93)
-            try:
-                _build_engine(loaded.config, model, checkpoint)
-            except Exception as exc:
-                # Live detection still works with the plain checkpoint, only slower.
-                print(f"No fast engine was built: {exc}", flush=True)
-        status["state"] = "finished"
-        progress(report.reason, 1.0)
+        progress("Waiting for visitors to leave", 0.0)
+        with training_slot():
+            _learn(repository, model, folder, status, progress)
     except Exception as exc:
         status["state"] = "failed"
         progress(str(exc) or type(exc).__name__, status["progress"])
@@ -247,6 +236,38 @@ def run_job(repository: Repository, model: str, folder: Path | None) -> Job:
     finally:
         _clean(folder)
     return read_job(folder)
+
+
+def _learn(
+    repository: Repository, model: str, folder: Path, status: dict[str, Any],
+    progress: Callable[[str, float], None],
+) -> None:
+    """Train, compare, and keep the new model only when it is better."""
+    progress("Checking the current model", 0.01)
+    root = get_settings().usb_model_root.resolve()
+    loaded = resolve_local_checkpoints(
+        load_config(_ROOT / "configs" / WINDOWS_SAFETY_CONFIG), (root, _ROOT)
+    )
+    stage, confidence = _stage(loaded.config, model)
+    report, candidate = learn_from_reviews(
+        repository, model, current=Path(stage.model), confidence=confidence,
+        base=get_settings().data_root / "external/review_base" / model, work=folder,
+        split_file=folder.parent.parent / "split.json", progress=progress,
+    )
+    status["report"] = report.to_dict()
+    if report.better:
+        checkpoint = root / "models" / f"{model}_reviews_{utcnow():%Y%m%dT%H%M%S}.pt"
+        checkpoint.parent.mkdir(exist_ok=True)
+        shutil.copyfile(candidate, checkpoint)
+        status["checkpoint"] = f"models/{checkpoint.name}"
+        progress("Preparing the new model for live speed", 0.93)
+        try:
+            _build_engine(loaded.config, model, checkpoint)
+        except Exception as exc:
+            # Live detection still works with the plain checkpoint, only slower.
+            print(f"No fast engine was built: {exc}", flush=True)
+    status["state"] = "finished"
+    progress(report.reason, 1.0)
 
 
 def _configured(model: str) -> str:

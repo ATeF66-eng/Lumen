@@ -56,10 +56,16 @@ A disabled or temporarily locked administrator does not satisfy step 4. If authe
 
 | Role | Scope |
 |---|---|
-| `viewer` | Read-only access to runs, events, clips, telemetry, zones, analytics, health, redacted runtime settings, and the chat assistant (`assistant:use`). |
-| `operator` | `viewer` permissions plus human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`), and worker names (`workers:read`). |
+| `guest` | Only the Try Lumen page: detection on their own device's camera (`live:own_camera`). No runs, events, media, assistant, settings, or API data. See [Try Lumen](GUEST_EXPERIENCE.md). |
+| `viewer` | Read-only access to runs, events, clips, telemetry, zones, analytics, health, redacted runtime settings, the chat assistant (`assistant:use`), and detection on their own device's camera (`live:own_camera`). Viewers cannot watch the shared live camera. |
+| `reviewer` | Runs, events, evidence, reviews, worker names, the assistant, and live cameras (`live:watch`), limited to the cameras assigned to the account. No Try Lumen page. |
+| `operator` | `viewer` permissions plus the shared live camera (`live:watch`), human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`), and worker names (`workers:read`). |
 | `engineer` | `operator` permissions plus `Upload & Run` (`pipeline:run`), `Draw Zones` (`zones:write`), `Train Models` (`models:manage`), run registration (`runs:write`), and machine telemetry ingestion (`telemetry:write`). |
-| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), the worker register (`workers:write`), and live alerts (`alerts:manage`). |
+| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), the worker register (`workers:write`), live alerts (`alerts:manage`), and visitor detection (`guests:manage`). |
+
+Guests belong to no role group in the code, so a new permission reaches them only when it names them. Roles are stored as text in `users.role`; the `guest` role needed no migration.
+
+`live:watch` guards both live routes (`/_lumen/usb-camera/…` and `/_lumen/live/…`). Live streams and long file downloads check the session again every 10 seconds and stop when access has ended.
 
 Permissions are defined centrally in `src/lumen/auth/rbac.py` (`PERMISSION_REGISTRY`). Self-service password updates and own-session revocation are always scoped to `actor.user_id`; admins cannot modify their own role or disable/demote the last active administrator.
 

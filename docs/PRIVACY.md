@@ -39,6 +39,22 @@ recorded video -> local process -> frames, detections, tracks, features, events
   service.
 - `POST /runs` registers a local run directory; it does not upload video.
 
+### Visitor camera
+
+Signed-in people can run detection on the camera of their own device on the Try Lumen page. Their browser
+sends up to 15 small pictures a second to the computer that runs Lumen, and only that browser gets the result.
+
+- Nothing is stored: no picture, video, detection, event, evidence, training picture, or alert. The pipeline
+  runs in a mode that writes no file at all and refuses to start if its settings would store or send data.
+- Worker tags are not read, and there is no face recognition or sound.
+- Administrators see counts and speeds, never pictures, detections, or names.
+- Guest accounts cannot open any recording, event, evidence, report, or worker data of the site.
+- The camera turns off when the visitor stops, leaves, or hides the page.
+
+The person who shares the camera is responsible for asking others in the picture. A tunnel service that
+publishes Lumen handles the connection, so its terms apply too. Details:
+[Try Lumen](GUEST_EXPERIENCE.md#what-is-sent-kept-and-never-saved).
+
 ### Telegram alerts
 
 Alerts are off until an administrator sets `LUMEN_TELEGRAM_BOT_TOKEN` and connects a chat. Each message

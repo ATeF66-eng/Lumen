@@ -102,22 +102,28 @@ def _serve_evidence(request: Request) -> Response:
             _grants.pop(grant_id, None)
             return Response(status_code=401, headers=PRIVATE_MEDIA_HEADERS)
         asset = grant.assets.get(request.path_params.get("asset_id", ""))
+        permissions = {item.permission for item in grant.assets.values()}
 
-    permission = asset.permission if asset is not None else None
-    if asset is None and request.method == "POST":
-        # Cookie exchange authenticates identity only. Each asset requires its own camera grant.
-        status = media_session_status(grant.session_token, None, check_camera=False)
-    else:
-        status = media_session_status(
-            grant.session_token, permission, camera_id=asset.camera_id if asset else None,
+    def authorize() -> int:
+        if asset is not None:
+            return media_session_status(
+                grant.session_token, asset.permission, camera_id=asset.camera_id
+            )
+        # The cookie only proves who is asking. It needs the permission of at least one asset, and
+        # each asset then checks its own permission and camera.
+        return min(
+            (media_session_status(grant.session_token, item, check_camera=False)
+             for item in permissions), default=403,
         )
+
+    status = authorize()
     if status != 204:
         return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":
         return media_cookie(request, _COOKIE, proof)
     if asset is None:
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
-    return PrivateMediaResponse(asset.path, asset.media_type)
+    return PrivateMediaResponse(asset.path, asset.media_type, authorize)
 
 
 class RetiredEvidenceVideoMiddleware:

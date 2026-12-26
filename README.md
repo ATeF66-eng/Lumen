@@ -681,6 +681,15 @@ Evidence paths are confined to the registered run directory, and null timestamps
 are shown as `n/a`, never filled in. The dashboard does not display identity, intent, or worker
 scores.
 
+### Try Lumen for visitors
+
+Friends and possible customers can try detection with the camera of their own phone or computer. They get a
+`guest` account that opens one page, **Try Lumen**, and nothing about the site: no recordings, events, cameras,
+or settings. Nothing from their camera is stored. One person at a time gets a turn of 10 minutes by default,
+and others wait in a line. Admins follow and pause it in **Settings & Access**.
+
+[Try Lumen](docs/GUEST_EXPERIENCE.md) explains accounts, settings, privacy, measurements, and problems.
+
 ### Deploying the dashboard
 
 To run the authenticated dashboard and API together on one host, see the
@@ -858,6 +867,7 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
 - [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
+- [docs/GUEST_EXPERIENCE.md](docs/GUEST_EXPERIENCE.md) - Try Lumen for visitors: accounts, turns, privacy, and measurements
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - free public demo and container deployment on Render/Fly/Railway

@@ -152,6 +152,36 @@ def live_input_shapes(
     }
 
 
+def load_ready_models(
+    config: AppConfig, report: Callable[[str], None] = lambda _: None,
+) -> tuple[_LiveModels, Detector | None, str]:
+    """Load every model, run each once, and return them with the person checker and a summary."""
+    report("Loading person, pose, phone and PPE models…")
+    models = load_live_models(config)
+    person, pose, phone, ppe = models.person, models.pose, models.phone, models.ppe
+    shapes = live_input_shapes(config)
+    compiled = [use_engine(getattr(models, f.name), shapes[f.name]) for f in fields(models)]
+    warmup_image = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    warmup_input, _, _ = resize_for_inference(warmup_image, config.ingestion.max_inference_width)
+    person.detect(warmup_input, frame_index=0, camera_id="warmup")
+    placeholder = Detection(
+        class_name="person",
+        confidence=1,
+        track_id=1,
+        bbox=(WIDTH / 4, HEIGHT / 4, WIDTH * 3 / 4, HEIGHT * 3 / 4),
+        model=person.model_info,
+    )
+    pose.estimate(warmup_image, detections=[placeholder], frame_index=0, camera_id="warmup")
+    crop = np.zeros((512, 512, 3), dtype=np.uint8)
+    phone.detect(crop, frame_index=0, camera_id="warmup")
+    ppe.detect(crop, frame_index=0, camera_id="warmup")
+    checker = build_person_checker(config.perception.person_check, config.perception.detector)
+    if checker is not None:
+        checker.detect(crop, frame_index=0, camera_id="warmup")
+    runtime = f"TensorRT {sum(compiled)}/4" if any(compiled) else "PyTorch"
+    return models, checker, f"4 models ready · {person.device.upper()} · {runtime}"
+
+
 class CameraRun:
     def __init__(self, notify: Callable[[], None]) -> None:
         self._lock = Lock()
@@ -189,36 +219,10 @@ class CameraRun:
         return self._stop.is_set()
 
     def _models(self, config: AppConfig) -> _LiveModels:
-        self.model_status = "Loading person, pose, phone and PPE models…"
-        models = load_live_models(config)
-        person, pose, phone, ppe = models.person, models.pose, models.phone, models.ppe
-        shapes = live_input_shapes(config)
-        compiled = [use_engine(getattr(models, f.name), shapes[f.name]) for f in fields(models)]
-        warmup_image = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
-        warmup_input, _, _ = resize_for_inference(
-            warmup_image, config.ingestion.max_inference_width
-        )
-        person.detect(warmup_input, frame_index=0, camera_id="warmup")
-        placeholder = Detection(
-            class_name="person",
-            confidence=1,
-            track_id=1,
-            bbox=(WIDTH / 4, HEIGHT / 4, WIDTH * 3 / 4, HEIGHT * 3 / 4),
-            model=person.model_info,
-        )
-        pose.estimate(
-            warmup_image, detections=[placeholder], frame_index=0, camera_id="warmup"
-        )
-        crop = np.zeros((512, 512, 3), dtype=np.uint8)
-        phone.detect(crop, frame_index=0, camera_id="warmup")
-        ppe.detect(crop, frame_index=0, camera_id="warmup")
-        self._person_checker = build_person_checker(
-            config.perception.person_check, config.perception.detector
-        )
-        if self._person_checker is not None:
-            self._person_checker.detect(crop, frame_index=0, camera_id="warmup")
-        runtime = f"TensorRT {sum(compiled)}/4" if any(compiled) else "PyTorch"
-        self.model_status = f"4 models ready · {person.device.upper()} · {runtime}"
+        def report(text: str) -> None:
+            self.model_status = text
+
+        models, self._person_checker, self.model_status = load_ready_models(config, report)
         return models
 
     def start(self, device: CameraDevice) -> None:

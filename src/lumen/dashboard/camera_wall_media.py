@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -16,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, Response, StreamingResponse
 from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from lumen.auth.rbac import Permission
 from lumen.auth.service import AuthConfigError, AuthenticationError
@@ -34,6 +35,8 @@ PRIVATE_MEDIA_HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 _MAX_GRANTS = 4096
+#: A long download is checked again this often, so it ends soon after access is taken away.
+RECHECK_SECONDS = 10.0
 _PROOF_KEY = secrets.token_bytes(32)
 
 
@@ -164,10 +167,13 @@ def _windows_media_response(fd: int, size: int, scope: Scope, media_type: str) -
 
 
 class PrivateMediaResponse(Response):
-    def __init__(self, path: Path, media_type: str) -> None:
+    """Send one private file, and stop part-way when ``authorize`` no longer returns 204."""
+
+    def __init__(self, path: Path, media_type: str, authorize: Callable[[], int]) -> None:
         super().__init__()
         self.path = path
         self.media_type = media_type
+        self.authorize = authorize
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
@@ -175,6 +181,18 @@ class PrivateMediaResponse(Response):
         except OSError:
             await Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)(scope, receive, send)
             return
+        check_at = monotonic() + RECHECK_SECONDS
+        ended = False
+
+        async def send_checked(message: Message) -> None:
+            nonlocal check_at, ended
+            if message["type"] == "http.response.body" and monotonic() >= check_at:
+                if await run_in_threadpool(self.authorize) != 204:
+                    ended = True
+                    raise PermissionError("media access ended")
+                check_at = monotonic() + RECHECK_SECONDS
+            await send(message)
+
         try:
             if os.name == "nt":
                 response = _windows_media_response(fd, info.st_size, scope, self.media_type)
@@ -183,7 +201,11 @@ class PrivateMediaResponse(Response):
                     f"/proc/self/fd/{fd}", stat_result=info,
                     media_type=self.media_type, headers=PRIVATE_MEDIA_HEADERS,
                 )
-            await response(scope, receive, send)
+            await response(scope, receive, send_checked)
+        except BaseException:
+            # Returning early makes the server close the connection without the rest of the file.
+            if not ended:
+                raise
         finally:
             os.close(fd)
 
@@ -247,16 +269,19 @@ def serve_wall_media(request: Request) -> Response:
     if grant is None:
         return Response(status_code=401, headers=PRIVATE_MEDIA_HEADERS)
     run = load_repository().get_run(grant.run_id)
-    status = media_session_status(
-        grant.session_token, camera_id=run.manifest.camera_id if run else None,
-    )
+    camera_id = run.manifest.camera_id if run else None
+
+    def authorize() -> int:
+        return media_session_status(grant.session_token, camera_id=camera_id)
+
+    status = authorize()
     if status != 204:
         return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
     if run is None or _video_path(run, settings.output_dir) != grant.path:
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":
         return media_cookie(request, _COOKIE, proof)
-    return PrivateMediaResponse(grant.path, "video/mp4")
+    return PrivateMediaResponse(grant.path, "video/mp4", authorize)
 
 
 def enable_wall_media_route() -> Route:

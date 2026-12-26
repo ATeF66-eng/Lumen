@@ -1,6 +1,6 @@
 // Theme switch, 3D header scenes, and card tilt. One instance serves every page of the tab.
 // Detection shares this computer's graphics card, so scenes use a small 2D canvas at 30 frames per
-// second and stand still while a live camera is shown, the tab is hidden, or motion is reduced.
+// second and stand still while a camera is on, the tab is hidden, or motion is reduced.
 (() => {
   if (window.lumenEffects) return;
   window.lumenEffects = true;
@@ -96,9 +96,16 @@
     window.lumenScenes(canvas, pen, time, pointer);
   };
 
+  // The visitor camera marks the page while it is on (guest-camera.js). The site camera shows its
+  // canvas once pictures arrive (live-camera.js).
+  const cameraOn = () => root.dataset.lumenCamera === "on"
+    || Boolean(document.querySelector("#lumen-live-camera canvas:not([hidden])"));
+
   let repaint = true, clock = 2.2, last = 0, checked = 0, canvases = [], still = false;
   const frame = (now) => {
-    requestAnimationFrame(frame);
+    // Without motion there is nothing to draw 60 times a second, only a change to notice.
+    if (still) setTimeout(() => requestAnimationFrame(frame), 400);
+    else requestAnimationFrame(frame);
     if (now - last < 32) return;
     const passed = Math.min(now - last, 100) / 1000;
     last = now;
@@ -110,7 +117,9 @@
         repaint = true;
       }
       canvases = found;
-      still = calm.matches || Boolean(document.querySelector("#lumen-live-camera"));
+      still = calm.matches || cameraOn();
+      root.toggleAttribute("data-lumen-still", still);
+      if (still) level();
     }
     if (still && !repaint) return;
     repaint = false;
@@ -130,7 +139,7 @@
     tilted = null;
   };
   document.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse" || calm.matches) return;
+    if (event.pointerType !== "mouse" || still || calm.matches) return;
     pointer = event.clientX / innerWidth - .5;
     const card = event.target.closest?.('[data-testid="stColumn"]:has([data-testid="stMetric"])') ?? null;
     if (card !== tilted) level();
@@ -141,6 +150,7 @@
     card.style.setProperty("--lumen-tilt-x", `${(.5 - (event.clientY - box.y) / box.height) * 10}deg`);
   }, { passive: true });
   document.addEventListener("pointerleave", level);
+  calm.addEventListener?.("change", () => { checked = 0; repaint = true; level(); });
 
   markTheme();
   requestAnimationFrame(frame);

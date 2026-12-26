@@ -9,6 +9,7 @@ import streamlit as st
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission, Role
 from lumen.dashboard.auth import current_dashboard_session_token, enforce_dashboard_auth
+from lumen.dashboard.registry import GUEST_PAGE
 from lumen.dashboard.usb_camera import SAVE_INTERVAL_SECONDS
 from lumen.dashboard.usb_media import issue_usb_media, render_live_player
 from lumen.dashboard.usb_session import CameraSession
@@ -47,7 +48,7 @@ def _preview() -> None:
     account = enforce_dashboard_auth()
     run = _camera_run()
     preview = run.preview
-    if not account.is_authenticated or not account.can(Permission.RUNS_READ):
+    if not account.is_authenticated or not account.can(Permission.LIVE_WATCH):
         st.stop()
     if not account.can_access_camera(preview.camera_id):
         st.caption("No assigned Windows camera is active.")
@@ -123,8 +124,24 @@ def _model_status() -> None:
 
 
 def render_usb_panel(account: AuthContext) -> None:
-    if not account.is_authenticated or not account.can(Permission.RUNS_READ):
+    """Show the site camera to people who may watch it, and point everybody to their own camera."""
+    if not account.is_authenticated:
         return
+    watch, own = account.can(Permission.LIVE_WATCH), account.can(Permission.LIVE_OWN_CAMERA)
+    if watch:
+        _render_shared_camera(account)
+    if own:
+        with st.container(border=True):
+            if not watch:
+                st.subheader("Your camera")
+            st.caption(
+                "Try detection with the camera of this phone or computer. Nothing is recorded and no "
+                "alerts are sent."
+            )
+            st.page_link("app_pages/try_lumen.py", label="Open Try Lumen", icon=GUEST_PAGE.icon)
+
+
+def _render_shared_camera(account: AuthContext) -> None:
     if account.role is Role.ADMIN:
         video, controls = st.columns([3, 2], gap="large")
         with controls, st.container(border=True):

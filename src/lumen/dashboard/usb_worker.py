@@ -9,6 +9,7 @@ from dataclasses import asdict
 from threading import Event, Thread
 from time import monotonic
 
+from lumen.dashboard.inference_resources import hold_live_slot
 from lumen.dashboard.usb_camera import CameraRun
 from lumen.ingestion.usb_camera import CameraDevice
 
@@ -26,6 +27,7 @@ def main() -> None:
     started_run = Event()
     closed = Event()
     run = CameraRun(changed.set)
+    held = []
 
     def read_commands() -> None:
         # Use the raw pipe so interpreter shutdown can interrupt the idle reader.
@@ -34,6 +36,7 @@ def main() -> None:
             closed.set()
             changed.set()
             return
+        held.append(hold_live_slot())
         run.start(CameraDevice(**json.loads(command)))
         started_run.set()
         changed.set()

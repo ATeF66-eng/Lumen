@@ -18,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
+from lumen.auth.rbac import Permission
 from lumen.auth.tokens import hash_token
 from lumen.config import get_settings
 from lumen.dashboard.camera_wall_media import media_cookie, media_session_status, read_media_proof
@@ -79,7 +80,9 @@ def render_live_player(grant: tuple[str, str]) -> None:
 def _authorization(grant: _Grant) -> int:
     if grant.expires_at <= monotonic():
         return 401
-    return media_session_status(grant.session_token, camera_id=grant.camera.preview.camera_id)
+    return media_session_status(
+        grant.session_token, Permission.LIVE_WATCH, camera_id=grant.camera.preview.camera_id
+    )
 
 
 async def _stream(grant: _Grant) -> AsyncIterator[bytes]:

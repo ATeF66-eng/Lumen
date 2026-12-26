@@ -17,6 +17,7 @@ from weakref import WeakKeyDictionary, WeakSet
 
 import streamlit as st
 
+from lumen.auth.rbac import Permission
 from lumen.config import Settings, get_settings
 from lumen.dashboard.data import (
     LatencySummary,
@@ -210,9 +211,30 @@ def _prepare_public_repository(settings: Settings) -> Repository:
 
 
 def load_repository() -> Repository:
-    """Connect to and ping the configured Lumen repository, stopping on failure."""
+    """Return the repository, limited to what the signed-in person may read.
+
+    Someone without any read permission, such as a Guest, is stopped here even if a page forgets
+    to check.
+    """
     from lumen.dashboard.auth import current_auth_context
 
+    context = current_auth_context()
+    if context is not None and not get_settings().is_public_demo and not (
+        context.can(Permission.RUNS_READ) or context.can(Permission.EVENTS_READ)
+    ):
+        st.error("Access denied: this account cannot open site data.", icon=":material/block:")
+        st.stop()
+    repository = connect_repository()
+    if context is None or get_settings().is_public_demo:
+        return repository
+    return repository.scoped_to(context.camera_scope)
+
+
+def connect_repository() -> Repository:
+    """Connect to and ping the configured Lumen repository, stopping on failure.
+
+    Only sign-in uses this directly: accounts share the database with the site's data.
+    """
     settings = get_settings()
     if settings.is_public_demo:
         for attempt in range(2):
@@ -242,8 +264,7 @@ def load_repository() -> Repository:
             icon=":material/error:",
         )
         st.stop()
-    context = current_auth_context()
-    return repository.scoped_to(context.camera_scope) if context is not None else repository
+    return repository
 
 
 def get_run_latency(run: StoredRun) -> LatencySummary:

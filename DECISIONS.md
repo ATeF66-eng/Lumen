@@ -877,3 +877,92 @@ The project owner asked for a livelier dashboard with a dark mode, 3D visuals, a
 - **Motion stops when it could disturb.** Scenes stand still while a live camera is shown, and everything
   stops when the computer asks for reduced motion. Numbers never count up, because a value that is still
   changing would be false.
+
+## D-058 - Visitors use their own camera
+
+- Date: 2026-12-24
+- Status: accepted
+
+The project owner shares Lumen over the internet and wants friends to try live detection with their own
+camera, not to see the owner's.
+
+- **Viewers no longer see the shared camera.** `live:watch` now guards it, for Operators and above. The
+  media route checks it, not only the page.
+- **Nothing is stored.** A visitor's run writes no recording, event, evidence, or alert, and does not look
+  up registered workers. The pictures come from people who are not part of the site.
+- **Pictures travel as ordinary requests.** Every request carries a proof bound to the session, three are
+  under way at once, and old pictures are dropped. This works through a tunnel without extra ports.
+- **One visitor at a time.** Each run is a separate process with its own models and needs about 4 GB of
+  memory. A turn ends after 10 minutes, or 15 seconds after the browser stops sending. Training ends it.
+- **Input is not trusted.** Size and format are checked before a picture is opened, in the separate process.
+
+## D-059 - A Guest role that starts from nothing
+
+- Date: 2026-12-26
+- Status: accepted
+- Changes: D-058
+
+The project owner wants two separate faces: a product trial for visitors and possible customers, and the
+dashboard for the site. Until now visitors needed a Viewer account, which can read recordings and events.
+
+- **Guests are outside every role group.** The Guest role has exactly one permission, `live:own_camera`. A new
+  permission reaches guests only when it names them.
+- **Several locks, not a hidden menu.** Site pages are not registered for guests, every page checks its
+  permission, the repository refuses accounts without a read permission, and the API and media routes check again.
+- **One permission for every live stream.** The network camera stream asked for `runs:read` and now asks for
+  `live:watch`, like the USB camera. Viewers therefore no longer see it. Reviewers keep their assigned cameras
+  and do not get the trial.
+- **Existing accounts stay as they are.** Nobody is changed to Guest automatically, and no migration is needed.
+
+## D-060 - Turns, a waiting line, and who may use the graphics card
+
+- Date: 2026-12-26
+- Status: accepted
+- Changes: D-058
+
+- **The server decides everything about time.** First come, first served, one place per account, a short
+  reservation, and one fixed end that no restart, second tab, or camera change can move.
+- **The camera stays off while someone waits.**
+- **Site camera, then training, then visitors.** Visitors make room within about a second and keep their place.
+  They wait while the site camera runs, unless an administrator allows both.
+- **Locks prove that the memory is free.** Every process with visitor models holds a file lock that the operating
+  system releases when it is gone. Training takes all of them first. This also works for training from the command
+  line and for a second dashboard process.
+- **Limits do not rely on the browser.** Picture rate, size, number of requests, and starts are checked by the
+  server.
+
+A line shared between several dashboard processes was left out: Lumen runs one per computer.
+
+## D-061 - Visitor detection without files, over ordinary requests
+
+- Date: 2026-12-26
+- Status: accepted
+- Changes: D-058
+
+- **The pipeline has a mode that stores nothing.** Before, each run wrote a manifest and a copy of the
+  configuration into a temporary folder, which stayed behind after a crash. The new mode writes no file and refuses
+  to start if anything in its settings would store or send data.
+- **Ordinary requests stay the way to send pictures.** They work through a tunnel without extra ports. WebRTC was
+  not needed at the measured speeds.
+- **Pictures are numbered.** Late ones are dropped, and each result is sent once. Between the processes they
+  travel as plain bytes instead of text, which is a quarter less to copy.
+- **The picture keeps its shape.** Upright phones are no longer put into a wide black frame, so the models see them
+  larger.
+- **Processes stop by themselves first.** They get four seconds and are then ended. They still leave with
+  `os._exit`, because the model libraries can hang while Python shuts down and nothing is left to save.
+- **Decoration rests while a camera is on**, and all motion stops with reduced motion, also when that setting changes
+  while the page is open.
+
+## D-062 - One set of models for several visitors, as an option
+
+- Date: 2026-12-26
+- Status: accepted, off by default
+
+`LUMEN_GUEST_INFERENCE_MODE=shared` keeps one process with one set of models. Each visitor has own pictures,
+tracking, and events. One thread makes every model call, because the model libraries keep state between calls, and
+visitors take turns.
+
+Three visitors at 12 pictures a second needed 3.6 GB, as much as one visitor alone. All results in the test carried
+the right visitor's mark. It stays off because the owner asked for proof first, and because all visitors' pictures
+are then opened in one process. Before turning it on for the public, test it with real phones for several hours.
+If it fails twice in a row, Lumen goes back to separate processes.

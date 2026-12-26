@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
+from lumen.auth.rbac import Permission
 from lumen.auth.tokens import hash_token
 from lumen.config import get_settings
 from lumen.dashboard.camera_wall_media import media_cookie, media_session_status, read_media_proof
@@ -98,7 +99,9 @@ def issue_live_media(session_token: str) -> tuple[str, str] | None:
 def _authorization(grant: Grant | None) -> int:
     if grant is None or grant.expires_at <= monotonic():
         return 401
-    return media_session_status(grant.session_token, camera_id=grant.camera_id)
+    return media_session_status(
+        grant.session_token, permission=Permission.LIVE_WATCH, camera_id=grant.camera_id
+    )
 
 
 async def serve_live_media(request: Request) -> Response:

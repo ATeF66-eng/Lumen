@@ -255,7 +255,7 @@ def startup_check_cmd() -> None:
 @auth_app.command("create-user")
 def create_user_cmd(
     username: Annotated[str, typer.Option("--username", help="Unique username.")],
-    role: Annotated[str, typer.Option("--role", help="Role: viewer, operator, engineer, or admin.")] = "viewer",
+    role: Annotated[str, typer.Option("--role", help="Role: guest, viewer, reviewer, operator, engineer, or admin.")] = "viewer",
     display_name: Annotated[str, typer.Option("--display-name", help="Display name.")] = "",
     email: Annotated[str | None, typer.Option("--email", help="Optional unique email address.")] = None,
     password_file: Annotated[

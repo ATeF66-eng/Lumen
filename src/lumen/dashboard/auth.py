@@ -26,7 +26,7 @@ from lumen.auth.service import AuthConfigError, AuthenticationError, AuthService
 from lumen.auth.startup import AuthStartupError, ensure_auth_startup
 from lumen.config import Settings, get_settings
 from lumen.dashboard.components import render_page_header
-from lumen.dashboard.runtime import load_repository
+from lumen.dashboard.runtime import connect_repository
 from lumen.storage.db import Database
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ def get_dashboard_auth_service(settings: Settings | None = None) -> AuthService 
         db = _open_auth_database(resolved.effective_auth_database_url, read_only=False)
         return AuthService(db, resolved)
 
-    repository = load_repository()
+    repository = connect_repository()
     return AuthService(repository.database, resolved)
 
 
@@ -124,7 +124,7 @@ def _is_user_auth_active(settings: Settings, auth_service: AuthService | None) -
 
 
 def _render_user_login_form(auth_service: AuthService, *, notice: str | None = None) -> None:
-    render_page_header("Lumen", "Sign in with your Lumen operator account.")
+    render_page_header("Lumen", "Sign in with your Lumen account.")
     if notice:
         st.warning(notice, icon=":material/lock:")
     username = st.text_input("Username or email", key=_AUTH_SIGN_IN_USER_KEY)

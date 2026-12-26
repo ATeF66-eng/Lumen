@@ -12,7 +12,7 @@ which enables head blur.
 
 1. Stage YOLO weights outside the checkout. For local review, copy `/app/yolo11n.pt` and `/app/yolo11n-pose.pt` from the Dashboard container with `docker cp` and compare the host and container SHA-256 hashes.
 2. Leave scrcpy running as the V4L2 producer. Stop any other capture client before starting the worker. Use an HTTPS review origin and a private host interface reachable by the Dashboard container.
-3. Set `LUMEN_DASHBOARD_LIVE_STREAM_ENABLED=true` and `LUMEN_LIVE_STREAM_UPSTREAM_URL` on the Dashboard. Provide the same random `LUMEN_LIVE_STREAM_UPSTREAM_TOKEN` to the Dashboard and worker from protected local configuration. Open **Live Monitoring** using an account with `runs:read`.
+3. Set `LUMEN_DASHBOARD_LIVE_STREAM_ENABLED=true` and `LUMEN_LIVE_STREAM_UPSTREAM_URL` on the Dashboard. Provide the same random `LUMEN_LIVE_STREAM_UPSTREAM_TOKEN` to the Dashboard and worker from protected local configuration. Open **Live Monitoring** using an account with `live:watch` (Operator and above, or a Reviewer with that camera).
 4. Start the worker with the host environment and local weights.
 
    ```bash

@@ -15,6 +15,7 @@ import numpy as np
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Role
+from lumen.dashboard.inference_resources import gate, register_live_session
 from lumen.dashboard.model_training import running_job
 from lumen.dashboard.usb_camera import LiveDetection
 from lumen.ingestion.latest_frame import LatestFrameBuffer
@@ -45,10 +46,13 @@ class CameraSession:
         self.has_video = False
         self.stopping = False
         self.running = False
+        register_live_session(self)
 
     def prepare(self, account: AuthContext) -> None:
         if not account.is_authenticated or account.role is not Role.ADMIN:
             raise PermissionError("Camera controls are available to Admin.")
+        if running_job() is not None:
+            return
         with self._lock:
             if self._worker is None:
                 try:
@@ -103,6 +107,13 @@ class CameraSession:
         self._idle_timer.start()
         return worker
 
+    def release_idle(self) -> None:
+        """Unload models that only wait for a start."""
+        with self._lock:
+            worker = self._worker
+        if worker is not None:
+            self._release_idle(worker)
+
     def _release_idle(self, worker: subprocess.Popen[str]) -> None:
         with self._lock:
             if worker is self._worker and not self.running:
@@ -115,7 +126,8 @@ class CameraSession:
     def start(self, account: AuthContext, device: CameraDevice) -> None:
         if not account.is_authenticated or account.role is not Role.ADMIN:
             raise PermissionError("Camera controls are available to Admin.")
-        with self._lock:
+        # Visitors make room by themselves within a second. Monitoring never waits for them.
+        with gate, self._lock:
             if self.running:
                 raise ValueError("A camera test is already running.")
             if running_job() is not None:

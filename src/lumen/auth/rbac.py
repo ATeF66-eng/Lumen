@@ -9,6 +9,8 @@ from enum import StrEnum
 class Role(StrEnum):
     """Canonical Lumen user roles."""
 
+    #: Outside visitors. They get only what a permission below grants to them by name.
+    GUEST = "guest"
     VIEWER = "viewer"
     REVIEWER = "reviewer"
     OPERATOR = "operator"
@@ -21,6 +23,9 @@ class Permission(StrEnum):
 
     RUNS_READ = "runs:read"
     RUNS_WRITE = "runs:write"
+    LIVE_WATCH = "live:watch"
+    LIVE_OWN_CAMERA = "live:own_camera"
+    GUESTS_MANAGE = "guests:manage"
     EVENTS_READ = "events:read"
     EVENTS_REVIEW = "events:review"
     NOTIFICATIONS_DISPATCH = "notifications:dispatch"
@@ -55,7 +60,8 @@ class PermissionSpec:
     dashboard_actions: tuple[str, ...]
 
 
-_ALL_ROLES = frozenset({Role.VIEWER, Role.OPERATOR, Role.ENGINEER, Role.ADMIN})
+# Staff only. Guests are never part of a group, so a new permission cannot reach them by accident.
+_STAFF = frozenset({Role.VIEWER, Role.OPERATOR, Role.ENGINEER, Role.ADMIN})
 _OPERATOR_UP = frozenset({Role.OPERATOR, Role.ENGINEER, Role.ADMIN})
 _ENGINEER_UP = frozenset({Role.ENGINEER, Role.ADMIN})
 _ADMIN_ONLY = frozenset({Role.ADMIN})
@@ -64,8 +70,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.RUNS_READ,
         description="Read persisted pipeline runs, detections, features, analytics, and health.",
-        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
-        api_operations=("GET /runs", "GET /runs/{run_id}", "GET /_lumen/live/{grant_id}"),
+        allowed_roles=_STAFF | {Role.REVIEWER},
+        api_operations=(
+            "GET /runs",
+            "GET /runs/{run_id}",
+            "GET /_lumen/camera-wall/{grant_id}",
+            "GET /_lumen/evidence/{grant_id}/{asset_id} (recordings)",
+        ),
         dashboard_actions=(
             "View Overview",
             "View Live Monitoring",
@@ -89,14 +100,36 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         dashboard_actions=(),
     ),
     PermissionSpec(
+        permission=Permission.LIVE_WATCH,
+        description="Watch the site's live cameras. Reviewers see only their assigned cameras.",
+        allowed_roles=_OPERATOR_UP | {Role.REVIEWER},
+        api_operations=("GET /_lumen/usb-camera/{grant_id}", "GET /_lumen/live/{grant_id}"),
+        dashboard_actions=("Watch the shared cameras on Live Monitoring",),
+    ),
+    PermissionSpec(
+        permission=Permission.LIVE_OWN_CAMERA,
+        description="Run detection on the camera of one's own device, without storing anything.",
+        allowed_roles=_STAFF | {Role.GUEST},
+        api_operations=("POST /_lumen/guest-camera/{grant_id}",),
+        dashboard_actions=("Access Try Lumen page",),
+    ),
+    PermissionSpec(
+        permission=Permission.GUESTS_MANAGE,
+        description="Pause visitor detection, end turns, and change its limits. Never shows pictures.",
+        allowed_roles=_ADMIN_ONLY,
+        api_operations=(),
+        dashboard_actions=("Manage visitor detection on Settings & Access",),
+    ),
+    PermissionSpec(
         permission=Permission.EVENTS_READ,
         description="Read candidate events, evidence clips, keyframes, and review audit logs.",
-        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
+        allowed_roles=_STAFF | {Role.REVIEWER},
         api_operations=(
             "GET /events",
             "GET /events/{event_id}",
             "GET /events/{event_id}/audit",
             "GET /clips/{clip_id}",
+            "GET /_lumen/evidence/{grant_id}/{asset_id} (evidence)",
         ),
         dashboard_actions=("View Events & Review", "View Demo Alert Center"),
     ),
@@ -138,7 +171,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.ZONES_READ,
         description="Read configured zone polygons and workstation profiles.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_STAFF,
         api_operations=(),
         dashboard_actions=("View Zones & Workstations",),
     ),
@@ -152,7 +185,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.TELEMETRY_READ,
         description="Read ingested machine-state telemetry records.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_STAFF,
         api_operations=("GET /telemetry/machine-states",),
         dashboard_actions=(),
     ),
@@ -166,7 +199,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.SETTINGS_READ,
         description="View redacted runtime settings, privacy defaults, and event audit logs.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_STAFF,
         api_operations=(),
         dashboard_actions=("View Settings & Access (read-only runtime and event audit)",),
     ),
@@ -207,7 +240,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.API_KEYS_READ_SELF,
         description="View metadata for the authenticated user's own API keys.",
-        allowed_roles=_ALL_ROLES,
+        allowed_roles=_STAFF,
         api_operations=("GET /auth/api-keys",),
         dashboard_actions=(),
     ),
@@ -239,7 +272,7 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     PermissionSpec(
         permission=Permission.ASSISTANT_USE,
         description="Ask the assistant. Questions and event details go to the configured AI service.",
-        allowed_roles=_ALL_ROLES | {Role.REVIEWER},
+        allowed_roles=_STAFF | {Role.REVIEWER},
         api_operations=(),
         dashboard_actions=("Access Assistant page",),
     ),
