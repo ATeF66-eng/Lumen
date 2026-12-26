@@ -6,10 +6,11 @@ from lumen.spatial.models import (
     SpatialQuery,
     SpatialResult,
     SpatialSummary,
+    ZoneShape,
 )
 from lumen.spatial.reader import SpatialReader, authorized_spatial_reader
 
 __all__ = [
     "RunCapabilities", "SpatialMode", "SpatialQuery", "SpatialReader", "SpatialResult", "SpatialSummary",
-    "authorized_spatial_reader",
+    "ZoneShape", "authorized_spatial_reader",
 ]

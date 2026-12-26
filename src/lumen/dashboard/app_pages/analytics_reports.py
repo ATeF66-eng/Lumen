@@ -45,6 +45,7 @@ from lumen.dashboard.runtime import (
     load_repository,
     render_run_selector,
 )
+from lumen.dashboard.spatial_map import render_spatial_panel
 from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS
 from lumen.eval import evaluate_reviews, export_review_training, render_review_table
 from lumen.eval.review_training import new_export_dir
@@ -140,6 +141,7 @@ def render() -> None:
         empty_state("No analyses available", "Analytics appear after a recording is processed.")
         return
     _render_analytics(repository, runs)
+    render_spatial_panel()
     _render_training_export(repository, auth_ctx)
 
 

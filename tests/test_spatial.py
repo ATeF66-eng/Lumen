@@ -179,7 +179,15 @@ def test_only_the_asked_and_trusted_time_counts() -> None:
     data = collect(standing(20, (1, 20, 100)), time_filter=wanted)
     assert data.observed_s == pytest.approx(5.95 - 2)
     assert data.excluded_seconds == pytest.approx({"camera_moved": 1.0, "camera_unsteady": 1.0})
+    # Pictures at 2.2 to 3.8 and at 6.0 to 8.0 seconds. The others were not asked for or not trusted.
+    assert data.pictures == 9 + 11
     assert [(round(first, 2), last) for _, first, last in data.intervals] == [(2.05, 4.0), (6.0, 8.0)]
+
+
+def test_what_was_left_out_belongs_to_the_asked_time() -> None:
+    pictures = [(index * 0.5, [(None, at(20, 100)), (1, at(20, 100)), (1, at(20, 100))]) for index in range(21)]
+    data = collect(pictures, time_filter=TimeFilter((0.0, 2.0)))
+    assert (data.pictures, sum(data.excluded.values())) == (5, 10)
 
 
 def test_memory_stays_small_with_many_interruptions(monkeypatch) -> None:

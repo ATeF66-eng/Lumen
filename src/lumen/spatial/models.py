@@ -108,6 +108,14 @@ class ZoneValue(_SpatialModel):
     value: float | None
 
 
+class ZoneShape(_SpatialModel):
+    """The outline of a zone in native pixels, in the order of :attr:`SpatialResult.zones`."""
+
+    zone_id: str
+    name: str
+    polygon: tuple[tuple[float, float], ...]
+
+
 class ValidInterval(_SpatialModel):
     """Observed time. Seconds count from the start of the run."""
 

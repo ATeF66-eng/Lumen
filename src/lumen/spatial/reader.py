@@ -44,6 +44,7 @@ from lumen.spatial.models import (
     SpatialResult,
     SpatialSummary,
     ValidInterval,
+    ZoneShape,
     ZoneValue,
 )
 from lumen.storage import EventFilter, Repository, StoredRun
@@ -226,6 +227,14 @@ class SpatialReader:
                 SpatialMode.CONFIRMED_EVENTS: run.problems, SpatialMode.UNREVIEWED_EVENTS: run.problems,
                 SpatialMode.EVENT_RATE: rate, SpatialMode.NEAR_MISSES: ("no_validated_source",),
             },
+        )
+
+    def zone_shapes(self, run_id: str) -> tuple[ZoneShape, ...]:
+        """Return the outlines of the zones a run provably used, for drawing."""
+        stored = self._repository.get_run(run_id)
+        zones = None if stored is None else _zones(_checked(stored, True))[0]
+        return () if zones is None else tuple(
+            ZoneShape(zone_id=zone.id, name=zone.name, polygon=tuple(zone.polygon)) for zone in zones.zones
         )
 
     # ---------- Answers ----------

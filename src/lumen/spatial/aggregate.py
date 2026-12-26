@@ -133,7 +133,7 @@ class SpatialAccumulator:
             for zone in (zones.zones if zones else ())
         }
         self.observed_s = self.person_s = self.missing_s = 0.0
-        self.pictures = self.positions = self.interval_count = 0
+        self.pictures = self.positions = self._outside = self.interval_count = 0
         #: (run, start, end) in run seconds. Only the first ones are kept.
         self.intervals: list[tuple[str, float, float]] = []
         self.excluded_seconds: Counter[str] = Counter()
@@ -156,28 +156,30 @@ class SpatialAccumulator:
 
     def add(self, time_s: float, people: Iterable[tuple[int | None, Box]]) -> None:
         """Add the people of one picture."""
+        # Only what lies in the asked and trusted time is reported.
+        usable = self._filter.usable(time_s)
         if self._last is not None:
             if time_s <= self._last:
-                self.excluded["repeated_or_backward_picture", "pictures"] += 1
+                self.excluded["repeated_or_backward_picture", "pictures"] += usable
                 return
             self._credit(self._last, time_s)
-        self.pictures += 1
+        self.pictures += usable
         self._last = time_s
         self._cells, self._zone_counts, self._people = Counter(), Counter(), 0
         counted: set[int] = set()
-        usable = self._filter.usable(time_s)
         for track, box in people:
             if track is None:
-                self.excluded["person_without_track", "positions"] += 1
+                self.excluded["person_without_track", "positions"] += usable
                 continue
             if track in counted:
-                self.excluded["track_twice_in_one_picture", "positions"] += 1
+                self.excluded["track_twice_in_one_picture", "positions"] += usable
                 continue
             foot = foot_point(box)
             place = self.grid.place(*foot)
             self.positions += 1
             if place is None:
-                self.excluded["position_outside_picture", "positions"] += 1
+                self._outside += 1
+                self.excluded["position_outside_picture", "positions"] += usable
                 continue
             counted.add(track)
             self._people += 1
@@ -208,8 +210,7 @@ class SpatialAccumulator:
     @property
     def size_mismatch(self) -> bool:
         """Whether too many positions lie outside for the stored picture size to be right."""
-        outside = self.excluded["position_outside_picture", "positions"]
-        return outside > MAX_OUTSIDE_SHARE * max(1, self.positions)
+        return self._outside > MAX_OUTSIDE_SHARE * max(1, self.positions)
 
     def _credit(self, start: float, end: float) -> None:
         parts, lost = self._filter.split(start, end)
