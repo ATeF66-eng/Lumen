@@ -49,6 +49,7 @@ from lumen.dashboard.styling import (  # noqa: E402
     inject_global_styles,
     render_footer_html,
 )
+from lumen.dashboard.tour import render_tour, render_tour_start  # noqa: E402
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL  # noqa: E402
 
 __all__ = ["build_navigation", "dashboard_password_matches", "main"]
@@ -224,6 +225,7 @@ def main() -> None:
         titles = {page.title for pages in groups.values() for page in pages if page.visibility == "visible"}
         menu = [page for page in (*PAGES, *TOOL_PAGES, *DEMO_PAGES, GUEST_PAGE) if page.title in titles]
         render_palette(auth_ctx, menu)
+        render_tour(auth_ctx, menu, next((page.slug for page in menu if page.title == current_page.title), ""))
 
     repository = load_repository()
     with st.sidebar:
@@ -242,6 +244,8 @@ def main() -> None:
         )
         runs = repository.list_runs(limit=200)
         st.caption(f"Persisted runs: {len(runs)}")
+        if not public_demo:
+            render_tour_start(auth_ctx, menu)
         if auth_ctx.is_authenticated:
             st.divider()
             st.caption(

@@ -26,6 +26,7 @@ from lumen.dashboard.data import (
     scoped_events,
 )
 from lumen.dashboard.illustrations import illustration
+from lumen.dashboard.overview_layout import render_cards
 from lumen.dashboard.runtime import load_repository
 from lumen.schemas import Event, ReviewStatus
 
@@ -104,47 +105,52 @@ def render() -> None:
             if can_inspect and st.button("Open Events & Review", key="overview_review_cta"):
                 _open_review()
 
-    kpi_row(
-        (
-            KpiCard("Pending review", pending),
-            KpiCard(
-                "Reviewed outcomes",
-                confirmed + dismissed + uncertain,
-                context=f"Confirmed: {confirmed} · Dismissed: {dismissed} · Uncertain: {uncertain}",
+    def numbers() -> None:
+        kpi_row(
+            (
+                KpiCard("Pending review", pending),
+                KpiCard(
+                    "Reviewed outcomes",
+                    confirmed + dismissed + uncertain,
+                    context=f"Confirmed: {confirmed} · Dismissed: {dismissed} · Uncertain: {uncertain}",
+                ),
+                KpiCard(
+                    "Illustrative sources" if public_demo else "Recorded video sources analyzed",
+                    len(cameras),
+                    context=f"Distinct sources across {len(scope)} recent analyses.",
+                ),
             ),
-            KpiCard(
-                "Illustrative sources" if public_demo else "Recorded video sources analyzed",
-                len(cameras),
-                context=f"Distinct sources across {len(scope)} recent analyses.",
-            ),
-        ),
-        key_prefix="overview_kpi",
-    )
+            key_prefix="overview_kpi",
+        )
 
-    if candidates:
-        with panel("Needs attention", key="overview_recent_events_panel"):
-            runs_by_id = {run.manifest.run_id: run for run in runs}
-            locations = {}
-            rows = []
-            for event in candidates:
-                if event.run_id not in locations:
-                    run = runs_by_id.get(event.run_id) or repository.get_run(event.run_id)
-                    locations[event.run_id] = run_location_names(run) if run is not None else None
-                rows.append(observation_row(event, locations[event.run_id]))
+    def attention() -> None:
+        if candidates:
+            with panel("Needs attention", key="overview_recent_events_panel"):
+                runs_by_id = {run.manifest.run_id: run for run in runs}
+                locations = {}
+                rows = []
+                for event in candidates:
+                    if event.run_id not in locations:
+                        run = runs_by_id.get(event.run_id) or repository.get_run(event.run_id)
+                        locations[event.run_id] = run_location_names(run) if run is not None else None
+                    rows.append(observation_row(event, locations[event.run_id]))
+                data_table(
+                    pd.DataFrame(rows),
+                    key="overview_recent_events_table",
+                    alt="Recent observations awaiting review",
+                    wrap=True,
+                )
+
+    def recent() -> None:
+        with st.expander("Recent analyses", expanded=False):
+            st.caption("Event counts reflect what each run emitted. Filter by run in Events & Review.")
             data_table(
-                pd.DataFrame(rows),
-                key="overview_recent_events_table",
-                alt="Recent observations awaiting review",
-                wrap=True,
+                pd.DataFrame(run_overview_rows(scope)) if scope else None,
+                key="overview_runs_table",
+                alt="Recent Lumen pipeline runs",
             )
 
-    with st.expander("Recent analyses", expanded=False):
-        st.caption("Event counts reflect what each run emitted. Filter by run in Events & Review.")
-        data_table(
-            pd.DataFrame(run_overview_rows(scope)) if scope else None,
-            key="overview_runs_table",
-            alt="Recent Lumen pipeline runs",
-        )
+    render_cards(auth, {"numbers": numbers, "attention": attention, "recent": recent})
 
 
 if __name__ == "__main__":

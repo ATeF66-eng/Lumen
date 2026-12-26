@@ -75,6 +75,28 @@
     root.style.setProperty("--lumen-reveal-y", `${box.y + box.height / 2}px`);
     document.startViewTransition(() => chooseInMenu(theme));
   };
+  // ---------- Focus after a redraw ----------
+  // Streamlit draws a moved row or the next step of the tour anew, which drops the focus or leaves it on another row. For two
+  // seconds, give it back to the button that does the same, or to its neighbor when that one is at an end.
+  const ours = (element) => element?.closest?.('[class*="st-key-overview_layout_row_"], .st-key-lumen_tour_card');
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest?.("button");
+    if (!button || !ours(button)) return;
+    const key = button.closest('[class*="st-key-overview_layout_"], [class*="st-key-lumen_tour_"]').className.match(/st-key-(\w+)/)[1];
+    const other = key.includes("_up_") ? key.replace("_up_", "_down_") : key.replace("_down_", "_up_");
+    const wanted = [...new Set([key, other, ...(key.startsWith("lumen_tour_") ? ["lumen_tour_next"] : [])])];
+    let wentOn = false;
+    for (const name of ["pointerdown", "keydown"]) document.addEventListener(name, () => { wentOn = true; }, { once: true });
+    for (let tries = 0; tries < 40 && !wentOn; tries += 1) {
+      await wait(50);
+      const now = document.activeElement;
+      // Somebody went on elsewhere, so leave them alone.
+      if (now && now !== document.body && !ours(now)) return;
+      const found = wanted.map((name) => document.querySelector(`.st-key-${name} button:not(:disabled)`)).find(Boolean);
+      if (found && found !== now) found.focus({ preventScroll: true });
+    }
+  });
+
   // ---------- Search dialog ----------
   // Streamlit opens and closes it. This adds the arrow keys, Enter for the first result, and gives the focus back.
   const hits = () => [...document.querySelectorAll('[class*="st-key-lumen_palette_hit_"] button')];
