@@ -228,7 +228,7 @@ def test_leaked_images_are_left_out() -> None:
         "every_image_was_seen_in_training",)
 
 
-def reviewed(repository, root: Path, index: int, *, video=None, reason=DismissalReason.TABLET) -> None:
+def reviewed(repository, root: Path, index: int, *, video=None, reason=DismissalReason.TABLET, **more) -> None:
     """Store a recording with one reviewed phone event and its own picture."""
     run_id, folder = f"run-{index}", root / f"run-{index}"
     (folder / "keyframes").mkdir(parents=True)
@@ -236,7 +236,7 @@ def reviewed(repository, root: Path, index: int, *, video=None, reason=Dismissal
     (folder / "detections.jsonl").write_text(
         "".join(record.model_dump_json() + "\n" for record in PHONE_FRAME), encoding="utf-8")
     stored = event(EventType.POSSIBLE_PHONE_USE).model_copy(update={"event_id": f"evt-{index}", "run_id": run_id})
-    manifest = make_manifest(run_id=run_id).model_copy(update={"video_path": video or f"clip-{index}.mp4"})
+    manifest = make_manifest(run_id=run_id).model_copy(update={"video_path": video or f"clip-{index}.mp4", **more})
     repository.save_run(manifest, folder, events=[stored])
     repository.review_event(f"evt-{index}", ReviewStatus.DISMISSED, note="x", dismissal_reason=reason)
 

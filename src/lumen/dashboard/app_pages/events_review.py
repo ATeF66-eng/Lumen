@@ -45,6 +45,7 @@ from lumen.dashboard.data import (
 )
 from lumen.dashboard.evidence_media import render_evidence_media
 from lumen.dashboard.illustrations import illustration
+from lumen.dashboard.needs_review import choose_queue, render_needs_review
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.review_reasons import (
     REASON_LABELS,
@@ -537,6 +538,8 @@ def render() -> None:
         )
         return
 
+    suggested = not public_demo and choose_queue()
+
     linked_event = None
     target = st.session_state.pop(OVERVIEW_REVIEW_TARGET_KEY, None)
     if target is not None:
@@ -564,6 +567,13 @@ def render() -> None:
     flash = st.session_state.pop(_FLASH_KEY, None)
     if not public_demo and flash:
         st.success(flash, icon=":material/check_circle:")
+
+    if suggested:
+        render_needs_review(repository, auth, lambda event, run: _render_event_detail(
+            repository, event, run, run_location_names(run),
+            can_review=auth.can(Permission.EVENTS_REVIEW), role=auth.role,
+        ))
+        return
 
     selected_run = render_run_selector(runs, key=_RUN_SELECTOR, label="Analysis to review")
     if selected_run is None:

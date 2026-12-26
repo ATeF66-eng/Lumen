@@ -31,7 +31,7 @@ from lumen.schemas import (
     TrainingFrame,
     utcnow,
 )
-from lumen.storage import EventFilter, Repository
+from lumen.storage import EventFilter, Repository, StoredRun
 
 PHONE_NAMES = frozenset({"phone", "cell phone"})
 MODEL_CLASSES: dict[str, tuple[str, ...]] = {
@@ -84,6 +84,18 @@ class ReviewTrainingResult:
         lines += [f"Left out, {reason}: {count}" for reason, count in sorted(self.skipped.items())]
         lines.append(f"Folder: {self.out_dir}" if self.out_dir else "No training images to write.")
         return "\n".join(lines)
+
+
+class ExportGate:
+    """Decide what an export may use besides the review itself. Return a reason to leave something out."""
+
+    def event(self, event: Event, run: StoredRun) -> str | None:
+        """Judge a reviewed event before its images are read."""
+        return None
+
+    def picture(self, model: str, image: np.ndarray) -> str | None:
+        """Judge the picture a model would learn from."""
+        return None
 
 
 def new_export_dir(output_dir: Path) -> Path:
@@ -286,9 +298,15 @@ def _inside(root: Path, relative: str) -> Path | None:
     return path if path.is_relative_to(root.resolve()) and path.is_file() else None
 
 
-def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrainingResult:
-    """Write one folder per model with images, YOLO labels, and a list of their origins."""
-    if out_dir.exists():
+def export_review_training(
+    repository: Repository, out_dir: Path | None, *, gate: ExportGate | None = None
+) -> ReviewTrainingResult:
+    """Write one folder per model with images, YOLO labels, and a list of their origins.
+
+    Without a folder the images are only counted. ``gate`` can leave more out, never let more in.
+    """
+    gate = gate or ExportGate()
+    if out_dir is not None and out_dir.exists():
         raise ValueError(f"export folder already exists: {out_dir}")
     images: Counter[str] = Counter()
     skipped: Counter[str] = Counter()
@@ -316,6 +334,8 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
             detections = _read_detections(source, {frame.frame_index for _, frame in items})
             for event, frame in items:
                 try:
+                    if (problem := gate.event(event, run)) is not None:
+                        raise _Skip(problem)
                     path = _inside(run.output_dir, frame.path)
                     image = cv2.imread(str(path)) if path is not None else None
                     if image is None:
@@ -323,8 +343,14 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
                     size = (image.shape[1], image.shape[0])
                     sample = _sample(event, detections[frame.frame_index], size)
                     label = _label_lines(sample)
+                    crop = sample.crop(image)
+                    if (problem := gate.picture(sample.model, crop)) is not None:
+                        raise _Skip(problem)
                 except _Skip as reason:
                     skipped[str(reason)] += 1
+                    continue
+                if out_dir is None:
+                    images[sample.model] += 1
                     continue
                 name = f"{event.event_id}_{frame.frame_index:08d}"
                 folder = out_dir / sample.model
@@ -332,7 +358,7 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
                     (folder / part).mkdir(parents=True, exist_ok=True)
                 target = folder / "images" / f"{name}.jpg"
                 if not cv2.imwrite(
-                    str(target), sample.crop(image), [cv2.IMWRITE_JPEG_QUALITY, 95]
+                    str(target), crop, [cv2.IMWRITE_JPEG_QUALITY, 95]
                 ):
                     raise OSError(f"could not write training image: {target}")
                 (folder / "labels" / f"{name}.txt").write_text(label, encoding="utf-8")
@@ -346,7 +372,7 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
                     "run_id": run_id,
                     "camera_id": event.camera_id,
                 })
-        if rows:
+        if rows and out_dir is not None:
             with (out_dir / "samples.csv").open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
                 writer.writeheader()
@@ -357,6 +383,7 @@ def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrain
             )
     except BaseException:
         # The folder did not exist before this call, so a partial export is ours to remove.
-        shutil.rmtree(out_dir, ignore_errors=True)
+        if out_dir is not None:
+            shutil.rmtree(out_dir, ignore_errors=True)
         raise
     return ReviewTrainingResult(out_dir if rows else None, dict(images), dict(skipped))

@@ -48,7 +48,8 @@ from lumen.eval.bench import run_bench, write_bench_report
 from lumen.eval.component_tracking import track_component
 from lumen.eval.panel_detector import track_detected_panel
 from lumen.eval.pick_and_place import evaluate_component_track, evaluate_pick_and_place
-from lumen.eval.review_training import export_review_training, new_export_dir
+from lumen.eval.review_eligibility import export_for_training, read_sides
+from lumen.eval.review_training import new_export_dir
 from lumen.eval.work_pause_review import save_work_pause_review
 from lumen.eval.work_pause_video import render_work_pause_replay
 from lumen.eval.work_pauses import BenchPauseConfig, BenchPauseLabels, replay_bench_pauses
@@ -1479,8 +1480,11 @@ def data_export_reviews(
     try:
         repository = Repository.from_url(database_url or settings.effective_database_url)
         repository.initialize()
-        result = export_review_training(
-            repository, out or new_export_dir(settings.effective_output_dir)
+        output = settings.effective_output_dir
+        result = export_for_training(
+            repository, out or new_export_dir(output),
+            sides=read_sides(output / "review-training/split.json"),
+            base=settings.data_root / "external/review_base", cache=output / "model-comparisons",
         )
     except (StorageError, ValueError, OSError) as exc:
         _fail(str(exc))

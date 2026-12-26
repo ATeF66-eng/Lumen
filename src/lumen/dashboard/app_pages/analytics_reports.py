@@ -47,7 +47,8 @@ from lumen.dashboard.runtime import (
 )
 from lumen.dashboard.spatial_map import render_spatial_panel
 from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS
-from lumen.eval import evaluate_reviews, export_review_training, render_review_table
+from lumen.eval import evaluate_reviews, render_review_table
+from lumen.eval.review_eligibility import export_for_training, read_sides
 from lumen.eval.review_training import new_export_dir
 from lumen.schemas import EventType, ReviewStatus
 from lumen.storage import Repository, StorageError, StoredRun
@@ -88,8 +89,12 @@ def _render_training_export(repository: Repository, auth_ctx: AuthContext) -> No
         try:
             require_backend_permission(auth_ctx, Permission.PIPELINE_RUN)
             with st.spinner("Preparing images"):
-                result = export_review_training(
-                    repository, new_export_dir(get_settings().effective_output_dir)
+                settings = get_settings()
+                output = settings.effective_output_dir
+                result = export_for_training(
+                    repository, new_export_dir(output),
+                    sides=read_sides(output / "review-training/split.json"),
+                    base=settings.data_root / "external/review_base", cache=output / "model-comparisons",
                 )
             auth_service = get_dashboard_auth_service() if auth_ctx.is_authenticated else None
             if auth_service is not None and not auth_service.read_only:

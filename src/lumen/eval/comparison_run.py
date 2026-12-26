@@ -64,10 +64,14 @@ class Fingerprint:
 
 def fingerprint(path: Path) -> Fingerprint:
     """Read one image and describe it."""
-    data = path.read_bytes()
+    return describe(path.read_bytes())
+
+
+def describe(data: bytes) -> Fingerprint:
+    """Describe an encoded image."""
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
     if image is None:
-        raise ValueError(f"not an image: {path.name}")
+        raise ValueError("not an image")
     small = cv2.resize(image, (17, 16), interpolation=cv2.INTER_AREA)
     words = np.packbits(small[:, 1:] > small[:, :-1]).view(np.uint64)
     return Fingerprint(

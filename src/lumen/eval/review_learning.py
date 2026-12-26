@@ -234,6 +234,9 @@ def learn_from_reviews(
     min_recordings: int = MIN_RECORDINGS,
 ) -> tuple[LearningReport, Path]:
     """Train and judge one model. Returns the report and the new checkpoint."""
+    # Imported here, because the evaluation behind it uses the scores of this module.
+    from lumen.eval.review_eligibility import RealRecordings, held_out_copies
+
     recipe = RECIPES[model]
     if not (base / "train/images").is_dir() or not (base / "test/images").is_dir():
         raise ValueError(
@@ -242,7 +245,7 @@ def learn_from_reviews(
         )
     progress("Collecting your reviews", 0.02)
     export = work / "export"
-    result = export_review_training(repository, export)
+    result = export_review_training(repository, export, gate=RealRecordings())
     rows = []
     if result.out_dir is not None:
         with (export / "samples.csv").open(encoding="utf-8", newline="") as handle:
@@ -263,7 +266,11 @@ def learn_from_reviews(
     split_file.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     progress("Mixing in practice images", 0.06)
-    training = [row for row in rows if split[row["run_id"]] == "train"]
+    # One video analyzed twice must not be on both sides.
+    copies = held_out_copies(repository, rows, split, export)
+    training = [row for row in rows if split[row["run_id"]] == "train" and row["image"] not in copies]
+    if not training:
+        raise ValueError("Review events from more recordings, so some can be kept for testing.")
     practice = sorted((base / "train/images").iterdir())
     practice = random.Random(7).sample(practice, min(len(practice), recipe.practice_images))
     repeats = min(_MAX_REPEATS, max(1, round(_REVIEW_SHARE * len(practice) / len(training))))
@@ -274,7 +281,7 @@ def learn_from_reviews(
         path = export / row["image"]
         if split[row["run_id"]] == "test":
             _add(data / "test", path, path.stem)
-        else:
+        elif row["image"] not in copies:
             for copy in range(repeats):
                 _add(data / "train", path, f"review{copy}_{path.stem}")
     # JSON is valid YAML. The held-out part is listed only because Ultralytics wants a ``val``.

@@ -76,14 +76,16 @@ def _reviewed_runs(repository: Repository, root: Path, count: int) -> None:
         run_id = f"run-{index}"
         folder = root / run_id
         (folder / "keyframes").mkdir(parents=True)
-        cv2.imwrite(str(folder / "keyframes/evt-1_clean.jpg"), np.full((900, 1200, 3), 90, np.uint8))
+        picture = np.random.default_rng(index).integers(0, 255, (9, 12, 3), np.uint8)
+        cv2.imwrite(str(folder / "keyframes/evt-1_clean.jpg"), cv2.resize(picture, (1200, 900)))
         (folder / "detections.jsonl").write_text(
             "".join(record.model_dump_json() + "\n" for record in PHONE_FRAME), encoding="utf-8"
         )
         item = event(EventType.POSSIBLE_PHONE_USE).model_copy(
             update={"event_id": f"evt-{index}", "run_id": run_id}
         )
-        repository.save_run(make_manifest(run_id=run_id), folder, events=[item])
+        manifest = make_manifest(run_id=run_id).model_copy(update={"video_path": f"clip-{index}.mp4"})
+        repository.save_run(manifest, folder, events=[item])
         repository.review_event(
             f"evt-{index}", ReviewStatus.DISMISSED, note="x", dismissal_reason=DismissalReason.TABLET
         )
