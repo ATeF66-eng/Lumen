@@ -34,6 +34,7 @@ class Permission(StrEnum):
     ZONES_READ = "zones:read"
     ZONES_WRITE = "zones:write"
     RULES_DRAFT = "rules:draft"
+    RULES_PUBLISH = "rules:publish"
     TELEMETRY_READ = "telemetry:read"
     TELEMETRY_WRITE = "telemetry:write"
     SETTINGS_READ = "settings:read"
@@ -189,6 +190,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_ENGINEER_UP,
         api_operations=(),
         dashboard_actions=("Access Rule Builder page", "Create, change, copy, and discard own rule drafts"),
+    ),
+    PermissionSpec(
+        permission=Permission.RULES_PUBLISH,
+        description="Approve, release, refuse, and go back to rules that a camera uses from its next start.",
+        allowed_roles=_ADMIN_ONLY,
+        api_operations=(),
+        dashboard_actions=("Decide about rule releases on Rule Builder",),
     ),
     PermissionSpec(
         permission=Permission.TELEMETRY_READ,

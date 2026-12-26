@@ -337,7 +337,11 @@ class RuleDrafts:
             raise DraftError([Problem("no_draft", "There is no such draft.")])
         facts = self.camera_facts(revision.content.camera_id)
         loaded = self.prepared(revision.content, facts)
-        return revision, check(revision, loaded, facts, self._models(loaded.config, self._roots), utcnow())
+        return revision, check(revision, loaded, facts, self.models_for(loaded.config), utcnow())
+
+    def models_for(self, config: AppConfig) -> tuple[ModelFacts, ...]:
+        """Say which model files a configuration would use on this computer."""
+        return self._models(config, self._roots)
 
     def base_changed(self, content: DraftContent) -> bool:
         """Whether the configuration the draft started from is not the same any more."""

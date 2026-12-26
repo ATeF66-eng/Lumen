@@ -36,6 +36,7 @@ from lumen.rule_builder.draft import (
     Revision,
     event_differences,
 )
+from lumen.rule_builder.release import ReleaseConflict, ReleaseLog, release_folder
 from lumen.rule_builder.replay import (
     REPLAY_VERSION,
     Pair,
@@ -90,8 +91,11 @@ def _artifact(run: StoredRun, key: str, name: str) -> Path | None:
 class RuleReplays:
     """Replays and receipts for one account. Use :func:`authorized_rule_replays`, and make a new one for every action."""
 
-    def __init__(self, context: AuthContext, repository: Repository, drafts: RuleDrafts, folder: Path) -> None:
+    def __init__(
+        self, context: AuthContext, repository: Repository, drafts: RuleDrafts, folder: Path, releases: ReleaseLog,
+    ) -> None:
         self._context, self._repository, self._drafts, self._folder = context, repository, drafts, folder
+        self._releases = releases
 
     # ---------- What can be used ----------
 
@@ -136,13 +140,20 @@ class RuleReplays:
             source_fps=manifest.source_fps, clock=manifest.timestamp_source in TRUSTED_TIMESTAMP_SOURCES,
             live=manifest.video_path.startswith("live://"), run_id=manifest.run_id)
 
-    def baseline(self, content: DraftContent) -> tuple[str, LoadedConfig]:
-        """Return the rules in use that a draft is compared with, and their name.
+    def baseline(self, content: DraftContent) -> tuple[str, str, EventsConfig]:
+        """Return the name, fingerprint, and rules in use that a draft is compared with: the active release, or the
+        installed configuration.
 
         The zones, workstations, and machine states are the ones of the draft, so only the rules differ.
         """
+        try:
+            active = self._releases.active(content.camera_id)
+        except ReleaseConflict as exc:
+            raise ReplayRejected("releases_unreadable", str(exc)) from exc
+        if active is not None and active.rules is not None:
+            return f"release {active.version}", active.digest, EventsConfig.model_validate(active.rules.events)
         current = self._drafts.catalog.profile(content.base_name)
-        return content.base_name, current
+        return content.base_name, current.config_hash, current.config.events
 
     def _with_rules(self, content: DraftContent, events: EventsConfig, facts: CameraFacts) -> LoadedConfig:
         config = {**content.config, "events": events.model_dump(mode="json")}
@@ -188,10 +199,10 @@ class RuleReplays:
         recorded, facts = self._settings(run), self._facts(run)
         path = _artifact(run, "frames", "frames.jsonl")
         assert path is not None
-        name, current = self.baseline(content)
-        baseline = self._with_rules(content, current.config.events, facts)
+        name, digest, events = self.baseline(content)
+        baseline = self._with_rules(content, events, facts)
         proposed = self._drafts.prepared(content, facts)
-        changed = frozenset(item.rule for item in event_differences(current.config.events, content.events) if item.rule)
+        changed = frozenset(item.rule for item in event_differences(events, content.events) if item.rule)
 
         def stopped() -> bool:
             now = self._context if recheck is None else recheck()
@@ -213,7 +224,7 @@ class RuleReplays:
             raise ReplayCancelled("The replay was stopped.")
         receipt = Receipt(
             receipt_id=uuid4().hex, created_at=utcnow(), created_by=self._context.actor_label, draft=revision.reference,
-            draft_digest=revision.digest, camera_id=content.camera_id, baseline=name, baseline_digest=current.config_hash,
+            draft_digest=revision.digest, camera_id=content.camera_id, baseline=name, baseline_digest=digest,
             run_id=run_id, facts_digest=summary.facts_digest, start_s=start_s, end_s=end_s, result=result)
         self._store(receipt)
         return receipt
@@ -260,9 +271,9 @@ class RuleReplays:
             revision.digest != receipt.draft_digest) or draft_id not in {item.draft_id for item in self._drafts.all()}:
             return ("draft_changed",)
         try:
-            if self.baseline(revision.content)[1].config_hash != receipt.baseline_digest:
+            if self.baseline(revision.content)[1] != receipt.baseline_digest:
                 found.append("baseline_changed")
-        except DraftError:
+        except (DraftError, ReplayRejected):
             found.append("baseline_changed")
         run = self._repository.get_run(receipt.run_id)
         path = _artifact(run, "frames", "frames.jsonl") if run is not None else None
@@ -286,7 +297,7 @@ def authorized_rule_replays(
     context.require(Permission.RUNS_READ)
     return RuleReplays(
         context, repository.scoped_to(context.camera_scope), drafts or authorized_rule_drafts(context, repository),
-        resolved.effective_output_dir.resolve() / "rule-replays")
+        resolved.effective_output_dir.resolve() / "rule-replays", ReleaseLog(release_folder(resolved)))
 
 
 # ---------- Show ----------
@@ -416,8 +427,8 @@ def _render_receipt(receipt: Receipt, stale: Sequence[str]) -> None:
         st.caption(LIMITATIONS[code])
 
 
-def render_replay(revision: Revision) -> None:
-    """Show the panel for one revision. This is the only entry point for the page."""
+def render_replay(revision: Revision) -> Receipt | None:
+    """Show the panel for one revision, and return the chosen result if it still holds."""
     st.markdown("**Try it on a recording**")
     st.caption(
         "Runs the rules in use and this version over the stored detections of one recording. No model runs, and nothing is "
@@ -426,7 +437,7 @@ def render_replay(revision: Revision) -> None:
     runs = {run.manifest.run_id: run for run in replays.recordings(revision.content.camera_id)}
     if not runs:
         st.info("There is no finished recording of this camera with stored detections.")
-        return
+        return None
     prefix = f"{_KEY}{revision.draft_id}_{revision.revision}_"
     chosen = st.selectbox("Recording", list(runs), key=f"{prefix}run", format_func=lambda item: run_label(runs[item]))
     minutes = max(runs[chosen].manifest.duration_s, 1.0) / 60
@@ -446,7 +457,7 @@ def render_replay(revision: Revision) -> None:
             bar.empty()
     found = replays.receipts(revision.reference)
     if not found:
-        return
+        return None
     by_id = {item.receipt_id: item for item in found}
     if st.session_state.get(f"{prefix}receipt") not in by_id or by_id.keys() - st.session_state.get(f"{prefix}known", set()):
         st.session_state[f"{prefix}receipt"] = found[0].receipt_id
@@ -454,7 +465,9 @@ def render_replay(revision: Revision) -> None:
     receipt = by_id[st.selectbox(
         "Result", list(by_id), key=f"{prefix}receipt",
         format_func=lambda item: f"{by_id[item].created_at:%Y-%m-%d %H:%M} UTC · {by_id[item].run_id}")]
-    _render_receipt(receipt, replays.stale(receipt))
+    stale = replays.stale(receipt)
+    _render_receipt(receipt, stale)
+    return None if stale else receipt
 
 
 __all__ = ["LIMITATIONS", "STALE", "RuleReplays", "authorized_rule_replays", "render_replay"]

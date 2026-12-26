@@ -1356,6 +1356,8 @@ class Settings(BaseSettings):
     guest_default_quality: Literal["auto", "low", "medium", "high"] = "auto"
     # Off: visitors wait while the site's own live detection runs.
     guest_during_live: bool = False
+    # Off: cameras use the installed rules, whatever was released on Rule Builder. See docs/RULE_RELEASE.md.
+    rule_releases: bool = False
     # "shared" keeps one set of models for all visitors. It is optional; see docs/GUEST_EXPERIENCE.md.
     guest_inference_mode: Literal["isolated", "shared"] = "isolated"
     guest_shared_idle_seconds: int = Field(default=120, ge=0, le=3600)
@@ -1748,6 +1750,15 @@ class DeclaredRuleScope:
 
 
 @dataclass(frozen=True)
+class RuleReleaseRef:
+    """Which released rules a configuration holds. A run keeps it next to its settings."""
+
+    camera_id: str
+    version: int
+    digest: str
+
+
+@dataclass(frozen=True)
 class LoadedConfig:
     """Validated configuration plus resolved context files and a content hash."""
 
@@ -1763,6 +1774,7 @@ class LoadedConfig:
     machine_telemetry_path: Path | None = None
     declared_rule_scope: DeclaredRuleScope | None = None
     autofit_excluded_zones_json: str | None = None
+    rule_release: RuleReleaseRef | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -1942,6 +1954,7 @@ def with_config(
         machine_telemetry_path=loaded.machine_telemetry_path,
         declared_rule_scope=declared_scope,
         autofit_excluded_zones_json=loaded.autofit_excluded_zones_json,
+        rule_release=loaded.rule_release,
     )
 
 

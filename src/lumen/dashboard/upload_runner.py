@@ -23,6 +23,7 @@ from lumen.alerts import Alert, AlertSender
 from lumen.config import (
     _SYSTEM_SYMLINK_STOP_PARENTS,
     ConfigError,
+    ContextConfig,
     LoadedConfig,
     _has_parent_traversal,
     _has_user_symlink_component,
@@ -47,6 +48,7 @@ from lumen.ingestion.video import VideoMetadata, VideoReader
 from lumen.perception.base import Detector, PoseEstimator, Tracker
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.pipeline.run import RunResult, run_ingestion
+from lumen.rule_builder.release import rules_for_run
 from lumen.schemas import TimestampSource, ZonesFile, utcnow
 from lumen.storage import Repository
 
@@ -462,6 +464,25 @@ def _rebind_zones(zones: ZonesFile, camera_id: str) -> ZonesFile:
     )
 
 
+def _with_released_rules(
+    loaded: LoadedConfig, camera_id: str, size: tuple[int, int], notes: list[str],
+) -> LoadedConfig:
+    """Use the released rules of this camera, and say so. Without any, nothing changes."""
+    config = loaded.config.model_copy(deep=True)
+    bound = loaded
+    if camera_id and camera_id != config.camera.id:
+        config.camera.id, config.camera.resolution, config.context = camera_id, None, ContextConfig()
+        bound = with_config(
+            loaded, config, zones=None, zones_path=None, workstations=(), workstation_paths=())
+    rules = rules_for_run(bound, size)
+    if rules.problem:
+        notes.append(f"Released rules are not used: {rules.problem}")
+    if rules.entry is None:
+        return loaded
+    notes.append(f"Using release {rules.entry.version} of the rules of {rules.entry.camera_id}.")
+    return rules.loaded
+
+
 def prepare_uploaded_config(
     config_path: Path,
     *,
@@ -501,9 +522,12 @@ def prepare_uploaded_config(
     loaded = load_config(config_path, preset=preset)
     if not use_fake_backend and (safety_pipeline or preset_name == _OCCLUDED_PEOPLE_PRESET):
         loaded = resolve_local_checkpoints(loaded, model_roots)
+    notes: list[str] = []
+    if safety_pipeline and zones_choice == "__keep__" and preset is None and video_resolution is not None:
+        # Before the numbers of pictures are scaled, because a release holds them unscaled.
+        loaded = _with_released_rules(loaded, (camera_id or "").strip(), video_resolution, notes)
     if safety_pipeline and video_fps:
         loaded = at_source_fps(loaded, video_fps)
-    notes: list[str] = []
 
     resolved_cam_id = (camera_id or loaded.config.camera.id).strip() or loaded.config.camera.id
     data: dict[str, Any] = loaded.config.model_dump(mode="json")

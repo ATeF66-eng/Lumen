@@ -56,6 +56,7 @@ from lumen.perception.factory import (
 from lumen.perception.pose import YoloPoseEstimator
 from lumen.perception.tensorrt import InputShape, use_engine
 from lumen.pipeline.run import run_ingestion
+from lumen.rule_builder.release import rules_for_run
 from lumen.schemas import Detection, FrameResult, TimestampSource, utcnow
 
 # Live detection runs until stopped. Each interval is saved as its own run, which
@@ -305,6 +306,10 @@ class CameraRun:
                 loaded = _bind_usb_camera(
                     loaded, device, (reader.metadata.width, reader.metadata.height),
                 )
+                # Decided once here, so all intervals of this start use the same rules.
+                rules = rules_for_run(loaded, (reader.metadata.width, reader.metadata.height))
+                loaded = rules.loaded
+                note = f" · Released rules are not used: {rules.problem}" if rules.problem else ""
                 samples = alerts = 0
                 while reader is not None:
                     reader.max_duration_s = SAVE_INTERVAL_SECONDS
@@ -323,7 +328,7 @@ class CameraRun:
                     )
                     samples += result.processed_frames
                     alerts += result.event_count
-                    saved = f"{samples} samples · {alerts} alerts"
+                    saved = f"{samples} samples · {alerts} alerts{note}"
                     self.status = f"Results saved · {saved}"
                     if self._stop.is_set():
                         return

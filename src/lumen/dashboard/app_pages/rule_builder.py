@@ -20,6 +20,7 @@ from lumen.dashboard.auth import (
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.rule_drafts import RuleDrafts, authorized_rule_drafts
+from lumen.dashboard.rule_releases import render_propose, render_releases
 from lumen.dashboard.rule_replay import render_replay
 from lumen.dashboard.runtime import load_repository
 from lumen.rule_builder.check import CapabilitySummary, preview
@@ -296,8 +297,10 @@ def _render_draft(drafts: RuleDrafts, revision: Revision) -> None:
     summary = st.session_state.get(f"{_KEY}result")
     if isinstance(summary, CapabilitySummary) and summary.draft_digest == revision.digest:
         _render_summary(drafts, revision, summary)
-    render_replay(revision)
+    receipt = render_replay(revision)
     if mine:
+        st.markdown("**Ask for its release**")
+        render_propose(revision, receipt)
         st.markdown("**Change it**")
         _render_editor(revision)
     else:
@@ -326,7 +329,7 @@ def render() -> None:
     drafts = authorized_rule_drafts(auth, load_repository())
     if flash := st.session_state.pop(_FLASH, None):
         st.success(flash)
-    st.info("Drafts are not used by live detection, recordings, or alerts.", icon=":material/draft:")
+    st.info("Drafts are not used by live detection, recordings, or alerts. Only a release is.", icon=":material/draft:")
     found = {item.draft_id: item for item in drafts.all()}
     _render_new(drafts, first=not found)
     if not found:
@@ -341,6 +344,7 @@ def render() -> None:
             "Open", list(found), key=f"{_KEY}open",
             format_func=lambda item: f"{found[item].content.name} · {found[item].content.camera_id}")
         _render_draft(drafts, found[opened])
+    render_releases(found[opened].content.camera_id)
 
 
 if __name__ == "__main__":

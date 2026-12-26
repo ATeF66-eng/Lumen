@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
@@ -74,7 +74,7 @@ from lumen.pipeline.manifest import (
 )
 from lumen.pipeline.preflight import configured_capabilities, loaded_capabilities
 from lumen.pipeline.timings import RunProfiler
-from lumen.pipeline.writers import JsonlWriter
+from lumen.pipeline.writers import JsonlWriter, write_json
 from lumen.schemas import (
     CameraMotionStats,
     CoverageTermination,
@@ -652,6 +652,9 @@ def run_ingestion(
             if not ephemeral:
                 _write_run_config(loaded_config, out_dir)
                 outputs["config"] = "config.yaml"
+                if loaded_config.rule_release is not None:
+                    write_json(out_dir / "rule_release.json", asdict(loaded_config.rule_release))
+                    outputs["rule_release"] = "rule_release.json"
             if frames_path is not None:
                 frames_writer = JsonlWriter(frames_path)
                 outputs["frames"] = frames_path.name
