@@ -81,6 +81,31 @@ def _locked_elsewhere(name: str) -> bool:
     return False
 
 
+def looks_locked(name: str) -> bool:
+    """Whether another process holds a lock, without taking it for even a moment.
+
+    Trying a lock can make a visitor's own try fail. Work of the lowest rank must not do that, so it only looks.
+    """
+    path = _locks_dir() / f"{name}.lock"
+    try:
+        if os.name == "nt":
+            # Windows refuses to read a byte that another process has locked.
+            with path.open("rb") as handle:
+                os.read(handle.fileno(), 1)
+            return False
+        inode = f":{path.stat().st_ino} "
+        return any(inode in line for line in Path("/proc/locks").read_text(encoding="ascii").splitlines())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def hold_shadow_slot() -> IO[bytes] | None:
+    """Mark the one model evaluation of the lowest rank. It never keeps anything else from starting."""
+    return _try_lock("shadow")
+
+
 def hold_live_slot() -> IO[bytes] | None:
     """Mark live monitoring as running until this process ends. Never blocks monitoring."""
     for _ in range(10):

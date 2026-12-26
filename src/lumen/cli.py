@@ -1462,6 +1462,46 @@ def compare_models(
     typer.echo("Open Train Models to see it. No model was switched.")
 
 
+@app.command("shadow-models")
+def shadow_models(
+    model: Annotated[str, typer.Option("--model", help="phone, ppe, or person.")],
+    candidate: Annotated[str, typer.Option("--candidate", help="File name in the models folder.")],
+    run: Annotated[
+        list[str] | None, typer.Option("--run", help="A finished recording. Can be repeated. Default: the newest."),
+    ] = None,
+    start: Annotated[float, typer.Option("--start", min=0, help="First second of each recording.")] = 0.0,
+    seconds: Annotated[float, typer.Option("--seconds", min=1, max=3600, help="Length of the stretch.")] = 120.0,
+    recordings: Annotated[int, typer.Option("--recordings", min=1, max=20, help="Most recordings to use.")] = 3,
+    gpu_mb: Annotated[int, typer.Option("--gpu-mb", min=64, help="Most graphics memory for the models.")] = 1000,
+    memory_mb: Annotated[int, typer.Option("--memory-mb", min=512, help="Most memory for the process.")] = 4000,
+    frame_ms: Annotated[float, typer.Option("--frame-ms", min=1, help="Slowest allowed time for a picture.")] = 500.0,
+    timeout: Annotated[float, typer.Option("--timeout", min=1, help="Most seconds for everything.")] = 1800.0,
+) -> None:
+    """Show where another model would differ on finished recordings. It has the lowest rank and changes nothing."""
+    from lumen.cli_auth import _cli_actor
+    from lumen.dashboard.shadow_evaluation import run_shadow, summary_lines
+    from lumen.eval.shadow import Budget
+
+    settings = _load_settings()
+    repository = Repository.from_url(settings.effective_database_url)
+    try:
+        repository.initialize()
+        result = run_shadow(
+            _cli_actor(), repository, model, candidate, run,
+            budget=Budget(
+                start_s=start, seconds=seconds, recordings=recordings, gpu_mb=gpu_mb, memory_mb=memory_mb,
+                frame_ms=frame_ms, timeout_s=timeout,
+            ),
+            progress=lambda step, share: typer.echo(f"{share:4.0%}  {step}"),
+        )
+    except (ConfigError, StorageError, ValueError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+    for line in summary_lines(result):
+        typer.echo(line)
+
+
 @data_app.command("export-reviews")
 def data_export_reviews(
     out: Annotated[
