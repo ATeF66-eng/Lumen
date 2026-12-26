@@ -12,7 +12,7 @@ import logging
 import os
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -89,6 +89,11 @@ class EventFilter:
     limit: int = 100
     offset: int = 0
     rule_id: str | None = None
+    #: Half-open ranges of real time. Events without a real time never match them.
+    start_from: datetime | None = None
+    start_before: datetime | None = None
+    reviewed_from: datetime | None = None
+    reviewed_before: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -785,6 +790,27 @@ class Repository:
                 for row in rows
             ]
 
+    def run_page(
+        self, *, started_from: datetime | None = None, after: tuple[str, str] | None = None, limit: int = 200,
+    ) -> tuple[list[StoredRun], tuple[str, str] | None]:
+        """Read all runs newest first, page by page. New runs never shift a page that was not read yet."""
+        statement = select(RunRow).where(*self._camera_conditions(RunRow.camera_id))
+        if started_from is not None:
+            statement = statement.where(RunRow.started_at >= _iso(started_from))
+        if after is not None:
+            started, run_id = after
+            statement = statement.where(or_(
+                RunRow.started_at < started, and_(RunRow.started_at == started, RunRow.run_id > run_id)))
+        with self._database.session() as session:
+            rows = session.scalars(
+                statement.order_by(RunRow.started_at.desc(), RunRow.run_id).limit(limit + 1)).all()
+            window = rows[:limit]
+            following = (window[-1].started_at, window[-1].run_id) if len(rows) > limit else None
+            return [
+                StoredRun(manifest=RunManifest.model_validate_json(row.manifest_json), output_dir=Path(row.output_dir))
+                for row in window
+            ], following
+
     def _event_conditions(self, filters: EventFilter) -> list[ColumnElement[bool]]:
         conditions = self._camera_conditions(EventRow.camera_id)
         if filters.date is not None:
@@ -804,6 +830,14 @@ class Repository:
             conditions.append(EventRow.review_status == filters.review_status.value)
         if filters.run_id is not None:
             conditions.append(EventRow.run_id == filters.run_id)
+        for column, first, last in (
+            (EventRow.start_timestamp, filters.start_from, filters.start_before),
+            (EventRow.reviewed_at, filters.reviewed_from, filters.reviewed_before),
+        ):
+            if first is not None:
+                conditions.append(column >= _iso(first))
+            if last is not None:
+                conditions.append(column < _iso(last))
 
         return conditions
 
@@ -1012,6 +1046,28 @@ class Repository:
                 .order_by(AuditRow.audit_id)
             ).all()
             return [_audit_model(row) for row in rows]
+
+    def count_existing(self, event_ids: Sequence[str]) -> int:
+        """Count how many of these events are still stored and visible in this scope."""
+        found = 0
+        with self._database.session() as session:
+            for first in range(0, len(event_ids), 500):
+                found += session.scalar(select(func.count()).select_from(EventRow).where(
+                    *self._camera_conditions(EventRow.camera_id),
+                    EventRow.event_id.in_(event_ids[first:first + 500]))) or 0
+        return found
+
+    def decided_again(self, start: datetime, before: datetime, until: datetime) -> frozenset[str]:
+        """Name events that began in a stretch of time and were reviewed more than once until a moment."""
+        with self._database.session() as session:
+            return frozenset(session.scalars(
+                select(EventRow.event_id)
+                .join(AuditRow, AuditRow.event_id == EventRow.event_id)
+                .where(
+                    *self._camera_conditions(EventRow.camera_id), EventRow.start_timestamp >= _iso(start),
+                    EventRow.start_timestamp < _iso(before), AuditRow.action == "review",
+                    AuditRow.created_at <= _iso(until))
+                .group_by(EventRow.event_id).having(func.count() > 1)))
 
     def list_recent_audit(
         self,

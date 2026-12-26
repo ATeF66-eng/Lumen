@@ -41,6 +41,7 @@ from lumen.dashboard.data import (
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.model_drift import render_drift_panel
 from lumen.dashboard.registry import PAGES
+from lumen.dashboard.report_panel import render_report_panel
 from lumen.dashboard.runtime import (
     get_run_runtime,
     load_repository,
@@ -147,6 +148,7 @@ def render() -> None:
         empty_state("No analyses available", "Analytics appear after a recording is processed.")
         return
     _render_analytics(repository, runs)
+    render_report_panel()
     render_spatial_panel()
     render_drift_panel()
     _render_training_export(repository, auth_ctx)

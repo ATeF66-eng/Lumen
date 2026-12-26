@@ -1358,6 +1358,11 @@ class Settings(BaseSettings):
     guest_during_live: bool = False
     # Off: cameras use the installed rules, whatever was released on Rule Builder. See docs/RULE_RELEASE.md.
     rule_releases: bool = False
+    # Reports. The clock on the wall of the site, the day its week starts, and its shifts, such as
+    # {"Night": "22:00-06:00"}. See docs/REPORTS.md.
+    site_timezone: str = "UTC"
+    site_week_starts: Literal["monday", "saturday", "sunday"] = "monday"
+    site_shifts: dict[str, str] = Field(default_factory=dict)
     # "shared" keeps one set of models for all visitors. It is optional; see docs/GUEST_EXPERIENCE.md.
     guest_inference_mode: Literal["isolated", "shared"] = "isolated"
     guest_shared_idle_seconds: int = Field(default=120, ge=0, le=3600)
@@ -1506,6 +1511,25 @@ class Settings(BaseSettings):
                 "LUMEN_AUTH_SECRET looks like a repeated or low-diversity placeholder; "
                 "generate a unique random secret"
             )
+        return value
+
+    @field_validator("site_timezone")
+    @classmethod
+    def _known_site_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("LUMEN_SITE_TIMEZONE must be a name such as Africa/Cairo") from exc
+        return value
+
+    @field_validator("site_shifts")
+    @classmethod
+    def _readable_shifts(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, hours in value.items():
+            if not name.strip() or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", hours):
+                raise ValueError('LUMEN_SITE_SHIFTS must look like {"Night": "22:00-06:00"}')
         return value
 
     @field_validator("scrypt_n")
