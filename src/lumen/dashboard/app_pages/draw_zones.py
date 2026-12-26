@@ -21,6 +21,7 @@ from lumen.dashboard.auth import (
     require_backend_permission,
     require_dashboard_access,
 )
+from lumen.dashboard.camera_geometry import render_camera_geometry
 from lumen.dashboard.components import (
     KpiCard,
     data_table,
@@ -507,6 +508,9 @@ def render() -> None:
                     )
             except (ZoneError, VideoError):
                 pass
+
+    render_camera_geometry(
+        auth_ctx, camera_id or "cam01", frame_b64, dest_path, drawn_zones, source="live_frame" if live_camera else "recording")
 
 
 if __name__ == "__main__":
