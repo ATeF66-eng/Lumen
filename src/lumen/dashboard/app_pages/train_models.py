@@ -19,6 +19,7 @@ from lumen.dashboard.auth import (
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
 from lumen.dashboard.illustrations import illustration
+from lumen.dashboard.model_comparison import render_model_comparison
 from lumen.dashboard.model_training import (
     Job,
     latest_jobs,
@@ -168,6 +169,8 @@ def render() -> None:
     for model, last in latest_jobs().items():
         if not last.running and model in MODEL_LABELS:
             _render_result(last, auth)
+
+    render_model_comparison(repository, auth)
 
     try:
         replaced = [model for model in MODEL_LABELS if "_reviews_" in model_in_use(model)]

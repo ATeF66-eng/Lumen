@@ -1414,6 +1414,53 @@ def train_from_reviews(
     typer.echo(result.step)
 
 
+@app.command("compare-models")
+def compare_models(
+    model: Annotated[str, typer.Option("--model", help="phone, ppe, or person.")],
+    candidate: Annotated[
+        str | None,
+        typer.Option("--candidate", help="File name in the models folder. Without it, only the current model."),
+    ] = None,
+    runtime: Annotated[bool, typer.Option(help="Also measure speed and graphics memory.")] = True,
+    event_labels: Annotated[
+        Path | None, typer.Option("--event-labels", help="Event label file for two runs of one recording."),
+    ] = None,
+    current_run: Annotated[Path | None, typer.Option("--current-run", help="Run folder, current model.")] = None,
+    candidate_run: Annotated[Path | None, typer.Option("--candidate-run", help="Run folder, new model.")] = None,
+    labelled: Annotated[
+        list[str] | None,
+        typer.Option("--labelled", help="Completely labelled seconds, such as 0-600. Can be repeated."),
+    ] = None,
+) -> None:
+    """Compare a model with the one in use on the same test images. It never switches a model."""
+    from lumen.dashboard.model_comparison import EventInputs, run_comparison
+    from lumen.eval.review_learning import RECIPES
+
+    if model not in RECIPES:
+        _fail(f"--model must be one of: {', '.join(RECIPES)}")
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Comparing models is disabled in public demonstration mode.")
+    repository = Repository.from_url(settings.effective_database_url)
+    try:
+        repository.initialize()
+        events = None
+        if event_labels is not None:
+            if current_run is None or candidate_run is None:
+                _fail("--event-labels needs --current-run and --candidate-run.")
+            events = EventInputs.parse(event_labels, current_run, candidate_run, labelled or [])
+        result = run_comparison(
+            repository, model, candidate, runtime=runtime, events=events,
+            progress=lambda step, share: typer.echo(f"{share:4.0%}  {step}"),
+        )
+    except (ConfigError, StorageError, ValueError, OSError, RuntimeError) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+    typer.echo(f"{result.comparison_id}: {result.decision.reason}")
+    typer.echo("Open Train Models to see it. No model was switched.")
+
+
 @data_app.command("export-reviews")
 def data_export_reviews(
     out: Annotated[
