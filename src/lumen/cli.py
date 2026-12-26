@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime
@@ -1500,6 +1501,62 @@ def shadow_models(
         repository.dispose()
     for line in summary_lines(result):
         typer.echo(line)
+
+
+@app.command("report-worker")
+def report_worker_command(
+    once: Annotated[bool, typer.Option("--once", help="Do one round and end.")] = False,
+    every: Annotated[float, typer.Option("--every", min=5, max=3600, help="Seconds between two rounds.")] = 60.0,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would happen. Makes and sends nothing.")] = False,
+    at: Annotated[
+        str | None, typer.Option("--at", help="With --dry-run: the time to act as if, such as 2026-11-03T02:00 (UTC)."),
+    ] = None,
+) -> None:
+    """Make scheduled reports when they are due. See docs/REPORT_SCHEDULES.md."""
+    from datetime import UTC
+    from time import sleep
+
+    from lumen.cli_auth import _open_auth_service
+    from lumen.dashboard import report_worker
+
+    if at is not None and not dry_run:
+        _fail("--at only works with --dry-run.")
+    settings = _load_settings()
+    if not dry_run and (not settings.report_schedules or settings.is_public_demo):
+        _fail("Report schedules are off. Set LUMEN_REPORT_SCHEDULES=true.")
+    repository = Repository.from_url(settings.effective_database_url)
+    database, auth = _open_auth_service(settings)
+    try:
+        repository.initialize()
+        if dry_run:
+            moment = datetime.fromisoformat(at) if at else datetime.now(UTC)
+            moment = moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+            for line in report_worker.dry_run(repository, auth, settings, moment)[1]:
+                typer.echo(line)
+            return
+        worker = report_worker.Worker(repository, auth, settings)
+        while True:
+            try:
+                result = worker.tick()
+            except (StorageError, sqlite3.OperationalError):
+                if once:
+                    raise
+                # Somebody else holds the file for a moment. Nothing is lost, so the next round does it.
+                typer.echo("The database is busy. Trying again on the next round.")
+                sleep(every)
+                continue
+            if once or result.planned or result.results or result.removed:
+                typer.echo(f"{datetime.now():%Y-%m-%d %H:%M} {' '.join(result.lines())}")
+            if once:
+                return
+            sleep(every)
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
+    except (ConfigError, StorageError, ValueError, OSError, sqlite3.Error) as exc:
+        _fail(str(exc))
+    finally:
+        repository.dispose()
+        database.dispose()
 
 
 @app.command("label-recording")

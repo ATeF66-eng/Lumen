@@ -24,6 +24,8 @@ AuthMethod = Literal[
     "legacy_dashboard_password",
     "local_open",
     "public_demo",
+    # A program that works for an account, such as the report worker. Nobody can sign in with it.
+    "background",
 ]
 
 

@@ -87,9 +87,11 @@ def build_navigation(
         # Nothing else is even registered, so the address of a site page opens the trial instead.
         return {GUEST_PAGE.group: [_to_st_page(GUEST_PAGE, default=True)]}
     if not public_demo and auth_context is not None and auth_context.camera_scope is not None:
+        slugs = {"live-monitoring", "events-review"} | (
+            {"scheduled-reports"} if get_settings().report_schedules else set())
         return {"Camera & review": [
             _to_st_page(page, default=page.slug == "live-monitoring")
-            for page in PAGES if page.slug in {"live-monitoring", "events-review"}
+            for page in (*PAGES, *TOOL_PAGES) if page.slug in slugs
         ]}
     core_pages = [_to_st_page(page) for page in PAGES]
     allowed_tool_pages: list[st.Page] = []

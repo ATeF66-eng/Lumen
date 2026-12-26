@@ -137,6 +137,14 @@ TOOL_PAGES: Final[tuple[PageDefinition, ...]] = (
         group="Workspace",
     ),
     PageDefinition(
+        slug="scheduled-reports",
+        module_name="scheduled_reports",
+        title="Scheduled Reports",
+        icon=":material/schedule_send:",
+        purpose="Read the reports made for you, and plan when new ones are made.",
+        group="Workspace",
+    ),
+    PageDefinition(
         slug="assistant",
         module_name="assistant",
         title="Assistant",
@@ -227,6 +235,7 @@ PAGE_PERMISSIONS: Final[dict[str, Permission]] = {
     "upload-run": Permission.PIPELINE_RUN,
     "draw-zones": Permission.ZONES_WRITE,
     "rule-builder": Permission.RULES_DRAFT,
+    "scheduled-reports": Permission.EVENTS_READ,
     "assistant": Permission.ASSISTANT_USE,
     "train-models": Permission.MODELS_MANAGE,
     "alerts": Permission.ALERTS_MANAGE,

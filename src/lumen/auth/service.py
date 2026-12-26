@@ -536,6 +536,19 @@ class AuthService:
             ).all()
             return [_user_record(row) for row in rows]
 
+    def account_context(self, user_id: str) -> AuthContext | None:
+        """Return the rights an active account has at this moment, for work done in its name without a session."""
+        with self._database.session() as session:
+            row = session.get(UserRow, user_id)
+            if row is None or not row.is_active:
+                return None
+            role = Role(row.role)
+            return AuthContext(
+                user_id=row.user_id, username=row.username, display_name=row.display_name, role=role,
+                permissions=permissions_for_role(role), camera_grants=_camera_grants(session, row),
+                auth_method="background", actor_label=f"user:{row.username}",
+            )
+
     def set_user_active(
         self,
         user_id: str,

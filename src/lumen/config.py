@@ -1363,6 +1363,10 @@ class Settings(BaseSettings):
     site_timezone: str = "UTC"
     site_week_starts: Literal["monday", "saturday", "sunday"] = "monday"
     site_shifts: dict[str, str] = Field(default_factory=dict)
+    # Off: schedules can be planned, but no report is made. Notices go only to the chats named here, such as
+    # {"Safety team": -1001234567890}, and never to the chat for alerts. See docs/REPORT_SCHEDULES.md.
+    report_schedules: bool = False
+    report_notice_chats: dict[str, int] = Field(default_factory=dict)
     # "shared" keeps one set of models for all visitors. It is optional; see docs/GUEST_EXPERIENCE.md.
     guest_inference_mode: Literal["isolated", "shared"] = "isolated"
     guest_shared_idle_seconds: int = Field(default=120, ge=0, le=3600)

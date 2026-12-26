@@ -35,6 +35,7 @@ class Permission(StrEnum):
     ZONES_WRITE = "zones:write"
     RULES_DRAFT = "rules:draft"
     RULES_PUBLISH = "rules:publish"
+    REPORTS_SCHEDULE = "reports:schedule"
     TELEMETRY_READ = "telemetry:read"
     TELEMETRY_WRITE = "telemetry:write"
     SETTINGS_READ = "settings:read"
@@ -197,6 +198,13 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         allowed_roles=_ADMIN_ONLY,
         api_operations=(),
         dashboard_actions=("Decide about rule releases on Rule Builder",),
+    ),
+    PermissionSpec(
+        permission=Permission.REPORTS_SCHEDULE,
+        description="Plan reports that are made by themselves. Choosing other readers also needs users:read.",
+        allowed_roles=_ENGINEER_UP,
+        api_operations=(),
+        dashboard_actions=("Create, change, pause, and end schedules on Scheduled Reports",),
     ),
     PermissionSpec(
         permission=Permission.TELEMETRY_READ,
