@@ -166,7 +166,6 @@ def test_review_opens_a_specific_illustrative_observation(review):
     ]
     + [
         ("system-health", "System Health", 1024, 768, "expanded", 2),
-        ("live-monitoring", "Live Monitoring", 1024, 768, "expanded", 2),
     ],
 )
 def test_responsive_kpi_rows(review, slug, title, width, height, sidebar, columns):
@@ -268,6 +267,35 @@ def test_responsive_kpi_rows(review, slug, title, width, height, sidebar, column
         )
         row.evaluate("(row) => row.scrollIntoView({block: 'center', behavior: 'instant'})")
         _capture(page, f"{width}x{height}-{sidebar}-{slug}-kpi")
+    finally:
+        page.close()
+
+
+def test_live_monitoring_shows_the_camera_and_then_the_alerts(review):
+    """This page has no row of numbers: the camera comes first, and the alerts below it."""
+    browser, origin, credentials, expect = review
+    page = browser.new_page(viewport={"width": 1024, "height": 768}, reduced_motion="reduce")
+    try:
+        assert page.goto(f"{origin}/live-monitoring").status == 200
+        _sign_in(page, *credentials["viewer"])
+        expect(page.get_by_role("heading", name="Live Monitoring", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Collapse sidebar")).to_be_visible()
+        camera = page.locator(".st-key-live_monitoring_camera")
+        alerts = page.locator(".st-key-live_safety_alerts")
+        expect(camera.get_by_role("heading", name="Live AI Camera", exact=True)).to_be_visible()
+        expect(alerts.get_by_role("heading", name="Live safety alerts", exact=True)).to_be_visible()
+        _settled(page)
+        expect(page.get_by_test_id("stMetric")).to_have_count(0)
+
+        first, second = camera.bounding_box(), alerts.bounding_box()
+        main = page.get_by_test_id("stMain").bounding_box()
+        assert first and second and main
+        assert first["y"] + first["height"] <= second["y"] + 1
+        for box in (first, second):
+            assert main["x"] - 1 <= box["x"] and box["x"] + box["width"] <= main["x"] + main["width"] + 1
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.get_by_test_id("stMain").evaluate("main => main.scrollWidth <= main.clientWidth")
+        _capture(page, "1024x768-expanded-live-monitoring")
     finally:
         page.close()
 

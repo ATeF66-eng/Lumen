@@ -1034,6 +1034,8 @@ need Linux. That found what no other test had seen, and each has a test now: the
 menu of a phone, headings and phrases in tables had no Arabic, Draw Zones did not look where uploads are stored when the outputs
 are somewhere else, and the language of one test stayed for the next one.
 
-One old browser check is wrong, not the page: `test_responsive_kpi_rows` expects four numbers on Live Monitoring. It was written on
+One old browser check was wrong, not the page: `test_responsive_kpi_rows` expected four numbers on Live Monitoring. It was written on
 2026-12-17 at 03:17, and `531056f` took these numbers off the page two hours later. The check only runs when somebody asks for the
-browser checks, so nobody saw it. It is left as it is until somebody decides whether the page or the check is right.
+browser checks, so nobody saw it. The owner decided on 2026-12-27 that the page is right. Live Monitoring has a check of its own
+now, `test_live_monitoring_shows_the_camera_and_then_the_alerts`: the camera, then the alerts, no numbers, nothing wider than the
+screen. The other pages with numbers are checked as before.
