@@ -28,6 +28,7 @@ from lumen.auth.rbac import Permission
 from lumen.config import Settings, get_settings, load_config
 from lumen.dashboard import model_training
 from lumen.dashboard.components import data_table, empty_state, panel
+from lumen.dashboard.i18n import own, t, words_of
 from lumen.dashboard.inference_resources import training_slot
 from lumen.dashboard.model_training import running_job
 from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG, resolve_local_checkpoints
@@ -470,8 +471,8 @@ def _render_examples(result: ModelComparison, repository: Repository, auth: Auth
     st.markdown("**Look at the difference**")
     number = st.selectbox(
         "Image", range(len(result.examples)), key=f"{_KEY}example_{result.comparison_id}",
-        format_func=lambda index: f"{index + 1} of {len(result.examples)} · "
-        f"{_SETS[result.examples[index].source.kind]}",
+        format_func=lambda index: t(f"{index + 1} of {len(result.examples)} · "
+                                    f"{_SETS[result.examples[index].source.kind]}"),
     )
     example = result.examples[number]
     try:
@@ -525,7 +526,7 @@ def render_model_comparison(repository: Repository, auth: AuthContext) -> None:
         key="model_comparison_panel",
     ):
         model = st.segmented_control(
-            "Model", list(_MODELS), default="phone", format_func=_MODELS.__getitem__, key=f"{_KEY}model",
+            "Model", list(_MODELS), default="phone", format_func=words_of(_MODELS), key=f"{_KEY}model",
         ) or "phone"
         results = reader.all(model)
         if not results:
@@ -540,8 +541,8 @@ def render_model_comparison(repository: Repository, auth: AuthContext) -> None:
         def label(name: str) -> str:
             item = by_id[name]
             what = "training result" if name.startswith("job-") else (
-                item.candidate.name if item.candidate else "model in use only")
-            return f"{item.created_at:%Y-%m-%d %H:%M} UTC · {what}"
+                own(item.candidate.name) if item.candidate else "model in use only")
+            return t(f"{item.created_at:%Y-%m-%d %H:%M} UTC · {what}")
 
         result = by_id[st.selectbox("Comparison", list(by_id), format_func=label, key=f"{_KEY}id")]
         decision = result.decision

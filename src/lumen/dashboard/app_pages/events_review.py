@@ -45,6 +45,7 @@ from lumen.dashboard.data import (
 )
 from lumen.dashboard.event_search import render_event_search
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.needs_review import choose_queue, render_needs_review
 from lumen.dashboard.playback import render_playback
@@ -121,7 +122,7 @@ def _render_event_queue(
             rows[event.event_id] = row
 
         labels = {
-            event_id: f"{number}. {row['Observation']} · {row['Location']} · {row['Time']}"
+            event_id: t(f"{number}. {row['Observation']} · {own(row['Location'])} · {row['Time']}")
             for number, (event_id, row) in enumerate(rows.items(), start=offset + 1)
         }
         selected = st.selectbox(
@@ -220,7 +221,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
     ):
         if public_demo:
             st.markdown("**Recorded review note**")
-            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            st.write(own(event.review_note) if event.review_note else "No human review note is recorded for this candidate.")
             if event.reviewed_at is not None:
                 st.caption(f"Reviewed at {event.reviewed_at.strftime('%Y-%m-%d %H:%M:%S UTC')}")
             return False
@@ -233,7 +234,7 @@ def _render_review(repository: Repository, event: Event) -> bool:
                 icon=":material/lock:",
             )
             st.markdown("**Recorded review note**")
-            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            st.write(own(event.review_note) if event.review_note else "No human review note is recorded for this candidate.")
             if event.dismissal_reason is not None:
                 st.caption(f"What was wrong: {REASON_LABELS[event.dismissal_reason]}")
             return False
@@ -357,7 +358,7 @@ def _render_worker(repository: Repository, event: Event) -> bool:
                 "No tag was read with certainty for the whole event."
             )
         else:
-            st.write(f"**{linked.worker_id}**" + (f" · {linked.name}" if can_name else ""))
+            st.write(f"**{own(linked.worker_id)}**" + (f" · {own(linked.name)}" if can_name else ""))
             reads = event.worker.tag_reads if event.worker is not None else 0
             st.caption(
                 f"Confirmed by {reads} readings of the printed tag"
@@ -374,7 +375,7 @@ def _render_worker(repository: Repository, event: Event) -> bool:
                 "Worker in this event",
                 options,
                 index=options.index(current) if current in options else 0,
-                format_func=lambda item: "Unknown" if item is None else f"{item} · {names[item]}",
+                format_func=lambda item: t("Unknown") if item is None else f"{item} · {names[item]}",
                 key=f"event_worker_{event.event_id}",
             )
             reason = st.text_input("Reason (required)", key=f"event_worker_note_{event.event_id}")
@@ -458,7 +459,7 @@ def _render_event_detail(
         else:
             st.caption("Wall-clock timestamp unavailable.")
         if binding := repository.get_worker_alias(event.event_id):
-            st.write("Manual alias", binding.alias)
+            st.write("Manual alias", own(binding.alias))
         duration = event.end_video_time_s - event.start_video_time_s
         st.caption(
             f"Video {event.start_video_time_s:.1f}–{event.end_video_time_s:.1f} s "
@@ -608,7 +609,7 @@ def render() -> None:
             "all",
             *(status.value for status in ReviewStatus if status is not ReviewStatus.PENDING),
         ],
-        format_func=lambda value: (
+        format_func=lambda value: t(
             "All statuses" if value == "all" else REVIEW_STATUS_LABELS[ReviewStatus(value)]
         ),
         key="status_filter",
@@ -616,7 +617,7 @@ def render() -> None:
     selected_type = filter_type.selectbox(
         "Event type",
         options=["all", *(event_type.value for event_type in EventType)],
-        format_func=lambda value: (
+        format_func=lambda value: t(
             "All types" if value == "all" else event_display_title(EventType(value))
         ),
         key="type_filter",
@@ -624,7 +625,7 @@ def render() -> None:
     selected_zone = filter_zone.selectbox(
         "Zone",
         options=["all", *zones],
-        format_func=lambda value: "All zones" if value == "all" else names.zones.get(value, f"Zone {value}"),
+        format_func=lambda value: t("All zones") if value == "all" else names.zones.get(value) or t(f"Zone {value}"),
         key="zone_filter",
     )
 

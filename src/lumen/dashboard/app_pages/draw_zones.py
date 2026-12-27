@@ -30,6 +30,7 @@ from lumen.dashboard.components import (
     panel,
     render_page_header,
 )
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.upload_runner import (
     commit_validated_upload,
@@ -278,7 +279,7 @@ def render() -> None:
     if not allow_usb:
         st.session_state.pop(_LIVE_FRAME_KEY, None)
     source_choice = (
-        st.radio("Frame source", ("Recorded video", "Live camera"), horizontal=True)
+        st.radio("Frame source", ("Recorded video", "Live camera"), horizontal=True, format_func=t)
         if allow_usb
         else "Recorded video"
     )
@@ -325,7 +326,7 @@ def render() -> None:
 
     kpi_row(
         (
-            KpiCard("Source", value=source_label, context="Calibration frame"),
+            KpiCard("Source", value=own(source_label), context="Calibration frame"),
             KpiCard(
                 "Native resolution",
                 value=f"{native_w}x{native_h}",
@@ -333,7 +334,7 @@ def render() -> None:
             ),
             KpiCard(
                 "Target YAML",
-                value=dest_path.name,
+                value=own(dest_path.name),
                 context="Saved under configs/zones/.",
             ),
         ),
@@ -358,7 +359,7 @@ def render() -> None:
             load_choice = st.selectbox(
                 "Existing zones YAML (optional load)",
                 options=existing_options,
-                format_func=lambda v: "Start empty" if not v else Path(v).name,
+                format_func=lambda v: t("Start empty") if not v else Path(v).name,
                 key="draw_zones_existing_select",
             )
         with load_cols[1]:

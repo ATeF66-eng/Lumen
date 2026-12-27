@@ -14,6 +14,7 @@ from lumen.dashboard import preferences
 from lumen.dashboard.auth import enforce_dashboard_auth
 from lumen.dashboard.camera_health import authorized_health_reader
 from lumen.dashboard.components import panel
+from lumen.dashboard.i18n import own
 from lumen.dashboard.preferences import CardChoice
 from lumen.dashboard.registry import PAGES, TOOL_PAGES, permission_for_page
 from lumen.dashboard.report_schedules import authorized_report_inbox
@@ -107,7 +108,7 @@ def _cameras(context: AuthContext) -> None:
             st.caption("No camera is being watched right now.")
         for state in states:
             trouble = [item for item in state.snapshot.conditions if item.state == "active"]
-            st.write(f"**{state.camera_id}** · " + (f"{len(trouble)} open finding{'s' * (len(trouble) > 1)}" if trouble else "No findings"))
+            st.write(f"**{own(state.camera_id)}** · " + (f"{len(trouble)} open finding{'s' * (len(trouble) > 1)}" if trouble else "No findings"))
         st.page_link("app_pages/system_health.py", label="Open System Health")
 
 

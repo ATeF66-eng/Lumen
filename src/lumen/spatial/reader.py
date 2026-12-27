@@ -18,8 +18,9 @@ import numpy as np
 
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
+from lumen.camera.geometry import GeometryLog, GeometryRevision
 from lumen.camera.history import CameraHealthReader, HealthInterval
-from lumen.config import ConfigError, load_config
+from lumen.config import ConfigError, LoadedConfig, load_config
 from lumen.context.zones import ZoneIndex
 from lumen.schemas import (
     TRUSTED_TIMESTAMP_SOURCES,
@@ -59,16 +60,18 @@ _TRACK_MODES = (SpatialMode.DWELL, SpatialMode.MOVEMENT, SpatialMode.CONGESTION)
 
 
 def authorized_spatial_reader(
-    context: AuthContext, repository: Repository, *, health: CameraHealthReader | None = None
+    context: AuthContext, repository: Repository, *, health: CameraHealthReader | None = None,
+    positions: GeometryLog | None = None,
 ) -> SpatialReader:
     """Return a reader for exactly the cameras ``context`` may see.
 
     Needs ``runs:read`` and ``events:read``. Call it for every request with a freshly checked account. Pass the
-    reader of ``authorized_health_reader`` as ``health`` for the same account.
+    reader of ``authorized_health_reader`` as ``health`` for the same account, and ``geometry_log(settings)`` as
+    ``positions``, so recordings keep the zones of their own time after somebody changed them.
     """
     context.require(Permission.RUNS_READ)
     context.require(Permission.EVENTS_READ)
-    return SpatialReader(repository.scoped_to(context.camera_scope), health=health)
+    return SpatialReader(repository.scoped_to(context.camera_scope), health=health, positions=positions)
 
 
 @dataclass
@@ -179,21 +182,29 @@ def _pictures(run: _Run, excluded: Counter[tuple[str, str]]) -> Iterator[tuple[f
             yield time_s, people
 
 
-def _zones(run: _Run) -> tuple[ZoneIndex | None, str]:
-    """Return the zones of a run, if the files on disk are provably the ones it used.
+def _settings_of(run: _Run, positions: Sequence[GeometryRevision]) -> LoadedConfig | None:
+    """Return the settings of a run with the zones it used, or ``None`` if nothing on this computer has its fingerprint.
 
-    A run keeps its settings but not its zones, so the zones come from their own file. The fingerprint of the
-    run covers both. The original settings are tried too, because the copy may point to the zones relatively.
+    A run keeps its settings but not its zones. They are in their own file, or, if that was changed since, with an approved
+    position of the camera. The fingerprint of the run covers both, so neither a date nor a guess decides. The original settings
+    are tried too, because the copy may point to the zones relatively.
     """
-    loaded = None
-    for path in (run.config, Path(run.manifest.config_path)):
-        try:
-            candidate = load_config(path) if path is not None and path.is_file() else None
-        except (ConfigError, OSError, ValueError):
-            continue
-        if candidate is not None and candidate.config_hash == run.manifest.config_hash:
-            loaded = candidate
-            break
+    paths = [path for path in (run.config, Path(run.manifest.config_path)) if path is not None and path.is_file()]
+    kept = [{"zones": item.zones} for item in reversed(positions) if item.zones is not None]
+    for options in ({}, *kept):
+        for path in paths:
+            try:
+                candidate = load_config(path, **options)
+            except (ConfigError, OSError, ValueError):
+                continue
+            if candidate.config_hash == run.manifest.config_hash:
+                return candidate
+    return None
+
+
+def _zones(run: _Run, positions: Sequence[GeometryRevision] = ()) -> tuple[ZoneIndex | None, str]:
+    """Return the zones of a run, if they are provably the ones it used."""
+    loaded = _settings_of(run, positions)
     if loaded is None:
         return None, "not_proven"
     if loaded.zones is None or not loaded.zones.zones:
@@ -206,8 +217,18 @@ def _zones(run: _Run) -> tuple[ZoneIndex | None, str]:
 class SpatialReader:
     """Answer questions about the runs of one repository. Use :func:`authorized_spatial_reader` to create it."""
 
-    def __init__(self, repository: Repository, *, health: CameraHealthReader | None = None) -> None:
-        self._repository, self._health = repository, health
+    def __init__(
+        self, repository: Repository, *, health: CameraHealthReader | None = None, positions: GeometryLog | None = None,
+    ) -> None:
+        self._repository, self._health, self._log = repository, health, positions
+
+    def _positions(self, camera_id: str) -> list[GeometryRevision]:
+        """Return the approved positions of a camera. If they cannot be read, only the zones on the disk count, as without any."""
+        try:
+            return [] if self._log is None else self._log.history(camera_id)
+        except ValueError as exc:
+            logger.warning("%s", exc)
+            return []
 
     # ---------- What is possible ----------
 
@@ -221,7 +242,7 @@ class SpatialReader:
         return RunCapabilities(
             run_id=run_id, camera_id=run.manifest.camera_id, width=run.manifest.source_width,
             height=run.manifest.source_height, synthetic=run.synthetic, clock=run.clock,
-            zones=_zones(run)[1],
+            zones=_zones(run, self._positions(run.manifest.camera_id))[1],
             modes={
                 **dict.fromkeys(_TRACK_MODES, run.problems),
                 SpatialMode.CONFIRMED_EVENTS: run.problems, SpatialMode.UNREVIEWED_EVENTS: run.problems,
@@ -232,7 +253,8 @@ class SpatialReader:
     def zone_shapes(self, run_id: str) -> tuple[ZoneShape, ...]:
         """Return the outlines of the zones a run provably used, for drawing."""
         stored = self._repository.get_run(run_id)
-        zones = None if stored is None else _zones(_checked(stored, True))[0]
+        zones = None if stored is None else _zones(
+            _checked(stored, True), self._positions(stored.manifest.camera_id))[0]
         return () if zones is None else tuple(
             ZoneShape(zone_id=zone.id, name=zone.name, polygon=tuple(zone.polygon)) for zone in zones.zones
         )
@@ -289,7 +311,8 @@ class SpatialReader:
             if reason:
                 return _Answer((reason,))
         first = runs[0].manifest
-        zones, zone_state = _zones(runs[0])
+        positions = self._positions(first.camera_id)
+        zones, zone_state = _zones(runs[0], positions)
         data = SpatialAccumulator(
             Grid.fit(first.source_width, first.source_height, query.columns), zones, query.occupancy_threshold
         )
@@ -320,6 +343,9 @@ class SpatialReader:
             kind="single_run" if view is None else "watched_view",
             id=f"run:{first.run_id}" if view is None else f"view:{view.session_id}:{view.start.isoformat()}",
             zones=zone_state,
+            # The position of that time. A later approval never moves an older recording to the new one.
+            position=next((item.revision for item in reversed(positions) if item.created_at <= runs[0].start), None)
+            if runs[0].clock else None,
         )
         return answer
 

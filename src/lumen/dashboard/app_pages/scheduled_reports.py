@@ -20,6 +20,7 @@ from lumen.dashboard.auth import (
     require_dashboard_access,
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.i18n import t, words_of
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.report_panel import file_name, make_file, render_snapshot
 from lumen.dashboard.report_schedules import (
@@ -158,7 +159,7 @@ def _form(schedules: ReportSchedules, old: Schedule | None) -> Plan | None:
     with left:
         name = st.text_input("Name", old.name if old else "", max_chars=80, key=f"{key}name", placeholder="Night shift, welding")
         kind = st.selectbox(
-            "When", list(_KINDS), index=list(_KINDS).index(old.kind) if old else 1, format_func=_KINDS.__getitem__, key=f"{key}kind")
+            "When", list(_KINDS), index=list(_KINDS).index(old.kind) if old else 1, format_func=words_of(_KINDS), key=f"{key}kind")
         hours, shift_name = None, ""
         if kind == "shift":
             shifts = dict(settings.site_shifts)
@@ -167,7 +168,7 @@ def _form(schedules: ReportSchedules, old: Schedule | None) -> Plan | None:
             names = [*shifts, _OWN_SHIFT]
             current = next((item for item in shifts if old and shifts[item] == old.shift_hours), names[0])
             picked = st.selectbox("Shift", names, index=names.index(current), key=f"{key}shift", format_func=lambda item: (
-                f"{item} · {shifts[item]}" if item in shifts else item))
+                f"{item} · {shifts[item]}" if item in shifts else t(item)))
             if picked in shifts:
                 hours, shift_name = shifts[picked], "" if picked.startswith("Now: ") else picked
             else:
@@ -192,12 +193,12 @@ def _form(schedules: ReportSchedules, old: Schedule | None) -> Plan | None:
             placeholder="All cameras the reader may see")
         language = st.segmented_control(
             "Language of the report", list(_LANGUAGES), default=old.language if old else "en",
-            format_func=_LANGUAGES.__getitem__, key=f"{key}language") or "en"
+            format_func=words_of(_LANGUAGES), key=f"{key}language") or "en"
         keep = st.number_input("Days until a report disappears", 1, 90, old.keep_days if old else 14, key=f"{key}keep")
         chats = schedules.chats()
         chat = st.selectbox(
             "Telegram notice", [None, *chats], index=1 + chats.index(old.notify) if old and old.notify in chats else 0,
-            format_func=lambda item: item or "No notice", key=f"{key}chat", disabled=not chats,
+            format_func=lambda item: item or t("No notice"), key=f"{key}chat", disabled=not chats,
             help="Only says that a report is ready. An administrator allows chats with LUMEN_REPORT_NOTICE_CHATS; "
                  "the chat for alerts is never used.")
     if not name.strip() or not people:
@@ -221,7 +222,7 @@ def _render_history(schedules: ReportSchedules, schedule: Schedule) -> None:
     names = {item.user_id: item.name for item in schedules.readers()}
     data_table(pd.DataFrame([{
         "Period from": _clock(job.period.start, job.period.timezone),
-        "For": names.get(job.destination, "A former reader") if job.kind == "inbox" else f"Telegram: {job.destination}",
+        "For": names.get(job.destination, t("A former reader")) if job.kind == "inbox" else f"Telegram: {job.destination}",
         "State": _STATES[job.state], "Attempts": job.attempts, "Why": _REASONS.get(job.reason, "Another reason"),
         "Finished": _clock(job.finished, job.period.timezone) if job.finished else "–",
     } for job in jobs]), key=f"{_KEY}history", wrap=True, alt="What the worker did")
@@ -231,7 +232,7 @@ def _render_history(schedules: ReportSchedules, schedule: Schedule) -> None:
         with left:
             key = st.selectbox("Failed", list(failed), key=f"{_KEY}failed", format_func=lambda item: (
                 f"{_clock(failed[item].period.start, failed[item].period.timezone)} · "
-                f"{names.get(failed[item].destination, failed[item].destination if failed[item].kind == 'notice' else 'A former reader')}"))
+                f"{names.get(failed[item].destination, failed[item].destination if failed[item].kind == 'notice' else t('A former reader'))}"))
         with right:
             if st.button("Try again", key=f"{_KEY}retry", width="stretch"):
                 _apply("report_schedule.retried", lambda mine: mine.retry(schedule.schedule_id, key),
@@ -258,7 +259,7 @@ def _render_schedules() -> None:
         elif st.session_state.get(f"{_KEY}which", _NEW) not in {_NEW, *known}:
             st.session_state[f"{_KEY}which"] = _NEW
         chosen = st.selectbox("Schedule", [_NEW, *known], key=f"{_KEY}which", format_func=lambda item: (
-            f"{known[item].name} · {_KINDS[known[item].kind]} · {_STATUS[known[item].status]}" if item in known else item))
+            f"{known[item].name} · {t(_KINDS[known[item].kind])} · {t(_STATUS[known[item].status])}" if item in known else t(item)))
         old = known.get(chosen)
         if old is not None and old.status == "disabled":
             st.caption("This schedule has ended.")

@@ -966,3 +966,74 @@ Three visitors at 12 pictures a second needed 3.6 GB, as much as one visitor alo
 the right visitor's mark. It stays off because the owner asked for proof first, and because all visitors' pictures
 are then opened in one process. Before turning it on for the public, test it with real phones for several hours.
 If it fails twice in a row, Lumen goes back to separate processes.
+
+## D-063 - Rules, maps, and zones belong to a position of the camera
+
+- Date: 2026-12-27
+- Status: accepted
+
+An independent review showed that approved rules could be released, and started, with zones of an earlier camera position, because
+only the picture size was compared.
+
+- **A scene is part of the proof.** Trial results and releases hold the approved position and a fingerprint of the zones. It is
+  compared at every step and at every start. Nothing stops monitoring: the installed rules are used, with the reason.
+- **Any new approval ends older rules**, also with the same size and zones. Only a person knows whether a camera hangs
+  elsewhere, and trying the rules again takes a minute.
+- **Going back changes both files or none.** A plan is written first, so a crash can be undone. No database is needed for that.
+- **Old maps keep old zones** through the fingerprint of the run, not through dates.
+- Older releases stay readable with their old fingerprints. Older versions of Lumen refuse the new ones and use the installed rules.
+
+## D-064 - What a test uses is never learned from, by one rule
+
+- Date: 2026-12-27
+- Status: accepted
+- Changes: D-054
+
+The training job had its own check and compared reviews only with held-out reviews. It now uses the same rule as the download of
+training images (`TrainingOnly`): nothing from recordings kept aside, no copies of them, also after their pictures expired, and
+nothing that looks like a fixed test image. Practice images are compared with the tests too.
+
+30 images are needed as before. After copies were left out, three quarters of them must remain for training, because up to a
+quarter is held out. Models trained before this change were not checked again. Their comparisons already leave out test images
+that training has seen (`docs/MODEL_COMPARISON.md`).
+
+## D-065 - Age counts from the queue, and nothing old is sent
+
+- Date: 2026-12-27
+- Status: accepted
+
+The delivery queue used to try once before it deleted what was too old, so a worker that was off for long could still deliver it.
+Retention is a promise about data and comes first. The age counts from entering the queue by the clock of the worker. A server
+that cannot check or store evidence answers 503, not 422, because 422 makes the worker give up for good.
+
+## D-066 - A report is one moment, and says only what recordings tell
+
+- Date: 2026-12-27
+- Status: accepted
+
+The end of the analysis decides about a recording and everything in it. Reports keep the numbers of all observations behind them,
+so deleting any ends the report, including the period before. Shares of recordings that count in part are told only within half a
+point. The alternative, splitting by time, would invent when a rule could judge.
+
+## D-067 - Names are the rule in translations, and words are declared
+
+- Date: 2026-12-27
+- Status: accepted
+
+Translating at the door to the browser made pages simple, but it also translated a camera called "Open". A list of exceptions
+would never be complete. So parts of sentences, choices, and cells are names unless the code says otherwise, and names that stand
+alone are marked. The price is that a new choice of words stays English until it is declared, which a test finds.
+
+## D-068 - What was never looked at is looked at now
+
+- Date: 2026-12-27
+- Status: accepted
+
+The checks that a computer usually skips were all run once: the browser checks over HTTPS, the graphics card, and the ones that
+need Linux. That found what no other test had seen, and each has a test now: the search button lay over the button that closes the
+menu of a phone, headings and phrases in tables had no Arabic, Draw Zones did not look where uploads are stored when the outputs
+are somewhere else, and the language of one test stayed for the next one.
+
+One old browser check is wrong, not the page: `test_responsive_kpi_rows` expects four numbers on Live Monitoring. It was written on
+2026-12-17 at 03:17, and `531056f` took these numbers off the page two hours later. The check only runs when somebody asks for the
+browser checks, so nobody saw it. It is left as it is until somebody decides whether the page or the check is right.

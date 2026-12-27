@@ -57,6 +57,17 @@ def test_draw_zones_registry_and_frame_extraction(synthetic_video: Path, tmp_pat
     assert safe_path.name == "evil_cam.yaml"
 
 
+def test_uploads_are_offered_wherever_the_outputs_are(
+    synthetic_video: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page stores an upload in the folder of the settings, so it has to look for it there too."""
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "elsewhere"))
+    get_settings.cache_clear()
+    stored = upload_runner.persist_uploaded_file(
+        "gate.mp4", synthetic_video.read_bytes(), uploads_dir=upload_runner.default_uploads_dir())
+    assert stored.path.resolve() in zone_editor.discover_source_videos(tmp_path / "project")
+
+
 def test_build_zones_file_from_raw_validates_and_renders(
     synthetic_video: Path, tmp_path: Path
 ) -> None:

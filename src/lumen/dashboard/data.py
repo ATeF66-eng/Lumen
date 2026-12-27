@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from lumen.config import AppConfig
 from lumen.context.zones import ZoneError, read_zones_file
+from lumen.dashboard.i18n import own
 from lumen.eval.runtime import RuntimeEvaluation, evaluate_runtime
 from lumen.schemas import (
     DetectionRecord,
@@ -307,12 +308,12 @@ def run_label(run: StoredRun) -> str:
     manifest = run.manifest
     source = run_source(run)
     filename = (
-        f" · {Path(manifest.video_path).name}"
+        f" · {own(Path(manifest.video_path).name)}"
         if source in {RunSource.RECORDED_ML, RunSource.RECORDED_REHEARSAL}
         else ""
     )
     return (
-        f"{source}{filename} · {manifest.camera_id} · {format_wall_clock(manifest.started_at)}"
+        f"{source}{filename} · {own(manifest.camera_id)} · {format_wall_clock(manifest.started_at)}"
         + (f" · {manifest.status.value.title()}" if manifest.status is not RunStatus.COMPLETED else "")
     )
 

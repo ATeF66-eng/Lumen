@@ -59,7 +59,7 @@ publishes Lumen handles the connection, so its terms apply too. Details:
 
 Alerts are off until an administrator sets `LUMEN_TELEGRAM_BOT_TOKEN` and connects a chat. Each message
 then holds the event type, camera name or uploaded video file name, zone ID, time, missing PPE items, and the number of similar
-events held back. It never holds pictures, worker names, or worker IDs. Do not put personal names in
+events held back. If summaries are on, one more message gives the number of repeats and their first and last time. It never holds pictures, worker names, or worker IDs. Do not put personal names in
 camera names, video file names, or zone IDs.
 
 Messages pass through Telegram and stay in the chat until someone deletes them there; `lumen purge`
@@ -102,6 +102,19 @@ way to count events per worker.
   annotation files are gitignored.
 - `reports/eval_report.md` — the committed sample is synthetic. Real reports are local unless a
   reviewer explicitly chooses to share them.
+
+Parts of Lumen that were added in December 2026 keep small files of their own in the output folder. None holds a picture, unless
+it says so, and `lumen purge` does not reach them:
+
+- `geometry/`, `rule-drafts/`, `rule-replays/`, and `rule-releases/`: zones, settings, counts, times, and who approved what and why.
+  Reasons and notes are kept for good, so write no personal names in them.
+- `camera-health/`: states and measurements of cameras, 30 days.
+- `report-schedules/`: schedules, and finished reports for each reader until they expire. They list observations with camera, place, time, and
+  decision, and name no worker and no reviewer. A report is refused and removed when an observation behind any of its numbers
+  was deleted, also one of the period it is compared with.
+- `model-comparisons/`: results and fingerprints of test images, which cannot be turned back into pictures.
+- The Linux camera worker keeps undelivered observations **with their evidence clips and pictures** on its own disk, for 7 days
+  from the moment they were queued if nothing else is set. After that they are deleted and never sent.
 
 No `.env`, API keys, tokens, or credentials are committed. The database URL and API key come from
 environment variables. Model weights are never committed.
@@ -159,6 +172,10 @@ recordings and clips retain the pixels saved when they were created.
 
 Do not expose the API or dashboard to an untrusted network without an authenticated reverse proxy
 and a site privacy review.
+
+- The original video of a recording has no blur. Watching it needs `runs:original`, which engineers and administrators have. The
+  annotated video needs `runs:read`.
+- Reports hold only the cameras of the account, and are checked again when they are shown and saved.
 
 ## 6. Retention and purge
 

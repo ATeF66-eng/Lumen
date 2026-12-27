@@ -21,9 +21,9 @@ from lumen.camera.geometry import (
     GeometryRevision,
     geometry_log,
     needs_review,
-    zones_digest,
 )
 from lumen.camera.quality import BRIGHT_BRIGHTNESS, DARK_BRIGHTNESS, LOW_BLUR_VARIANCE, measure_gray
+from lumen.camera.scene import zones_digest
 from lumen.config import Settings, get_settings
 from lumen.context.zones import ZoneError, read_zones_file, write_zones_file
 from lumen.dashboard.auth import (
@@ -33,6 +33,8 @@ from lumen.dashboard.auth import (
 )
 from lumen.dashboard.camera_health import authorized_health_reader
 from lumen.dashboard.components import data_table, panel
+from lumen.dashboard.i18n import t
+from lumen.rule_builder.release import ReleaseConflict, ReleaseLog, release_folder
 from lumen.schemas import ZonesFile, utcnow
 
 _KEY = "camera_geometry_"
@@ -55,6 +57,7 @@ class CameraGeometry:
 
     def history(self, camera_id: str) -> list[GeometryRevision]:
         self._allowed(camera_id)
+        self._log.recover(camera_id)
         return self._log.history(camera_id)
 
     def moved(self, camera_id: str) -> bool:
@@ -66,6 +69,10 @@ class CameraGeometry:
             return False
         return any(item.camera_id == camera_id and item.live and item.status == "moved" for item in warnings)
 
+    def _not_moved(self, camera_id: str) -> None:
+        if self.moved(camera_id):
+            raise ValueError("The camera is reported as moved. Stop live detection, start it again, and take a new picture.")
+
     def approve(
         self, camera_id: str, expected: int, resolution: tuple[int, int], evidence: Evidence, *, zones: ZonesFile | None,
         floor: Sequence[FloorPoint] = (), note: str = "",
@@ -73,8 +80,7 @@ class CameraGeometry:
         """Save the next position. ``expected`` is the revision the person looked at. An invalid one changes nothing."""
         self._context.require(Permission.ZONES_WRITE)
         self._allowed(camera_id)
-        if self.moved(camera_id):
-            raise ValueError("The camera is reported as moved. Stop live detection, start it again, and take a new picture.")
+        self._not_moved(camera_id)
         # Everything is checked here again, whatever the page showed.
         item = GeometryRevision(
             camera_id=camera_id, revision=expected + 1, resolution=resolution, zones=zones,
@@ -84,17 +90,23 @@ class CameraGeometry:
         return item
 
     def go_back(self, camera_id: str, expected: int, to: int, zones_path: Path | None) -> GeometryRevision:
-        """Approve an earlier position again, with its zones. Results of the time in between keep theirs."""
+        """Approve an earlier position again, with its zones. Results of the time in between keep theirs.
+
+        If the zones cannot be written, the approved position stays as it was. A position without zones takes the file away.
+        """
         self._context.require(Permission.ZONES_WRITE)
         history = self.history(camera_id)
+        self._not_moved(camera_id)
         old = next((item for item in history if item.revision == to), None)
         if old is None or to == len(history):
             raise ValueError("There is no such earlier position.")
         item = old.model_copy(update={
             "revision": expected + 1, "created_at": utcnow(), "created_by": self._context.actor_label, "restores": to, "note": ""})
-        self._log.add(item)
-        if zones_path is not None and old.zones is not None:
-            write_zones_file(zones_path, old.zones)
+        if zones_path is None:
+            self._log.add(item)
+        else:
+            self._log.add_with_zones(item, zones_path, lambda: (
+                zones_path.unlink(missing_ok=True) if old.zones is None else write_zones_file(zones_path, old.zones)))
         return item
 
 
@@ -254,6 +266,16 @@ def render_camera_geometry(
             _render_history(camera_id, history, zones_path)
 
 
+def _uses_released_rules(camera_id: str) -> bool:
+    """Whether an approval ends a release. Whoever approves should know it before, not from the camera."""
+    settings = get_settings()
+    try:
+        entry = ReleaseLog(release_folder(settings)).active(camera_id) if settings.rule_releases else None
+    except (ReleaseConflict, OSError):
+        return False
+    return entry is not None and entry.rules is not None
+
+
 def _saved_zones(path: Path, camera_id: str, resolution: tuple[int, int]) -> tuple[ZonesFile | None, str | None]:
     """Read the saved zones of this camera, or say why they cannot be part of an approval."""
     if not path.is_file():
@@ -315,6 +337,8 @@ def _render_steps(
     st.markdown("**What changes**")
     for text in differences(old, resolution, zones, plane):
         st.markdown(f"- {text}")
+    if _uses_released_rules(camera_id):
+        st.markdown("- The released rules of this camera are not used any more from its next start. Try them again, and release them.")
     note = st.text_input("Note", key=f"{key}note", max_chars=300, placeholder="Moved to the new pole")
     ready = upright and still and fit and complete and problem is None and not outside and not moved
     if st.button("Approve this position", type="primary", key=f"{_KEY}approve", disabled=not ready):
@@ -338,10 +362,10 @@ def _render_history(camera_id: str, history: list[GeometryRevision], zones_path:
             "Position": item.revision, "Approved": f"{item.created_at:%Y-%m-%d %H:%M} UTC", "By": item.created_by,
             "Picture": f"{item.resolution[0]} × {item.resolution[1]}", "Zones": len(item.zones.zones) if item.zones else 0,
             "Meters": f"±{item.floor.check_error_m:.2f} m" if item.floor else "–",
-            "Note": f"Went back to {item.restores}" if item.restores else item.note,
+            "Note": t(f"Went back to {item.restores}") if item.restores else item.note,
         } for item in reversed(history)]), key=f"{_KEY}history", wrap=True, alt="Approved positions of this camera")
         newest = history[-1]
-        to = st.selectbox("Go back to", [item.revision for item in history[-2::-1]], key=f"{_KEY}back_to", format_func=lambda item: f"Position {item}")
+        to = st.selectbox("Go back to", [item.revision for item in history[-2::-1]], key=f"{_KEY}back_to", format_func=lambda item: t(f"Position {item}"))
         old = history[to - 1]
         for text in differences(newest, old.resolution, old.zones, old.floor):
             st.markdown(f"- {text}")

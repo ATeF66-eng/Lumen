@@ -42,6 +42,7 @@ from lumen.dashboard.data import (
     run_source_notice,
 )
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.i18n import own, t, words_of
 from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.review_reasons import (
@@ -167,7 +168,7 @@ def _render_run_results(repository: Repository, stored_run: StoredRun) -> None:
         selected_id = st.selectbox(
             "Select candidate event to inspect clip and review",
             options=list(event_map.keys()),
-            format_func=lambda eid: event_label(event_map[eid]),
+            format_func=lambda eid: t(event_label(event_map[eid])),
             key="upload_event_selector",
         )
         ev = event_map[selected_id]
@@ -354,7 +355,7 @@ def render() -> None:
                     (
                         KpiCard(
                             "Uploaded clip",
-                            value=uploaded.name,
+                            value=own(uploaded.name),
                             context=f"{uploaded.size / (1024 * 1024):.1f} MB",
                         ),
                         KpiCard(
@@ -412,7 +413,7 @@ def render() -> None:
             selected_cfg = st.selectbox(
                 "Pipeline config YAML",
                 options=list(config_labels.keys()),
-                format_func=lambda key: config_labels[key],
+                format_func=lambda key: t(config_labels[key]) if key == safety_config else config_labels[key],
                 key="upload_config_select",
             )
             safety_pipeline = selected_cfg == safety_config
@@ -422,7 +423,7 @@ def render() -> None:
             zones_choice = st.selectbox(
                 "Zones YAML override",
                 options=list(zone_labels.keys()),
-                format_func=lambda key: zone_labels[key],
+                format_func=words_of(zone_labels),
                 key="upload_zones_select",
             )
         with cfg_cols[1]:
@@ -431,11 +432,11 @@ def render() -> None:
                 preset_choice = st.selectbox(
                     "Pipeline preset",
                     options=[AUTO_UPLOAD_PRESET, "", *presets],
-                    format_func=lambda val: {
+                    format_func=lambda val: t({
                         AUTO_UPLOAD_PRESET: "Automatic",
                         "": "None (use config as-is)",
                         "occluded_people": "Occluded people",
-                    }.get(val, val),
+                    }.get(val, val)),
                     key="upload_preset_select",
                 )
             max_frames_val = st.number_input(

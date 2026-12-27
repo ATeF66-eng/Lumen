@@ -18,6 +18,7 @@ from lumen.dashboard.data import (
     event_location_label,
     event_time_label,
 )
+from lumen.dashboard.i18n import own, t, words_of
 from lumen.dashboard.search import LONGEST, Choice, local_time
 from lumen.schemas import Event, EventType, ReviewStatus
 from lumen.storage import Repository, StoredRun
@@ -73,7 +74,7 @@ def _pick(place: Any, label: str, options: list[Any], value: Any, everything: st
     choices = ["", *options]
     return place.selectbox(
         label, choices, choices.index(value) if value in options else 0, key=key, help=help,
-        format_func=lambda item: name(item) if item else everything) or None
+        format_func=lambda item: name(item) if item else t(everything)) or None
 
 
 def _boxes(repository: Repository, state: _State, timezone: str) -> tuple[Choice, dict[str, StoredRun]]:
@@ -89,9 +90,10 @@ def _boxes(repository: Repository, state: _State, timezone: str) -> tuple[Choice
     one, two, three = st.columns(3, gap="medium")
     first = one.date_input("From day", old.first, key=f"{key}first")
     last = one.date_input("Until day", old.last, key=f"{key}last", help="The whole day counts.")
-    kind = _pick(two, "Event type", list(EventType), old.kind, "All types", f"{key}kind", event_display_title)
+    kind = _pick(two, "Event type", list(EventType), old.kind, "All types", f"{key}kind",
+                 lambda item: t(event_display_title(item)))
     status = _pick(
-        two, "Review status", list(ReviewStatus), old.status, "All statuses", f"{key}status", REVIEW_STATUS_LABELS.__getitem__)
+        two, "Review status", list(ReviewStatus), old.status, "All statuses", f"{key}status", words_of(REVIEW_STATUS_LABELS))
     camera = _pick(three, "Camera", repository.camera_ids(), old.camera, "All cameras", f"{key}camera", str)
     # Another camera has other zones and recordings, so their boxes are other ones.
     zone = _pick(three, "Zone", repository.zone_ids(camera), old.zone, "All zones", f"{key}zone_{camera}", str)
@@ -171,8 +173,8 @@ def _render_list(state: _State, events: list[Event], shown: dict[str, Event], to
 
     def label(event_id: str) -> str:
         event = shown[event_id]
-        return (f"{event_display_title(event.event_type)} · {event.camera_id} · {event_time_label(event)}"
-                + ("" if event_id in here else " · not in this list"))
+        return t(f"{event_display_title(event.event_type)} · {own(event.camera_id)} · {event_time_label(event)}"
+                 + ("" if event_id in here else " · not in this list"))
 
     ids = list(shown)
     # The key changes with the list, so the box always starts with the open observation.

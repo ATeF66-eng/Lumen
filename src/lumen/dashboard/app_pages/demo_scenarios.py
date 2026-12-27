@@ -7,6 +7,7 @@ import streamlit as st
 from lumen.auth.rbac import Permission
 from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import empty_state, panel, render_page_header
+from lumen.dashboard.i18n import t
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.demo.guided import (
     FPS,
@@ -29,7 +30,7 @@ def render() -> None:
     render_page_header(PAGE.title, PAGE.purpose, eyebrow=PAGE.group, notice=NOTICE, show_logo=True, scene="blocks")
     chosen = st.pills(
         "Scenario", [item.id for item in SCENARIOS], key=f"{_KEY}which",
-        format_func=lambda item: next(one.title for one in SCENARIOS if one.id == item))
+        format_func=lambda item: t(next(one.title for one in SCENARIOS if one.id == item)))
     scenario = next((item for item in SCENARIOS if item.id == chosen), None)
     if scenario is None:
         st.caption("Choose one. Each takes about a minute.")

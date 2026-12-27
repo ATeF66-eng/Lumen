@@ -13,6 +13,7 @@ from lumen.config import get_settings
 from lumen.dashboard.auth import enforce_dashboard_auth
 from lumen.dashboard.data import OVERVIEW_REVIEW_TARGET_KEY, event_display_title, event_time_label
 from lumen.dashboard.event_search import FIND_REQUEST_KEY
+from lumen.dashboard.i18n import own
 from lumen.dashboard.registry import PageDefinition, permission_for_page
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.search import LONGEST, Choice, find, local_time
@@ -21,7 +22,8 @@ from lumen.schemas import Event
 _KEY = "lumen_palette_"
 _MORE = 20
 _STYLE = """<style>
-.st-key-lumen_palette { position: fixed; top: 9px; right: 172px; z-index: 999991; width: auto; }
+/* As high as the header of Streamlit, and below its menu. On a phone the open menu lies over it, and so does its button to close. */
+.st-key-lumen_palette { position: fixed; top: 9px; right: 172px; z-index: 999990; width: auto; }
 .st-key-lumen_palette button { height: 40px; min-height: 40px; padding: 0 16px; border-radius: 20px; }
 @media (max-width: 640px) {
   .st-key-lumen_palette { right: 132px; }
@@ -44,7 +46,7 @@ def _open(slug: str, pages: Sequence[PageDefinition]) -> None:
 
 
 def _event_text(event: Event) -> str:
-    return f"{event_display_title(event.event_type)} · {event.camera_id} · {event_time_label(event)}"
+    return f"{event_display_title(event.event_type)} · {own(event.camera_id)} · {event_time_label(event)}"
 
 
 def render_palette(context: AuthContext, pages: Sequence[PageDefinition]) -> None:
@@ -103,7 +105,7 @@ def render_search(menu: tuple[PageDefinition, ...]) -> None:
             st.caption(f"Recordings · {found.runs_total:,}")
             for run in found.runs:
                 manifest = run.manifest
-                if hit(f"{manifest.camera_id} · {local_time(manifest.started_at, settings.site_timezone)}", ":material/movie:"):
+                if hit(f"{own(manifest.camera_id)} · {local_time(manifest.started_at, settings.site_timezone)}", ":material/movie:"):
                     st.session_state[FIND_REQUEST_KEY] = Choice(run=manifest.run_id)
                     _open("events-review", pages)
         if found.events and review:

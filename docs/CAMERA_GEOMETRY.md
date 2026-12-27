@@ -1,7 +1,8 @@
 # Camera positions and meters
 
 **Draw Zones → 4. Approve the camera position** says that a picture size, a position, and the saved zones of a camera belong
-together. Lumen then notices when one of them changes. It changes no detection, no rule, no alert, and no chart.
+together. Lumen then notices when one of them changes. An approval starts no detection and changes no rule by itself. Released rules
+that were tried with another position or with other zones are not used any more, see below.
 
 ## The steps
 
@@ -34,17 +35,42 @@ There is no answer outside, for stairs, or above the floor. It is not a 3D map.
 |---|---|
 | The picture has another size | Also with the same shape: nobody knows whether it was cut or scaled, so nothing is converted |
 | The camera moved | From camera health, since watching began |
-| The zones were changed | Compared with the saved file |
+| The zones were changed | Compared with the saved file: shapes, kinds, and which are on. A new name or the same shapes saved again are no change |
+
+## Rules belong to a position
+
+A [rule draft](RULE_BUILDER.md) is tried, approved, and released for one scene: the approved position, or none, and the shapes of
+its zones. Both are written into the result of the trial and into the release. They are compared again when somebody asks,
+approves, releases, or goes back, and each time a camera starts. If something is different, the installed rules are used, and
+the page and the camera status say why and what to do:
+
+- **Approved again**, also with the same picture size and the same zones: try the rules on a recording made since then.
+- **Zones changed, deleted, or damaged**: make a draft with the zones of now.
+- **The camera moved** after the trial, as camera health saw it, also if it was started again since: approve its position first.
+- **The positions cannot be read**: nobody knows whether the rules fit.
+
+Going back to an earlier position is that position again, so rules tried with it fit again. Rules from before the first approval
+belong to the first position.
 
 ## Going back
 
 "Earlier positions" brings back an older one together with its zones, after showing what changes. It becomes a new entry. If two
-people approve at the same time, the second has to look again. An approval that fails changes nothing.
+people approve at the same time, the second has to look again. An approval that fails changes nothing. As for an approval, a
+camera that is reported as moved has to be started again first.
+
+Going back changes two files, the zones and the list of positions, or neither:
+
+- If the zones cannot be written, or the position cannot be added, everything is as before.
+- If the position had no zones, the zones file is taken away.
+- What the zones file held before is kept as `zones-before-<number>.yaml` beside the positions.
+- One change at a time: a second person waits up to 10 seconds and is then told so. A process that ends lets go by itself.
+- If the computer stops in the middle, a small file `plan.json` says what was about to happen. The next look at the camera, or its
+  next start, finishes or undoes it. Zones that somebody saved in the meantime are not touched. Nothing has to be done by hand.
 
 ## What is kept
 
-One small file for each approval in `outputs/geometry/`, never changed later: size, zones, points, errors, who, and when. No
-picture.
+One small file for each approval in `outputs/geometry/`, never changed later: size, zones, points, errors, who, and when, and the
+zones files that were replaced by going back. No picture.
 
 ## For other parts of Lumen
 
@@ -54,6 +80,9 @@ position.floor.meters(x, y)                                       # (3.1, 7.4), 
 needs_review(position, resolution=(1920, 1080), zones=zones, zones_known=True)   # "none", "resolution_changed", ...
 ```
 
-`geometry_at` does not check rights. Check the camera first. Maps (B1) and rule drafts (D1) do not read it yet.
+`geometry_at` does not check rights. Check the camera first.
+
+`lumen.camera.scene` compares a position and zones with now, for rules. [Maps](SPATIAL.md) take the zones of an earlier position for
+older recordings, so a new approval changes no older map.
 
 To remove the feature, delete the call of `render_camera_geometry` in `app_pages/draw_zones.py`.

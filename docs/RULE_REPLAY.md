@@ -13,7 +13,8 @@ a real run gives the same observations at the same times.
 - A timeline and a list. "Opens at" is the moment it was certain, which is when a message would be sent.
 - A link to stored evidence, only where Lumen really kept an observation of the same person at that time. New
   observations have no pictures.
-- What limits the answer: breaks, failed pictures, observations cut by the start or the end, or other models.
+- What limits the answer: breaks, failed pictures, observations cut by the start or the end, other models, or a recording from
+  before the camera got its present position.
 
 **A dash is not zero.** If the recording did not look for `no_helmet`, had no body poses, or kept only boxes above a
 higher limit, the rule is "Not known". If the draft changes that rule, there is no result, and the reason is shown.
@@ -36,7 +37,7 @@ Running needs `rules:draft` and `runs:read`, and a recording of the draft's own 
 Reading receipts needs `zones:read` and `runs:read`.
 
 A **receipt** is bound to the exact draft version, the rules it was compared with, the recording's stored pictures, the
-camera and model files, and the way of counting. When one of them changes, `stale` names it. The next recording of the
+camera and model files, the position of the camera and its zones, and the way of counting. When one of them changes, `stale` names it. The next recording of the
 same camera changes nothing. A receipt approves nothing.
 
 ## How it works

@@ -30,6 +30,7 @@ from lumen.dashboard.auth import (
     require_dashboard_access,
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.i18n import t, words_of
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.schemas import EventType, utcnow
@@ -136,7 +137,7 @@ def _render_rules(rules: AlertRules, auth: AuthContext) -> None:
             enabled = st.toggle("Send alerts", value=rules.enabled, key="alerts_enabled")
             types = st.multiselect(
                 "Send a message for", list(EventType), default=rules.event_types,
-                format_func=TITLES["en"].__getitem__, key="alerts_types",
+                format_func=words_of(TITLES["en"]), key="alerts_types",
             )
             repeat, language = st.columns(2)
             minutes = repeat.number_input(
@@ -147,7 +148,7 @@ def _render_rules(rules: AlertRules, auth: AuthContext) -> None:
             )
             chosen = language.selectbox(
                 "Language", list(_LANGUAGES), index=list(_LANGUAGES).index(rules.language),
-                format_func=_LANGUAGES.__getitem__, key="alerts_language",
+                format_func=words_of(_LANGUAGES), key="alerts_language",
             )
             summaries = st.toggle(
                 "Send a summary of the repeats", value=rules.summaries, key="alerts_summaries",
@@ -191,7 +192,7 @@ def _render_log() -> None:
                     "Event": TITLES["en"][EventType(item["event_type"])],
                     "Camera or video": item["camera"],
                     "Result": _STATUS.get(item["status"], item["status"]),
-                    "Reason": item["detail"],
+                    "Reason": t(item["detail"]),
                 }
                 for item in entries
             ]),

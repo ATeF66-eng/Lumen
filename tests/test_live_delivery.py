@@ -343,6 +343,181 @@ def test_old_segments_expire_with_a_number(queue) -> None:
     assert delivery.health()["expired"] == 2 and queue.server.runs == {}
 
 
+@pytest.mark.parametrize("way", ["restart", "same_program", "killed_while_recording"])
+def test_nothing_too_old_is_ever_sent(queue, way) -> None:
+    keep = timedelta(days=7)
+    delivery = queue(keep=keep)
+    directory = segment(delivery, size=10, seal=way != "killed_while_recording")
+    if way == "killed_while_recording":
+        (directory / "manifest.json").unlink()
+    queue.clock.at = DAY + timedelta(days=5)
+    fresh = segment(delivery, 2, at=queue.clock.at)
+    queue.server.next = [httpx.ConnectError("off")] * 3
+    rounds(delivery)
+    # The line comes back after eight days, with or without a restart.
+    queue.clock.at = DAY + timedelta(days=8)
+    if way != "same_program":
+        delivery = queue(keep=keep)
+    delivery._pause = (0.0, 1.0)
+    rounds(delivery)
+    assert queue.server.runs == {f"live_{2:032x}": names(2)} and not directory.exists() and not fresh.exists()
+    assert delivery.health()["expired"] == 2 and queue(keep=keep).health()["expired"] == 2
+
+
+def test_the_limit_is_exact_and_counts_from_the_queue(queue) -> None:
+    delivery = queue(keep=timedelta(days=7))
+    segment(delivery)
+    queue.clock.at = DAY + timedelta(days=7)
+    rounds(delivery)
+    assert queue.server.runs[f"live_{1:032x}"] == names(1)
+    # A long recording counts from the moment it entered the queue. Its own time only gives the order.
+    segment(delivery, 2, at=DAY - timedelta(days=30))
+    queue.clock.at += timedelta(days=7)
+    rounds(delivery)
+    assert list(queue.server.runs) == [f"live_{number:032x}" for number in (1, 2)]
+    segment(delivery, 3)
+    queue.clock.at += timedelta(days=7, microseconds=1)
+    rounds(delivery)
+    assert len(queue.server.runs) == 2 and delivery.health()["expired"] == 2
+
+
+def test_a_queue_of_an_older_version_has_a_limit_too(queue) -> None:
+    delivery = queue(keep=timedelta(days=7))
+    directory = segment(delivery)
+    (directory / ".delivery/queued").unlink()
+    queue.clock.at = DAY + timedelta(days=8)
+    rounds(queue(keep=timedelta(days=7)))
+    assert queue.server.runs == {} and not directory.exists()
+
+
+def test_becoming_too_old_in_the_middle_stops_the_next_observation(queue) -> None:
+    delivery = queue(keep=timedelta(days=7))
+    directory = segment(delivery, events=4, size=10)
+    queue.clock.at = DAY + timedelta(days=7)
+    taken = queue.server._take
+
+    def slow(run, action, name, content):
+        if name == names(1, 4)[1]:
+            queue.clock.at += timedelta(seconds=1)
+        return taken(run, action, name, content)
+
+    queue.server._take = slow
+    rounds(delivery)
+    assert queue.server.runs[f"live_{1:032x}"] == names(1, 4)[:2] and not queue.server.finished
+    # The rest is gone from the disk, and the server hears that the recording ended and is not complete.
+    rounds(delivery)
+    end = queue.server.finished[f"live_{1:032x}"]
+    assert queue.server.runs[f"live_{1:032x}"] == names(1, 4)[:2] and end["status"] == "failed"
+    assert "could not be delivered" in end["error"] and delivery.health()["expired"] == 2 and not directory.exists()
+
+
+def test_the_end_of_an_expired_recording_waits_for_the_line_but_not_for_ever(queue) -> None:
+    keep = timedelta(days=7)
+    delivery = queue(keep=keep)
+    directory = segment(delivery, events=3, size=10)
+    queue.server.next = [None, None, *[httpx.ConnectError("off")] * 100]
+    rounds(delivery)
+    queue.clock.at = DAY + timedelta(days=8)
+    delivery = queue(keep=keep)
+    rounds(delivery)
+    # No observation and no evidence is left, only the note for the server.
+    assert sorted(path.name for path in directory.iterdir()) == [".delivery", "manifest.json"]
+    marks = {path.name for path in (directory / ".delivery").iterdir()}
+    assert "closing" in marks
+    rounds(delivery, 3)
+    assert {path.name for path in (directory / ".delivery").iterdir()} == marks
+    assert not list(directory.glob(".delivery/event-*")) and delivery.health()["expired"] == 2 and delivery.health()["pending"] == 0
+    queue.clock.at = DAY + timedelta(days=14, seconds=1)
+    rounds(queue(keep=keep))
+    assert not directory.exists() and queue.server.runs[f"live_{1:032x}"] == names(1, 3)[:1] and not queue.server.finished
+
+
+def test_a_recording_that_only_lacks_its_end_stays_complete(queue) -> None:
+    delivery = queue(keep=timedelta(days=7))
+    directory = segment(delivery)
+    # Everything arrived but the end, and then the line was gone for longer than observations are kept.
+    queue.server.next = [None, None, None, *[httpx.ConnectError("off")] * 3]
+    rounds(delivery)
+    queue.clock.at = DAY + timedelta(days=9)
+    delivery = queue(keep=timedelta(days=7))
+    rounds(delivery)
+    assert queue.server.finished[f"live_{1:032x}"]["status"] == "completed" and not directory.exists()
+    assert delivery.health()["expired"] == 0
+
+
+def test_what_was_set_aside_is_counted_when_it_goes(queue) -> None:
+    delivery = queue(keep=timedelta(days=7))
+    segment(delivery, events=3)
+    queue.server.refuse[names(1)[1]] = 422
+    rounds(delivery)
+    assert (delivery.health()["set_aside"], delivery.health()["expired"]) == (1, 0)
+    queue.clock.at = DAY + timedelta(days=8)
+    rounds(delivery)
+    assert (delivery.health()["set_aside"], delivery.health()["expired"]) == (0, 1) and not list(queue.spool.glob("run-*"))
+
+
+@pytest.mark.parametrize("answer", [200, 202])
+def test_a_page_in_between_that_says_yes_is_no_receipt(queue, answer) -> None:
+    """A guest network or a login page answers everything kindly. Lumen has not seen the observation then."""
+    delivery = queue()
+    segment(delivery)
+    queue.server.next = [answer] * 5
+    rounds(delivery)
+    assert delivery.health()["reason"] == "ingestion_off" and delivery.health()["pending"] == 2 and delivery.health()["set_aside"] == 0
+    queue.server.next, delivery._pause = [], (0.0, 1.0)
+    rounds(delivery)
+    assert queue.server.runs[f"live_{1:032x}"] == names(1)
+
+
+def on_disk(spool: Path) -> int:
+    return sum(path.stat().st_size for path in spool.rglob("*") if path.is_file())
+
+
+def test_the_size_of_the_queue_counts_the_observations_themselves(queue) -> None:
+    delivery = queue()
+    directory = segment(delivery, events=0, seal=False)
+    before = delivery.health()["bytes"]
+    for index in range(20):
+        add(delivery, directory, f"live_{1:032x}", index, size=100)
+    grown = delivery.health()["bytes"]
+    described = sum(path.stat().st_size for path in directory.glob(".delivery/event-*.json"))
+    assert grown - before == 20 * 100 + described > 20 * 500
+    # The estimate between two measurements is what a measurement finds.
+    delivery._measure()
+    assert 0 <= delivery.health()["bytes"] - on_disk(queue.spool) <= 10 and abs(delivery.health()["bytes"] - grown) < 4000
+    # So the limit holds also when many small observations come between two measurements.
+    small = queue(limit_bytes=on_disk(queue.spool) + 5_000)
+    taken = [add(small, directory, f"live_{1:032x}", 100 + index) for index in range(20)]
+    assert True in taken and False in taken and on_disk(queue.spool) <= small._limit + 200
+    assert small.health()["not_queued"] == taken.count(False)
+
+
+def test_an_estimate_refuses_nothing(queue) -> None:
+    delivery = queue(limit_bytes=30_000)
+    directory = segment(delivery, events=1, size=10_000, seal=False)
+    # The next picture was on the disk already when the size was measured, so the estimate would count it twice.
+    (directory / "clips/1.mp4").write_bytes(b"x" * 10_000)
+    delivery._measure()
+    assert add(delivery, directory, f"live_{1:032x}", 1, size=10_000) and delivery.health()["not_queued"] == 0
+
+
+def test_what_comes_during_a_measurement_is_not_forgotten(queue, monkeypatch) -> None:
+    delivery = queue()
+    directory = segment(delivery, events=1, seal=False)
+    real = Path.rglob
+
+    def slow(self, pattern):
+        found = list(real(self, pattern))
+        if self == delivery.spool:
+            add(delivery, directory, f"live_{1:032x}", 5, size=7_000)
+        return iter(found)
+
+    monkeypatch.setattr(Path, "rglob", slow)
+    delivery._measure()
+    monkeypatch.undo()
+    assert delivery.health()["bytes"] >= 7_000 and delivery.health()["bytes"] >= on_disk(queue.spool) - 10
+
+
 def test_missing_and_damaged_files_are_set_aside(queue) -> None:
     delivery = queue()
     directory = segment(delivery, events=3, size=10)
@@ -376,7 +551,8 @@ def test_the_delivery_thread_survives_a_surprise(tmp_path, monkeypatch) -> None:
 # ---------- Against the real receiving side ----------
 
 
-def test_the_real_server_takes_every_observation_once(queue, repository, tmp_path) -> None:
+def receiver(repository, tmp_path) -> tuple[TestClient, AuthService, object]:
+    """The real receiving side with the key of one camera."""
     settings = Settings(
         demo_mode="normal", live_ingestion_enabled=True, auth_enabled=True, database_url=repository.database_url,
         auth_secret="test-signing-secret-with-enough-characters", output_dir=tmp_path / "media")
@@ -386,7 +562,12 @@ def test_the_real_server_takes_every_observation_once(queue, repository, tmp_pat
     record, key = auth.create_api_key(
         user_id=engineer.user_id, name="camera", actor=_cli_actor(), scopes=[Permission.RUNS_WRITE])
     settings = settings.model_copy(update={"live_worker_camera_keys": {record.key_id: "cam01"}})
-    api = TestClient(create_app(settings=settings, repository=repository, auth_service=auth), headers={"X-API-Key": key})
+    return TestClient(
+        create_app(settings=settings, repository=repository, auth_service=auth), headers={"X-API-Key": key}), auth, record
+
+
+def test_the_real_server_takes_every_observation_once(queue, repository, tmp_path) -> None:
+    api, auth, record = receiver(repository, tmp_path)
 
     class Lossy:
         """The real server behind a line that loses every second answer."""
@@ -414,6 +595,45 @@ def test_the_real_server_takes_every_observation_once(queue, repository, tmp_pat
     delivery.client = SimpleNamespace(base_url="https://lumen.test", put=api.put)
     rounds(delivery)
     assert delivery.health()["reason"] == "credential_refused" and delivery.health()["pending"] == 2
+
+
+@pytest.mark.parametrize("trouble", ["no_ffprobe", "no_ffmpeg", "disk_full"])
+def test_trouble_at_the_server_sets_nothing_aside(queue, repository, tmp_path, monkeypatch, trouble) -> None:
+    """The camera must keep its evidence when the server cannot check or store it. Only wrong evidence is refused for good."""
+    import subprocess
+
+    import numpy as np
+
+    from lumen.api import live
+    from lumen.evidence.writer import AnnotationWriter
+
+    api, *_ = receiver(repository, tmp_path)
+    delivery = queue()
+    delivery.client = SimpleNamespace(base_url="https://lumen.test", put=api.put)
+    directory = segment(delivery, events=0, seal=False)
+    run_id, clip = f"live_{1:032x}", f"clips/evt_live_{1:032x}_0001.mp4"
+    (directory / "clips").mkdir()
+    with AnnotationWriter(directory / clip, (48, 32), 5) as writer:
+        writer.write(np.zeros((32, 48, 3), np.uint8))
+    event = make_event(event_id=Path(clip).stem, run_id=run_id, start_timestamp=DAY, duration_s=1.0, clip_path=clip)
+    event = event.model_copy(update={"model_info": [MODEL], "timestamp_source": TimestampSource.CLI,
+                                     "evidence": event.evidence.model_copy(update={"frame_count": 1})})
+    assert delivery.enqueue(directory, event)
+    delivery.seal(directory)
+    real = subprocess.run
+    with monkeypatch.context() as patch:
+        if trouble == "disk_full":
+            patch.setattr(live, "TemporaryDirectory", lambda **_: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        else:
+            patch.setattr(live.subprocess, "run", lambda command, **options: real(
+                ["a-program-that-does-not-exist"] if command[0] == trouble[3:] else command, **options))
+        rounds(delivery)
+        health = delivery.health()
+        assert (health["reason"], health["pending"], health["set_aside"]) == ("server_busy", 1, 0)
+        assert repository.list_events()[1] == 0 and (directory / clip).is_file()
+    delivery._retry.clear()
+    rounds(delivery)
+    assert [item.event_id for item in repository.list_events()[0]] == [event.event_id] and not directory.exists()
 
 
 # ---------- On the page ----------

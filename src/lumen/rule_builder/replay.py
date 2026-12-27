@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, ValidationError
 
+from lumen.camera.scene import Scene
 from lumen.config import AppConfig, EventsConfig, LoadedConfig, with_config
 from lumen.context.telemetry import MachineStateIndex
 from lumen.eval.comparison import EventComparison
@@ -600,7 +601,11 @@ class Receipt(_ReplayModel):
     start_s: float
     end_s: float | None
     result: ReplayResult
+    #: The position of the camera and the zones at that moment. Older receipts do not name them.
+    scene: Scene | None = None
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()
+        # Without a scene the fingerprint is the one older versions of Lumen wrote.
+        return hashlib.sha256(self.model_dump_json(
+            exclude=None if self.scene else {"scene"}).encode("utf-8")).hexdigest()

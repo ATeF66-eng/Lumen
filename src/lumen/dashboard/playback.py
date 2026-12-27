@@ -29,6 +29,7 @@ from lumen.dashboard.data import (
     load_run_config,
 )
 from lumen.dashboard.evidence_media import issue_evidence, render_evidence_media
+from lumen.dashboard.i18n import t
 from lumen.eval.review_eligibility import is_demonstration
 from lumen.ingestion.video import VideoError, read_video_metadata
 from lumen.schemas import TRUSTED_TIMESTAMP_SOURCES, Event, EventType
@@ -325,7 +326,7 @@ def _render_open(run: StoredRun, markers: tuple[Marker, ...], key: str) -> None:
     left, right = st.columns([3, 1], vertical_alignment="bottom")
     chosen = left.selectbox(
         "Observation on the time line", list(by_id), key=f"{_KEY}{key}_event",
-        format_func=lambda item: f"{by_id[item].mark} · {clock(by_id[item].at)} · {by_id[item].label}")
+        format_func=lambda item: t(f"{by_id[item].mark} · {clock(by_id[item].at)} · {by_id[item].label}"))
     if right.button("Open in review", key=f"{_KEY}{key}_open", width="stretch"):
         st.session_state[OVERVIEW_REVIEW_TARGET_KEY] = (run.manifest.run_id, chosen)
         st.switch_page("app_pages/events_review.py")

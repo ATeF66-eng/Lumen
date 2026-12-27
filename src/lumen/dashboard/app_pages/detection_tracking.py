@@ -26,6 +26,7 @@ from lumen.dashboard.data import (
     run_source,
     run_source_notice,
 )
+from lumen.dashboard.i18n import t
 from lumen.dashboard.playback import render_playback
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository, render_run_selector
@@ -138,6 +139,7 @@ def render() -> None:
         selected_class = st.selectbox(
             "Detection class",
             options=["all", *classes],
+            format_func=t,
             key="detection_class_filter",
         )
     with filter_col2:
@@ -145,6 +147,7 @@ def render() -> None:
         selected_track = st.selectbox(
             "Temporary track id",
             options=track_options,
+            format_func=t,
             key="detection_track_filter",
         )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 import yaml
 from pydantic_settings import DotEnvSettingsSource
 
+from lumen.config import get_settings
 from lumen.storage import Repository
 
 _PROJECT_DOTENV = Path(__file__).resolve().parents[1] / ".env"
@@ -34,6 +36,29 @@ def _ignore_project_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
 def _keep_camera_health_out_of_the_real_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pretend cameras must not write health into the developer's own output folder."""
     monkeypatch.setenv("LUMEN_CAMERA_HEALTH_MONITORING", "false")
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_real_outputs_out(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Tests neither read nor write what the developer's own cameras, alerts, and rules left in the output folder."""
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path_factory.mktemp("outputs")))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _forget_what_a_test_left() -> None:
+    """All tests share one process. What one of them left there must not decide about the next one, whatever the order is."""
+    yield
+    if (words := sys.modules.get("lumen.dashboard.i18n")) is not None:
+        # All page tests also share one session, and with it the language.
+        words._sessions.clear()
+    if (resources := sys.modules.get("lumen.dashboard.inference_resources")) is not None:
+        # A pretended camera that was never stopped would keep training from starting.
+        for session in list(resources._live_sessions):
+            if session.running:
+                resources._live_sessions.discard(session)
 
 
 @pytest.fixture

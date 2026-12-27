@@ -89,8 +89,17 @@ Measured on 2026-12-26 on the reference laptop with synthetic pictures, one meas
 | 3840×2160 | 32 / 33 ms | 98 ms |
 
 Processor time covers all cores and is coarse on Windows. Pictures in between are only counted, in about 1 µs. One
-camera keeps about 290 KB. If measuring becomes slow, it happens less often and stays below 5% of the calling
-thread's time.
+camera keeps about 290 KB.
+
+**Slow devices.** Measuring stays below 5% of the calling thread's time, so it happens less often where it takes longer: every
+4 seconds at 0.2 s, every 20 seconds at 1 s. The usual time of the last five measurements decides. A single slow one, such as
+the very first, changes nothing.
+
+- **Darkness and glare** are found after 8 to 9 seconds on every device. Between two measurements the light is still looked at
+  once a second, from every eighth pixel, which takes about 0.1 ms.
+- **Everything else** needs its number of measurements. In a simulation, a moved view was reported after 16 seconds at 0.02 s
+  for one measurement, 24 at 0.2 s, 40 at 0.6 s, and 80 at 1 s.
+- Findings become unknown after 15 seconds without a measurement, or after three pauses if this device needs longer ones.
 
 ## Tried on recordings
 

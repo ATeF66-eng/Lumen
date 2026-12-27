@@ -272,6 +272,54 @@ def test_responsive_kpi_rows(review, slug, title, width, height, sidebar, column
         page.close()
 
 
+@pytest.mark.parametrize("language", ["English", "العربية"])
+@pytest.mark.parametrize("width", [360, 390])
+def test_the_menu_can_be_closed_on_a_phone(review, width, language):
+    """The search and the theme button are in the same corner. They must not lie over the button that closes the menu."""
+    browser, origin, credentials, expect = review
+    page = browser.new_page(viewport={"width": width, "height": 844}, reduced_motion="reduce")
+    try:
+        page.goto(origin)
+        _sign_in(page, *credentials["viewer"])
+        menu, close = page.get_by_test_id("stSidebar"), page.get_by_test_id("stSidebarCollapseButton").get_by_role("button")
+        for wanted in (language, "English"):
+            # The menu closes by itself when the page after the sign-in arrives, so that has to be over.
+            expect(page.get_by_test_id("stExpandSidebarButton")).to_be_visible()
+            _settled(page)
+            page.get_by_test_id("stExpandSidebarButton").click()
+            expect(close).to_be_visible()
+            menu.get_by_text(wanted, exact=True).click()
+            expect(page.locator(".stApp")).to_have_css("direction", "ltr" if wanted == "English" else "rtl")
+            _settled(page)
+            # The languages are at the end of the menu, and the button is at its top.
+            close.scroll_into_view_if_needed()
+            covered = close.evaluate("""button => {
+                const box = button.getBoundingClientRect();
+                return [[.5, .5], [.1, .5], [.9, .5]].some(([x, y]) => !button.contains(
+                    document.elementFromPoint(box.x + box.width * x, box.y + box.height * y)));
+            }""")
+            assert not covered
+            close.click()
+            expect(page.get_by_test_id("stExpandSidebarButton")).to_be_visible()
+            # With the menu closed they work again.
+            page.locator(".st-key-lumen_palette button:visible").click(trial=True)
+            page.locator(".lumen-theme-switch").click(trial=True)
+    finally:
+        page.close()
+
+
+def _settled(page) -> None:
+    """Wait until Streamlit is done and the page kept its height for half a second."""
+    page.wait_for_function(
+        """async () => {
+            const main = document.querySelector('[data-testid="stMain"]');
+            const before = main.scrollHeight;
+            await new Promise(done => setTimeout(done, 500));
+            return !document.querySelector('[data-testid="stStatusWidget"]') && main.scrollHeight === before;
+        }"""
+    )
+
+
 def _sample_fullscreen_frame(frame):
     return frame.evaluate(
         """async frame => {
@@ -317,13 +365,21 @@ def test_analytics_fullscreen_stays_viewport_sized(review, width, height, motion
             ("timeline", "Illustrative workflow scenario"),
             ("latency", "Recorded ML analysis"),
         ):
+            # The list closes when the page scrolls, so scroll first and open it then, as a person does.
+            run_picker.scroll_into_view_if_needed()
+            _settled(page)
             run_picker.click()
             page.get_by_role("option", name=source, exact=False).first.click()
             expect(run_picker).to_have_value(re.compile(source))
             panel = page.locator(f".st-key-analytics_{name}_panel")
             frame = panel.get_by_test_id("stFullScreenFrame")
-            panel.evaluate("(panel) => panel.scrollIntoView({block: 'center', behavior: 'instant'})")
             expect(frame).to_be_visible()
+            # The choice above draws the page again. Whatever moves until then would move the panel under the header.
+            _settled(page)
+            panel.evaluate("(panel) => panel.scrollIntoView({block: 'center', behavior: 'instant'})")
+            # The pointer still is where the choice was made, which can be on the panel now. At rest means without it.
+            page.mouse.move(1, height - 1)
+            page.wait_for_timeout(400)
             rest_shadow = panel.evaluate("panel => getComputedStyle(panel).boxShadow")
             frame.hover()
             if motion == "no-preference":
@@ -340,6 +396,9 @@ def test_analytics_fullscreen_stays_viewport_sized(review, width, height, motion
             outside_x = 1 if left_space >= width - right_edge else width - 2
             assert outside_x < left_space or outside_x > right_edge
 
+            # The bar with the button slides in for a quarter of a second after the pointer arrived.
+            expect(frame.get_by_test_id("stElementToolbar")).to_have_css("opacity", "1")
+            page.wait_for_timeout(200)
             frame.get_by_role("button", name="Fullscreen:", exact=False).click()
             opened = _sample_fullscreen_frame(frame)
             page.mouse.move(outside_x, height // 2)

@@ -26,6 +26,7 @@ from lumen.dashboard.data import (
     recorded_ml_runs,
     run_label,
 )
+from lumen.dashboard.i18n import own, words_of
 from lumen.eval.runtime import RuntimeEvaluation, evaluate_runtime
 from lumen.storage import Repository, StorageError, StoredRun
 
@@ -309,7 +310,7 @@ def render_run_selector(
     label_counts = Counter(labels.values())
     for run_id, label_text in labels.items():
         if label_counts[label_text] > 1:
-            labels[run_id] = f"{label_text} · {run_id}"
+            labels[run_id] = f"{label_text} · {own(run_id)}"
     preferred = recorded_ml_runs(runs)
     default = preferred[0] if preferred else (runs[0] if get_settings().is_public_demo else None)
     saved_key = f"{key}_selection"
@@ -322,7 +323,7 @@ def render_run_selector(
         label,
         options=run_ids,
         index=run_ids.index(current) if current is not None else None,
-        format_func=labels.__getitem__,
+        format_func=words_of(labels),
         key=key,
     )
     st.session_state[saved_key] = selected_id

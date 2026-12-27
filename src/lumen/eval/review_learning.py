@@ -6,7 +6,6 @@ set of older test images. The rule in :func:`compare` is fixed, so a model canno
 
 from __future__ import annotations
 
-import csv
 import json
 import os
 import random
@@ -232,10 +231,20 @@ def learn_from_reviews(
     progress: Progress,
     min_images: int = MIN_IMAGES,
     min_recordings: int = MIN_RECORDINGS,
+    cache: Path | None = None,
 ) -> tuple[LearningReport, Path]:
-    """Train and judge one model. Returns the report and the new checkpoint."""
+    """Train and judge one model. Returns the report and the new checkpoint.
+
+    Nothing that any test uses is learned from: the same rules as for the download of training images decide that. The needed
+    number of reviews is checked again afterwards. ``cache`` keeps fingerprints of images between jobs, and no image.
+    """
     # Imported here, because the evaluation behind it uses the scores of this module.
-    from lumen.eval.review_eligibility import RealRecordings, held_out_copies
+    from lumen.eval.review_eligibility import (
+        RealRecordings,
+        export_for_training,
+        exported_images,
+        without_test_images,
+    )
 
     recipe = RECIPES[model]
     if not (base / "train/images").is_dir() or not (base / "test/images").is_dir():
@@ -246,10 +255,7 @@ def learn_from_reviews(
     progress("Collecting your reviews", 0.02)
     export = work / "export"
     result = export_review_training(repository, export, gate=RealRecordings())
-    rows = []
-    if result.out_dir is not None:
-        with (export / "samples.csv").open(encoding="utf-8", newline="") as handle:
-            rows = [row for row in csv.DictReader(handle) if row["image"].startswith(f"{model}/")]
+    rows = exported_images(result.out_dir, model)
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["run_id"]] = counts.get(row["run_id"], 0) + 1
@@ -263,27 +269,42 @@ def learn_from_reviews(
     if set(split.values()) != {"train", "test"}:
         raise ValueError("Review events from more recordings, so some can be kept for testing.")
     known[model] = {**known.get(model, {}), **split}
+
+    progress("Leaving out what the tests use", 0.04)
+    allowed = {row["image"] for row in exported_images(export_for_training(
+        repository, work / "allowed", sides={model: known[model]}, fixed={model: base / "test/images"}, cache=cache,
+    ).out_dir, model)}
+    # Only the names were needed. The pictures are in the export already.
+    shutil.rmtree(work / "allowed", ignore_errors=True)
+    held = [row for row in rows if split[row["run_id"]] == "test"]
+    training = [row for row in rows if split[row["run_id"]] == "train" and row["image"] in allowed]
+    # Up to a quarter is kept for testing. The rest of what is needed has to be there after leaving copies out.
+    needed = max(1, int((1 - _TEST_SHARE) * min_images))
+    recordings = {row["run_id"] for row in (*held, *training)}
+    if len(training) < needed or len(recordings) < min_recordings:
+        raise ValueError(
+            f"Not enough reviews yet: {len(training)} image(s) are left for training, and {len(recordings)} recording(s). "
+            f"{len(rows) - len(held) - len(training)} image(s) show what a test already uses. "
+            f"At least {needed} images and {min_recordings} recordings are needed."
+        )
     split_file.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     progress("Mixing in practice images", 0.06)
-    # One video analyzed twice must not be on both sides.
-    copies = held_out_copies(repository, rows, split, export)
-    training = [row for row in rows if split[row["run_id"]] == "train" and row["image"] not in copies]
-    if not training:
-        raise ValueError("Review events from more recordings, so some can be kept for testing.")
     practice = sorted((base / "train/images").iterdir())
     practice = random.Random(7).sample(practice, min(len(practice), recipe.practice_images))
+    practice = without_test_images(
+        practice, [*sorted((base / "test/images").iterdir()), *(export / row["image"] for row in held)], model, cache)
     repeats = min(_MAX_REPEATS, max(1, round(_REVIEW_SHARE * len(practice) / len(training))))
     data = work / "data"
     for path in practice:
         _add(data / "train", path, f"practice_{path.stem}")
-    for row in rows:
+    for row in held:
         path = export / row["image"]
-        if split[row["run_id"]] == "test":
-            _add(data / "test", path, path.stem)
-        elif row["image"] not in copies:
-            for copy in range(repeats):
-                _add(data / "train", path, f"review{copy}_{path.stem}")
+        _add(data / "test", path, path.stem)
+    for row in training:
+        path = export / row["image"]
+        for copy in range(repeats):
+            _add(data / "train", path, f"review{copy}_{path.stem}")
     # JSON is valid YAML. The held-out part is listed only because Ultralytics wants a ``val``.
     (data / "data.yaml").write_text(
         json.dumps({

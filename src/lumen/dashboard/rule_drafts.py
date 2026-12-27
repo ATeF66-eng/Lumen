@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from lumen.auth.context import AuthContext, AuthorizationError
 from lumen.auth.rbac import Permission
+from lumen.camera.scene import Scene, zones_digest, zones_problem
 from lumen.config import (
     AppConfig,
     ConfigError,
@@ -72,12 +73,12 @@ class Catalog:
     """The configurations, zones, and workstations of this installation, by name. Nothing else can be opened."""
 
     def __init__(self, configs: Path) -> None:
-        self._folder = configs
+        self.folder = configs
 
     def profiles(self) -> dict[str, Path]:
         """Return configurations a camera could run with. Test settings with made-up detections are left out."""
         found = {}
-        for path in sorted(self._folder.glob("*.yaml")):
+        for path in sorted(self.folder.glob("*.yaml")):
             with suppress(OSError, yaml.YAMLError, AttributeError):
                 data = yaml.safe_load(path.read_text(encoding="utf-8"))
                 if "camera" in data and "perception" in data and (
@@ -98,7 +99,7 @@ class Catalog:
     def zones(self, camera_id: str) -> dict[str, ZonesFile]:
         """Return the zones files that were drawn for one camera."""
         found = {}
-        for path in sorted((self._folder / "zones").glob("*.yaml")):
+        for path in sorted((self.folder / "zones").glob("*.yaml")):
             with suppress(ZoneError):
                 zones = read_zones_file(path)
                 if zones.camera_id == camera_id:
@@ -107,7 +108,7 @@ class Catalog:
 
     def workstations(self, camera_id: str) -> dict[str, WorkstationProfile]:
         found = {}
-        for path in sorted((self._folder / "workstations").glob("*.yaml")):
+        for path in sorted((self.folder / "workstations").glob("*.yaml")):
             with suppress(OSError, yaml.YAMLError, ValidationError):
                 profile = WorkstationProfile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
                 if profile.camera_id == camera_id:
@@ -116,7 +117,7 @@ class Catalog:
 
     def zone_cameras(self) -> set[str]:
         found = set()
-        for path in (self._folder / "zones").glob("*.yaml"):
+        for path in (self.folder / "zones").glob("*.yaml"):
             with suppress(ZoneError):
                 found.add(read_zones_file(path).camera_id)
         # The example shipped with Lumen is not a place of this site.
@@ -349,6 +350,12 @@ class RuleDrafts:
             return self.catalog.profile(content.base_name).config_hash != content.base_hash
         except DraftError:
             return True
+
+    def zones_changed(self, content: DraftContent) -> bool:
+        """Whether the saved zones are not the ones the draft was made for any more."""
+        scene = Scene(at=utcnow(), zones=zones_digest(content.zones),
+                      zones_file=str(content.app_config.context.zones_file or "").replace("\\", "/") or None)
+        return zones_problem(content.camera_id, scene, self.catalog.folder) is not None
 
     @staticmethod
     def compare(before: Revision, after: Revision) -> tuple[Difference, ...]:

@@ -25,6 +25,7 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from lumen.auth.context import AuthContext, AuthorizationError
 from lumen.auth.rbac import Permission
+from lumen.camera.scene import Scene
 from lumen.config import (
     ContextConfig,
     EventsConfig,
@@ -39,6 +40,7 @@ from lumen.dashboard.auth import (
     require_backend_permission,
 )
 from lumen.dashboard.components import data_table, panel
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.pipeline_config import WINDOWS_SAFETY_CONFIG
 from lumen.dashboard.rule_drafts import RuleDrafts, authorized_rule_drafts
 from lumen.dashboard.rule_replay import LIMITATIONS, STALE, RuleReplays, authorized_rule_replays
@@ -55,6 +57,8 @@ from lumen.rule_builder.release import (
     differences_that_silence,
     mandatory_problems,
     release_folder,
+    scene_of,
+    scene_problem,
     write_once,
 )
 from lumen.rule_builder.replay import Receipt
@@ -69,7 +73,7 @@ _ID = re.compile(r"[0-9a-f]{32}")
 MIN_SECONDS = 120.0
 MIN_PICTURES_WITH_PEOPLE = 100
 MAX_LOST_SHARE = 0.05
-_REFUSED_LIMITATIONS = ("other_models", "other_detection_limits", "part_only", "uneven_times")
+_REFUSED_LIMITATIONS = ("other_position", "other_models", "other_detection_limits", "part_only", "uneven_times")
 
 
 class _ProposalModel(LumenModel):
@@ -141,9 +145,10 @@ class RuleReleases:
 
     def __init__(
         self, context: AuthContext, repository: Repository, drafts: RuleDrafts, replays: RuleReplays, folder: Path,
+        settings: Settings,
     ) -> None:
         self._context, self._repository, self._drafts, self._replays = context, repository, drafts, replays
-        self._log, self._folder = ReleaseLog(folder), folder / "proposals"
+        self._log, self._folder, self._settings = ReleaseLog(folder), folder / "proposals", settings
 
     # ---------- Who ----------
 
@@ -362,7 +367,12 @@ class RuleReleases:
             previous=active.version if active else None, previous_digest=active.digest if active else None,
             proposal_id=proposal.proposal_id, draft=proposal.draft, receipt_id=proposal.receipt_id, author=proposal.by,
             approved_by=approval.by if approval else None, approved_at=approval.at if approval else None,
-            by=self._context.actor_label, at=utcnow(), reason=reason)
+            by=self._context.actor_label, at=utcnow(), reason=reason, scene=self._scene(proposal, revision))
+
+    def _scene(self, proposal: Proposal, revision: Revision) -> Scene | None:
+        """Return what the rules were tried with, not what the camera sees now. So a later look can notice the difference."""
+        receipt = self._replays.receipt(proposal.receipt_id)
+        return None if receipt is None else receipt.scene or self._replays.scene(revision.content, receipt.created_at)
 
     def publish(self, proposal_id: str, expected: int, reason: str) -> Entry:
         """Make an approved proposal the active release of its camera.
@@ -402,14 +412,29 @@ class RuleReleases:
         entry = Entry(
             camera_id=camera_id, version=expected + 1, action="rolled_back" if rules else "installed_rules", rules=rules,
             restores=version or None, previous=active.version, previous_digest=active.digest, by=self._context.actor_label,
-            at=utcnow(), reason=reason, draft=source.draft if source else None, author=source.author if source else None)
+            at=utcnow(), reason=reason, draft=source.draft if source else None, author=source.author if source else None,
+            scene=self._scene_of(source, history) if source else None)
         if rules is not None and (problem := self._problem_now(entry)):
             raise ReleaseRefused([ReleaseProblem("cannot_be_used", problem)])
         self._log.add(entry)
         return entry
 
+    def _scene_of(self, entry: Entry, history: list[Entry]) -> Scene | None:
+        try:
+            return scene_of(entry, history, self._settings)
+        except ValueError:
+            # The check that follows says so.
+            return None
+
+    def why_unused(self, camera_id: str) -> str | None:
+        """Say why the next start would not use the active release, although releases are switched on."""
+        entry = self.active(camera_id)
+        return None if entry is None or entry.rules is None else self._problem_now(entry)
+
     def _problem_now(self, entry: Entry) -> str | None:
         """Check a release against the camera, the installed configuration, and the model files of today."""
+        if problem := scene_problem(entry, self._log.history(entry.camera_id), self._settings, self._drafts.catalog.folder):
+            return problem
         facts = self._drafts.camera_facts(entry.camera_id)
         if not facts.width or not facts.height:
             return "No finished recording says how large the pictures of this camera are."
@@ -438,7 +463,7 @@ def authorized_rule_releases(
     mine = drafts or authorized_rule_drafts(context, repository)
     return RuleReleases(
         context, repository.scoped_to(context.camera_scope), mine,
-        replays or authorized_rule_replays(context, repository, drafts=mine), release_folder(resolved))
+        replays or authorized_rule_replays(context, repository, drafts=mine), release_folder(resolved), resolved)
 
 
 def release_of_run(run: StoredRun) -> dict[str, Any] | None:
@@ -519,7 +544,7 @@ def _render_proposal(view: ProposalView, expected: int, *, decide: bool) -> None
 
     proposal = view.proposal
     words = {"waiting": "Waiting", "approved": "Approved, not released", "refused": "Refused", "published": "Released"}
-    with st.expander(f"{words[view.state]} · {proposal.at:%Y-%m-%d %H:%M} UTC · {proposal.by}",
+    with st.expander(f"{words[view.state]} · {proposal.at:%Y-%m-%d %H:%M} UTC · {own(proposal.by)}",
                      expanded=view.state in {"waiting", "approved"}):
         if proposal.note:
             st.text(proposal.note)
@@ -532,12 +557,11 @@ def _render_proposal(view: ProposalView, expected: int, *, decide: bool) -> None
             st.caption(f"Zones: {', '.join(view.zones)}.")
         if view.receipt is not None:
             result = view.receipt.result
-            st.caption(
-                f"Tried on {view.receipt.run_id}: {result.coverage.end_s - result.coverage.start_s:.0f} seconds, people in "
-                f"{result.coverage.pictures_with_people:,} pictures. " + " ".join(
-                    f"{RULE_NAMES[item.rule]}: {item.baseline if item.baseline is not None else '–'} before, "
-                    f"{item.proposed if item.proposed is not None else '–'} after." for item in result.rules
-                    if item.state == "compared"))
+            st.caption(" ".join([
+                t(f"Tried on {own(view.receipt.run_id)}: {result.coverage.end_s - result.coverage.start_s:.0f} seconds, people in "
+                  f"{result.coverage.pictures_with_people:,} pictures."),
+                *(t(f"{t(RULE_NAMES[item.rule])}: {'–' if item.baseline is None else item.baseline} before, "
+                    f"{'–' if item.proposed is None else item.proposed} after.") for item in result.rules if item.state == "compared")]))
             for code in result.limitations:
                 st.caption(LIMITATIONS[code])
         for problem in view.problems:
@@ -586,6 +610,8 @@ def render_releases(camera_id: str) -> None:
         if active is not None and active.rules is not None and not get_settings().rule_releases:
             st.warning(f"Releases are switched off on this computer, so the installed rules are used. Set {_SETTING}=true and "
                        "restart Lumen to use them.")
+        elif problem := releases.why_unused(camera_id):
+            st.warning(f"The next start uses the installed rules instead: {problem}")
         decide = context.can(Permission.RULES_PUBLISH)
         for view in proposals[:10]:
             _render_proposal(view, active.version if active else 0, decide=decide)
@@ -608,7 +634,7 @@ def render_releases(camera_id: str) -> None:
                 return
             chosen = st.selectbox(
                 "Use again", options, key=f"{_KEY}back_{active.version}",
-                format_func=lambda item: f"Release {item}" if item else "The installed rules")
+                format_func=lambda item: t(f"Release {item}" if item else "The installed rules"))
             reason = st.text_input("Reason", key=f"{_KEY}back_reason_{active.version}", max_chars=500)
             if st.button("Go back", key=f"{_KEY}back", icon=":material/undo:"):
                 _apply(Permission.RULES_PUBLISH, "rule_release.rolled_back", camera_id,

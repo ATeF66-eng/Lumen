@@ -30,6 +30,7 @@ from lumen.config import Settings, get_settings
 from lumen.dashboard.auth import enforce_dashboard_auth
 from lumen.dashboard.components import data_table, empty_state, panel, status_indicator, status_row
 from lumen.dashboard.data import format_wall_clock
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.live_media import live_media_configuration_issue
 from lumen.dashboard.theme import DARK_COLORS, LIGHT_COLORS
 from lumen.schemas import utcnow
@@ -165,7 +166,7 @@ def _duration(seconds: float) -> str:
 
 
 def _title(state: CameraHealthState) -> str:
-    return state.label if state.label == state.camera_id else f"{state.label} · {state.camera_id}"
+    return own(state.label) if state.label == state.camera_id else f"{own(state.label)} · {own(state.camera_id)}"
 
 
 def _headline(state: CameraHealthState) -> tuple[str, str]:
@@ -334,7 +335,7 @@ def _render_details(
         st.session_state.pop(_CAMERA_KEY, None)
     with st.expander("Details and history", icon=":material/query_stats:"):
         chosen = st.selectbox(
-            "Camera", list(by_key), format_func=lambda key: _title(by_key[key]), key=_CAMERA_KEY,
+            "Camera", list(by_key), format_func=lambda key: t(_title(by_key[key])), key=_CAMERA_KEY,
         )
         state = by_key[chosen]
         if not state.is_live:
@@ -369,7 +370,7 @@ def _render_trend(
     reader: CameraHealthReader, state: CameraHealthState, since: datetime, now: datetime
 ) -> None:
     metric = st.selectbox(
-        "Trend of the last 24 hours", _TREND, format_func=lambda name: _METRICS[name][0], key=_METRIC_KEY,
+        "Trend of the last 24 hours", _TREND, format_func=lambda name: t(_METRICS[name][0]), key=_METRIC_KEY,
     )
     samples = [
         item for item in reader.samples(since, now, camera_id=state.camera_id, metric=metric)

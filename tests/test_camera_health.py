@@ -529,6 +529,72 @@ def test_expensive_measuring_happens_less_often() -> None:
     assert measured == 10  # 0.2 s of every 4 s is 5%.
 
 
+def costing(seconds) -> dict:
+    """Let every measurement seem to take that long. ``seconds`` can be a list; its last entry goes on."""
+    costs, at, calls = list(seconds) if isinstance(seconds, list) else [seconds], [0.0], [0]
+
+    def clock() -> float:
+        calls[0] += 1
+        if calls[0] % 2 == 0:
+            at[0] += costs.pop(0) if len(costs) > 1 else costs[0]
+        return at[0]
+
+    return {"cost_clock": clock}
+
+
+@pytest.mark.parametrize("cost", [0.001, 0.08, 0.2, 0.6, 1.5, 4.0])
+@pytest.mark.parametrize(("picture", "condition"), [(255, C.OVEREXPOSED), (8, C.DARK)])
+def test_bad_light_is_found_after_the_same_time_on_every_device(cost, picture, condition) -> None:
+    camera = Camera(**costing(cost))
+    camera.send(seconds=30)
+    assert state(camera.monitor.snapshot(), condition) == "inactive"
+    bad = np.full((720, 1280, 3), picture, np.uint8)
+    # Three of five looks, and then the five seconds a finding has to last.
+    assert state(camera.send(bad, 7), condition) == "inactive"
+    assert state(camera.send(bad, 2), condition) == "active"
+    assert state(camera.send(seconds=7), condition) == "active"
+    assert state(camera.send(seconds=2), condition) == "inactive"
+
+
+def test_one_slow_measurement_does_not_delay_the_next_ones() -> None:
+    """The first one can take a second, because OpenCV gets ready. So can one while another program starts."""
+    camera = Camera(**costing([1.0, 0.02, 0.02, 0.02, 0.02, 0.9, 0.02]))
+    measured = []
+    for number in range(30):
+        camera.now += 1
+        measured.append(camera.monitor.observe(view(noise=number + 1)))
+    assert measured[1:4] == [False] * 3 and all(measured[4:])
+
+
+def test_findings_do_not_flicker_on_a_slow_device() -> None:
+    camera = Camera(**costing(1.5))
+    camera.send(seconds=200)
+    soft, seen = lambda number: cv2.GaussianBlur(view(noise=number), (0, 0), 6), set()
+    camera.send(soft, 200)
+    for _ in range(100):
+        snapshot = camera.send(soft, 1)
+        seen.add((state(snapshot, C.SOFT), snapshot.condition(C.SOFT).reason))
+    assert seen == {("active", "less_detail_than_reference")}
+    # When measuring really stops, the answer is unknown again, and light is still judged.
+    camera.monitor._measure = lambda *_: None
+    snapshot = camera.send(soft, 120)
+    assert snapshot.condition(C.SOFT).reason == "no_recent_sample" and state(snapshot, C.DARK) == "inactive"
+
+
+def test_looking_at_the_light_measures_the_same_brightness() -> None:
+    from lumen.camera.quality import measure_gray
+
+    for picture in (view(), view(120, 60), cv2.cvtColor(view(), cv2.COLOR_BGR2GRAY), cv2.cvtColor(view(), cv2.COLOR_BGR2BGRA)):
+        camera = Camera()
+        camera.monitor._look_at_light(picture, 101.0)
+        gray = picture if picture.ndim == 2 else cv2.cvtColor(picture[..., :3], cv2.COLOR_BGR2GRAY)
+        assert camera.monitor._light[-1][1] == pytest.approx(measure_gray(gray).brightness, abs=3)
+    for wrong in (None, np.zeros((720, 1280, 3)), np.zeros((8, 8, 3), np.uint8), "x"):
+        camera = Camera()
+        camera.monitor._look_at_light(wrong, 101.0)
+        assert not camera.monitor._light
+
+
 def test_a_busy_monitor_only_counts(monkeypatch) -> None:
     camera = Camera()
     inside, leave = Event(), Event()

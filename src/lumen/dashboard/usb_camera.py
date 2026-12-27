@@ -15,6 +15,7 @@ from time import monotonic
 import numpy as np
 
 from lumen.alerts import Alert, AlertSender
+from lumen.camera.geometry import geometry_log
 from lumen.camera.observer import watch_camera
 from lumen.config import (
     AppConfig,
@@ -303,6 +304,8 @@ class CameraRun:
                         self.status = "Camera stopped."
                         return
                     raise VideoError("No frames arrived from the selected Windows camera.")
+                # Before its zones are read, in case somebody's change of the position was broken off.
+                geometry_log(get_settings()).recover(device.camera_id)
                 loaded = _bind_usb_camera(
                     loaded, device, (reader.metadata.width, reader.metadata.height),
                 )

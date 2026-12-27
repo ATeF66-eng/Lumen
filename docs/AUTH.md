@@ -60,8 +60,20 @@ A disabled or temporarily locked administrator does not satisfy step 4. If authe
 | `viewer` | Read-only access to runs, events, clips, telemetry, zones, analytics, health, redacted runtime settings, the chat assistant (`assistant:use`), and detection on their own device's camera (`live:own_camera`). Viewers cannot watch the shared live camera. |
 | `reviewer` | Runs, events, evidence, reviews, worker names, the assistant, and live cameras (`live:watch`), limited to the cameras assigned to the account. No Try Lumen page. |
 | `operator` | `viewer` permissions plus the shared live camera (`live:watch`), human event review (`events:review`) and normal-mode notification dispatch (`notifications:dispatch`), and worker names (`workers:read`). |
-| `engineer` | `operator` permissions plus `Upload & Run` (`pipeline:run`), `Draw Zones` (`zones:write`), `Train Models` (`models:manage`), run registration (`runs:write`), and machine telemetry ingestion (`telemetry:write`). |
-| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), the worker register (`workers:write`), live alerts (`alerts:manage`), and visitor detection (`guests:manage`). |
+| `engineer` | `operator` permissions plus `Upload & Run` (`pipeline:run`), `Draw Zones` (`zones:write`), `Train Models` (`models:manage`), run registration (`runs:write`), machine telemetry ingestion (`telemetry:write`), original videos without blur (`runs:original`), rule drafts (`rules:draft`), and report schedules (`reports:schedule`). |
+| `admin` | All `engineer` permissions plus retention purge / database reset (`retention:purge`), user & role management (`users:read`, `users:write`), session management (`sessions:manage`), API key issuance/revocation (`api_keys:manage`), security audit log access (`audit_security:read`), the worker register (`workers:write`), live alerts (`alerts:manage`), visitor detection (`guests:manage`), and releases of rules (`rules:publish`). |
+
+Four permissions came with the features of December 2026. None of them changed an older one, and an account gets them only through
+its role. API keys can be scoped to them, but no API operation uses the last three yet.
+
+| Permission | Roles | Allows | Checked in |
+|---|---|---|---|
+| `runs:original` | engineer, admin | Watching the original video of a recording, which has no head blur ([Playback](PLAYBACK.md)) | `dashboard/playback.py` before an address is made, `dashboard/evidence_media.py` for every request of the file |
+| `rules:draft` | engineer, admin | Writing, changing, and trying own rule drafts, and asking for a release ([Rule builder](RULE_BUILDER.md)) | `dashboard/rule_drafts.py`, `rule_replay.py`, and `rule_releases.py` for every action, together with the camera scope |
+| `rules:publish` | admin | Approving, refusing, releasing, and going back to rules ([Rule releases](RULE_RELEASE.md)) | `dashboard/rule_releases.py` for every action, together with the camera scope |
+| `reports:schedule` | engineer, admin | Planning reports that are made by themselves. Other readers also need `users:read` ([Report schedules](REPORT_SCHEDULES.md)) | `dashboard/report_schedules.py`, and again by the worker before each report |
+
+Changing a camera position needs `zones:write`, as saving zones does ([Camera positions](CAMERA_GEOMETRY.md)).
 
 Guests belong to no role group in the code, so a new permission reaches them only when it names them. Roles are stored as text in `users.role`; the `guest` role needed no migration.
 

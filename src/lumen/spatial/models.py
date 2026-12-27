@@ -151,6 +151,8 @@ class GeometryReference(_SpatialModel):
     kind: Literal["single_run", "watched_view"]
     id: str
     zones: Literal["proven", "none", "not_proven"]
+    #: The approved position of the camera at the time of the recording, if there was one and the time is known.
+    position: int | None = None
 
 
 class SpatialResult(_SpatialModel):

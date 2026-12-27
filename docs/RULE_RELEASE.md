@@ -25,6 +25,8 @@ alone; the history names everybody.
 
 - The draft is still its newest version, and the replay receipt still holds: same draft, rules in use, recording, camera,
   and model files.
+- The camera has the approved position and the zones it had when the draft was tried, and it did not move since. The recording
+  of the trial shows the present position. See [Camera positions](CAMERA_GEOMETRY.md#rules-belong-to-a-position).
 - No other rules were released since. The second of two people always has to try again.
 - The replay covers a whole recording of at least 120 seconds, with people in at least 100 pictures, at most 5% lost, made
   with today's models and detection settings.
@@ -40,8 +42,9 @@ The limits are constants in `dashboard/rule_releases.py` and `rule_builder/relea
   recordings until somebody starts it again.
 - Only the rules, zones, workstations, and machine states come from a release. Models, speed, evidence, messages, and
   recipients stay the installed ones. A release has no place for them.
-- If a release cannot be used (another picture size, a rule that became mandatory, damaged files), the installed rules are
-  used, and the camera status says why. Monitoring never stops because of a release.
+- If a release cannot be used (another position, other zones, another picture size, a rule that became mandatory, damaged
+  files), the installed rules are used. The camera status and "Rules in use" say why and what to do. Monitoring never stops
+  because of a release.
 - Upload & Run uses a release only with the standard configuration, its own zones, no preset, and the approved picture size,
   and says so. Visitors, the public demo, `lumen run`, `lumen stream`, and the Linux worker never use one.
 
@@ -67,6 +70,13 @@ gets its name only when it is complete, and only one writer can get a number. Af
 there, never half of one. Proposals and decisions are in `proposals/`, also written once.
 
 Old installations need nothing: no folder means no release. There is no migration, and no YAML file is changed.
+
+Releases and trial results name their scene since 2026-12-27. Older ones stay readable, and their fingerprints stay the same. For
+them, the position is the one of the moment of their approval, and any saved zones file of the camera may be the one that was
+used. If none has these zones any more, the release has to be made again.
+
+An older version of Lumen cannot read releases with a scene. It then uses the installed rules and says that the release cannot be
+read. Before going back to such a version, go back to the installed rules on the page, or keep `LUMEN_RULE_RELEASES=false`.
 
 ## Turn off or remove
 

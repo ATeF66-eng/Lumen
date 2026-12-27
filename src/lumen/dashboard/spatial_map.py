@@ -17,6 +17,7 @@ import streamlit as st
 
 from lumen.auth.context import AuthContext, AuthorizationError
 from lumen.auth.rbac import Permission
+from lumen.camera.geometry import geometry_log
 from lumen.config import get_settings
 from lumen.dashboard.auth import (
     current_dashboard_session_token,
@@ -26,6 +27,7 @@ from lumen.dashboard.auth import (
 from lumen.dashboard.camera_health import authorized_health_reader
 from lumen.dashboard.components import data_table, empty_state, panel
 from lumen.dashboard.data import artifact_path, event_display_title, format_wall_clock, run_label
+from lumen.dashboard.i18n import t
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.spatial_render import (
     UNIT_WORDS,
@@ -158,7 +160,8 @@ class SpatialSource:
         self._synthetic = get_settings().is_public_demo
         self._context, self._memo = context, {} if memo is None else memo
         self._repository = repository.scoped_to(context.camera_scope)
-        self._plain = authorized_spatial_reader(context, repository)
+        self._positions = geometry_log(get_settings())
+        self._plain = authorized_spatial_reader(context, repository, positions=self._positions)
         self._watched: SpatialReader | None = None
         self._base = repository
 
@@ -171,7 +174,7 @@ class SpatialSource:
             return self._plain
         if self._watched is None:
             self._watched = authorized_spatial_reader(
-                self._context, self._base, health=authorized_health_reader(self._context))
+                self._context, self._base, health=authorized_health_reader(self._context), positions=self._positions)
         return self._watched
 
     def capabilities(self, run_id: str) -> RunCapabilities | None:
@@ -386,13 +389,13 @@ def _choose_recording(repository: Repository) -> tuple[StoredRun, list[StoredRun
     of_camera = [run for run in runs if run.manifest.camera_id == camera]
     days = sorted({f"{_moment(run):%Y-%m-%d}" for run in of_camera}, reverse=True)
     with second:
-        day = _choice("Day (UTC)", [_ALL_DAYS, *days], "day")
+        day = _choice("Day (UTC)", [_ALL_DAYS, *days], "day", format_func=t)
     offered = {
         run.manifest.run_id: run for run in of_camera if day in (_ALL_DAYS, f"{_moment(run):%Y-%m-%d}")
     }
     with third:
         run_id = _choice(
-            "Recording", list(offered), "run", format_func=lambda item: run_label(offered[item]),
+            "Recording", list(offered), "run", format_func=lambda item: t(run_label(offered[item])),
         )
     return offered[run_id], [run for run in of_camera if run.manifest.run_id != run_id]
 
@@ -447,7 +450,7 @@ def _choose_map(source: SpatialSource, run: StoredRun) -> Selection | None:
     kinds, missing = _event_types(run)
     first, second, third = st.columns([2, 2, 1], gap="medium")
     with second:
-        kind = _choice("Kind of observation", kinds, "event", format_func=event_display_title) if kinds else None
+        kind = _choice("Kind of observation", kinds, "event", format_func=lambda item: t(event_display_title(item))) if kinds else None
     with third:
         columns = _choice("Cells across", [16, 24, 32, 48, 64], "columns")
     probe = Selection(run.manifest.camera_id, SpatialMode.DWELL, kind, columns, 2, period)
@@ -455,7 +458,7 @@ def _choose_map(source: SpatialSource, run: StoredRun) -> Selection | None:
     blocked = unavailable(maps, kind)
     offered = [mode for mode in LAYERS if mode not in blocked]
     with first:
-        layer = _choice("Show", offered, "layer", format_func=lambda mode: LAYERS[mode][0]) if offered else None
+        layer = _choice("Show", offered, "layer", format_func=lambda mode: t(LAYERS[mode][0])) if offered else None
     # A reason that stops everything is said once.
     if layer is None:
         empty_state("No map for this period", blocked[SpatialMode.DWELL], tone="info")
@@ -480,7 +483,7 @@ def _choose_comparison(source: SpatialSource, selection: Selection, others: list
     with left:
         other = _choice(
             "Second recording", list(runs), "other",
-            format_func=lambda item: "The same recording" if item == run.manifest.run_id else run_label(runs[item]),
+            format_func=lambda item: t("The same recording" if item == run.manifest.run_id else run_label(runs[item])),
         )
     with right:
         second = _choose_period(runs[other], "second", "Part of the second recording (minutes)")
@@ -495,7 +498,7 @@ def _show(selection: Selection, views: list[MapView]) -> None:
     with right:
         names = {shape.zone_id: f"{index}  {shape.name}" for index, shape in enumerate(outlines, start=1)}
         focus = _choice(
-            "Zone", ["", *names], "zone", format_func=lambda item: names.get(item, _WHOLE),
+            "Zone", ["", *names], "zone", format_func=lambda item: names.get(item) or t(_WHOLE),
         ) if names else ""
     dark = st.context.theme.type == "dark"
     scale_max = max(view.highest for view in views)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from lumen.dashboard.i18n import words_of
 from lumen.schemas import DISMISSAL_REASONS, DismissalReason, Event, ReviewStatus
 
 REASON_LABELS: dict[DismissalReason, str] = {
@@ -30,7 +31,7 @@ def dismissal_reason_select(event: Event, *, key: str) -> DismissalReason | None
         "If you dismiss it, what was wrong?",
         options,
         index=options.index(current) if current in options else None,
-        format_func=REASON_LABELS.__getitem__,
+        format_func=words_of(REASON_LABELS),
         placeholder="Choose a reason",
         key=key,
         help="Only used with Dismiss. Without a note, the reason is saved as the note.",

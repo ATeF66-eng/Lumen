@@ -16,15 +16,31 @@ English: review states, kinds of events, names of cameras, zones, models, and pe
 - Kinds, review states, and measures come from the words of the reports (`lumen.reporting.words`), so both say the same. A
   report still has its own language, which begins with the one of the page.
 - Times, paths, model names, and numbers keep their order from left to right inside Arabic sentences.
-- In tables, heads and words of Lumen are translated. Columns with names or numbers of the site are left as they are.
+
+## Names are never translated
+
+A camera called "Open" stays "Open", and so do zones, people, files, drafts, and everything people write. A text cannot say whether it
+is a word of Lumen or a name, so nothing is guessed. Names are the rule, and words are declared:
+
+| Where | What happens without a declaration | How a word is declared |
+|---|---|---|
+| A part of a sentence, `{}` | Shown as it is | `i18n/parts.json` lists the places of parts that are texts of Lumen |
+| A choice of a box | Shown as it is | `format_func=t`, or `format_func=words_of(LABELS)` |
+| A cell of a table | Shown as it is | The column is in `WORD_COLUMNS` |
+| `st.text` | Shown as it is | Not possible. Use it for notes and reasons of people |
+| A text that is only a name, or a name between " · " | **Translated if it is a known text** | Give the name through `own(name)` |
+
+`tests/test_i18n_names.py` builds two sites that differ only in their names. In one of them all names are words of Lumen. Every page
+has to look the same in both.
 
 Arabic is written from right to left, in the font of the reports (Cairo). Video, pictures, drawings, sliders, charts, code, and
 number boxes keep their direction, so time and coordinates never turn around.
 
 ## Adding a text
 
-Write it in English in the page and add it to `ar.json`. A test reads the code, finds every text people see, and fails with file
-and line if one has no Arabic.
+Write it in English in the page and add it to `ar.json`. If a name of the site stands alone in it, use `own`. A test
+reads the code and fails with file and line if a text has no Arabic. It finds the texts in calls that show something, the headings
+and fixed words of tables, and the phrases a module keeps in a list of its own, such as what camera health found.
 
 ## What stays English
 

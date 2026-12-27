@@ -15,6 +15,7 @@ from lumen.dashboard.assistant import (
 )
 from lumen.dashboard.auth import require_dashboard_access
 from lumen.dashboard.components import empty_state, panel, render_page_header
+from lumen.dashboard.i18n import own
 from lumen.dashboard.illustrations import illustration_html
 from lumen.dashboard.registry import PAGES, TOOL_PAGES
 from lumen.dashboard.runtime import load_repository
@@ -80,7 +81,7 @@ def render() -> None:
 
     for position, item in enumerate(chat):
         with st.chat_message(item["role"]):
-            st.markdown(item["content"])
+            st.markdown(own(item["content"]))
             _render_pages(item.get("pages", []), position)
 
     question = None
@@ -97,7 +98,7 @@ def render() -> None:
         return
     robot.empty()
     with st.chat_message("user"):
-        st.markdown(question)
+        st.markdown(own(question))
     with st.chat_message("assistant"):
         thinking = st.empty()
         thinking.html(illustration_html("assistant", state="thinking", small=True))

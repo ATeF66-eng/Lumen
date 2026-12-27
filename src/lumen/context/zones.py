@@ -7,7 +7,11 @@ edge does not flicker between states.
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
+from time import sleep
+from uuid import uuid4
 
 import yaml
 from shapely.geometry import Point, Polygon
@@ -95,9 +99,29 @@ def write_zones_file(path: Path, zones: ZonesFile) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = zones.model_dump(mode="json")
-    path.write_text(
-        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-        newline="\n",
-    )
+    write_whole(path, yaml.safe_dump(payload, sort_keys=False, allow_unicode=True).encode("utf-8"))
     return path
+
+
+def write_whole(path: Path, content: bytes) -> None:
+    """Replace a file completely or not at all, so nobody ever reads half of it."""
+    temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("wb") as handle:
+            handle.write(content)
+            handle.flush()
+            # After a power cut the content must be there before the name points to it.
+            os.fsync(handle.fileno())
+        if path.exists():
+            shutil.copymode(path, temporary)
+        for attempt in range(20):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                # On Windows a file cannot be replaced in the moment somebody reads it.
+                if attempt == 19:
+                    raise
+                sleep(0.05)
+    finally:
+        temporary.unlink(missing_ok=True)

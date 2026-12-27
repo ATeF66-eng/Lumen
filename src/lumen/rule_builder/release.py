@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from pydantic import ConfigDict, Field, ValidationError
 
+from lumen.camera.scene import SCENE_PROBLEMS, Scene, scene_at, scene_problems
 from lumen.config import (
     AppConfig,
     ConfigError,
@@ -98,10 +99,17 @@ class Entry(_ReleaseModel):
     by: str
     at: datetime
     reason: str = Field(min_length=1, max_length=500)
+    #: The position of the camera and the zones the rules were tried with. Older entries do not name them.
+    scene: Scene | None = None
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()
+        # Without a scene the fingerprint is the one older versions of Lumen wrote.
+        return hashlib.sha256(self.stored_json.encode("utf-8")).hexdigest()
+
+    @property
+    def stored_json(self) -> str:
+        return self.model_dump_json(exclude=None if self.scene else {"scene"})
 
     @property
     def reference(self) -> RuleReleaseRef | None:
@@ -145,7 +153,7 @@ class ReleaseLog:
             raise ReleaseConflict("Other rules were released in the meantime. Look at them first.")
         try:
             write_once(self._camera(entry.camera_id) / f"{entry.version:06d}.json",
-                       {"digest": entry.digest, "entry": entry.model_dump(mode="json")})
+                       {"digest": entry.digest, "entry": json.loads(entry.stored_json)})
         except FileExistsError:
             raise ReleaseConflict("Other rules were released in the meantime. Look at them first.") from None
 
@@ -264,6 +272,32 @@ def apply_release(
     return Applied(loaded, entry)
 
 
+def scene_of(entry: Entry, history: Sequence[Entry], settings: Settings) -> Scene:
+    """Return the scene the rules of a release were tried with.
+
+    An older entry does not name it. Then it is the scene of the moment of its approval, and any zones file of the camera may be
+    the one that was used. Raises ``ValueError`` when the approved positions cannot be read.
+    """
+    source = entry
+    while source.scene is None and source.restores is not None and 0 < source.restores < source.version:
+        source = history[source.restores - 1]
+    if source.scene is not None:
+        return source.scene
+    return scene_at(settings, entry.camera_id, source.approved_at or source.at, zones=source.rules.zones if source.rules else None)
+
+
+def scene_problem(entry: Entry, history: Sequence[Entry], settings: Settings, configs: Path) -> str | None:
+    """Say why the rules of a release do not belong to what the camera sees now. ``configs`` is the folder of the configuration."""
+    if entry.rules is None:
+        return None
+    try:
+        scene = scene_of(entry, history, settings)
+    except ValueError as exc:
+        logger.warning("%s", exc)
+        return SCENE_PROBLEMS["position_unreadable"]
+    return " ".join(item.text for item in scene_problems(settings, entry.camera_id, scene, configs)) or None
+
+
 def release_folder(settings: Settings) -> Path:
     return settings.effective_output_dir.resolve() / "rule-releases"
 
@@ -279,10 +313,13 @@ def rules_for_run(installed: LoadedConfig, size: tuple[int, int], settings: Sett
         return Applied(installed)
     log = ReleaseLog(release_folder(resolved))
     try:
-        entry = log.active(installed.config.camera.id)
+        history = log.history(installed.config.camera.id)
+        entry = history[-1] if history else None
         if entry is None or entry.rules is None:
             return Applied(installed)
-        found = apply_release(installed, entry, size, log.context_files(entry))
+        # What was true when somebody approved or released it is never enough: the camera may have been turned since.
+        problem = scene_problem(entry, history, resolved, installed.path.parent)
+        found = Applied(installed, problem=problem) if problem else apply_release(installed, entry, size, log.context_files(entry))
     except (ReleaseConflict, OSError) as exc:
         found = Applied(installed, problem=str(exc) or type(exc).__name__)
     if found.problem:

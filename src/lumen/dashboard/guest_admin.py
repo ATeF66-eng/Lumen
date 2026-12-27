@@ -26,6 +26,7 @@ from lumen.dashboard.auth import (
 from lumen.dashboard.components import data_table, panel
 from lumen.dashboard.guest_camera import guest_camera_available, guest_report, guest_service
 from lumen.dashboard.guest_settings import GuestChoices
+from lumen.dashboard.i18n import own, t, words_of
 
 logger = logging.getLogger(__name__)
 _FLASH_KEY = "guest_admin_flash"
@@ -129,7 +130,7 @@ def _status() -> None:
             "Processor": f"{psutil.cpu_percent():.0f}%",
             "Graphics card": (
                 "Cannot be measured here" if card is None
-                else f"{card['name']} · {card['load']:.0f}% busy · "
+                else f"{own(card['name'])} · {card['load']:.0f}% busy · "
                 f"{float(card['free_mb']) / 1024:.1f} of {float(card['total_mb']) / 1024:.1f} GB free"
             ),
             "Failures since the start": (
@@ -137,7 +138,7 @@ def _status() -> None:
             ),
         }
         data_table(
-            pd.DataFrame({"Measurement": list(rows), "Value": list(rows.values())}),
+            pd.DataFrame({"Measurement": list(rows), "Value": [t(str(value)) for value in rows.values()]}),
             key="guest_measurements",
             alt="Visitor detection measurements of the last turns",
         )
@@ -158,7 +159,7 @@ def _choices_form(choices: GuestChoices) -> None:
             )
             quality = st.selectbox(
                 "Picture quality at the start", list(_QUALITY), key="guest_quality",
-                index=list(_QUALITY).index(choices.default_quality), format_func=_QUALITY.__getitem__,
+                index=list(_QUALITY).index(choices.default_quality), format_func=words_of(_QUALITY),
             )
             during_live = st.toggle(
                 "Let visitors in while the site camera runs", choices.during_live,
@@ -178,7 +179,7 @@ def _choices_form(choices: GuestChoices) -> None:
             )
         mode = st.radio(
             "Models", list(_MODES), key="guest_mode", index=list(_MODES).index(choices.inference_mode),
-            format_func=_MODES.__getitem__,
+            format_func=words_of(_MODES),
             help="With one set, visitors share a process. Pictures and tracking stay separate.",
         )
         if st.form_submit_button("Save", type="primary", key="guest_save"):

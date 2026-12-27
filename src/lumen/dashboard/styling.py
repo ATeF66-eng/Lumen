@@ -967,7 +967,8 @@ span.stMarkdownBadge {
   position: absolute;
   top: -46px;
   right: 36px;
-  z-index: 999991;
+  /* As high as the header of Streamlit, and below its menu, which covers it on a phone. */
+  z-index: 999990;
   display: grid;
   place-items: center;
   width: 40px;

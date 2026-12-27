@@ -162,10 +162,14 @@ class ReportSnapshot(_ReportModel):
     rows_not_listed: int = 0
     #: How many observations the storage held for this scope, to notice later deletions.
     stored: int = Field(ge=0)
+    #: Every other observation behind a number of this report: of the period before, of decisions, and rows that are not listed.
+    #: Older reports do not know them.
+    sources: tuple[str, ...] | None = None
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()
+        return hashlib.sha256(self.model_dump_json(
+            exclude={"sources"} if self.sources is None else None).encode("utf-8")).hexdigest()
 
     def section(self, key: str) -> Section | None:
         return next((item for item in self.sections if item.key == key), None)

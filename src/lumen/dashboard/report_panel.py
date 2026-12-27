@@ -20,7 +20,7 @@ from lumen.dashboard.auth import (
     get_dashboard_auth_service,
 )
 from lumen.dashboard.components import data_table, panel
-from lumen.dashboard.i18n import current_language
+from lumen.dashboard.i18n import current_language, t, words_of
 from lumen.dashboard.reports import ReportRefused, ReportRequest, check_report, make_report
 from lumen.dashboard.runtime import load_repository
 from lumen.reporting.export import export
@@ -42,7 +42,7 @@ def _choose_period(settings: Settings) -> Period | None:
     zone = settings.site_timezone
     today = datetime.now(ZoneInfo(zone)).date()
     kind = st.segmented_control(
-        "Period", list(_KINDS), default="daily", format_func=_KINDS.__getitem__, key=f"{_KEY}kind") or "daily"
+        "Period", list(_KINDS), default="daily", format_func=words_of(_KINDS), key=f"{_KEY}kind") or "daily"
     left, right = st.columns(2, gap="medium")
     if kind == "custom":
         with left:
@@ -67,7 +67,7 @@ def _choose_period(settings: Settings) -> Period | None:
     with right:
         names = [*settings.site_shifts, _OWN_SHIFT]
         name = st.selectbox("Shift", names, key=f"{_KEY}shift", format_func=lambda item: (
-            f"{item} · {settings.site_shifts[item]}" if item in settings.site_shifts else item))
+            f"{item} · {settings.site_shifts[item]}" if item in settings.site_shifts else t(item)))
         if name in settings.site_shifts:
             return shift(day, settings.site_shifts[name], zone, name)
         start = st.time_input("Starts", time(6, 0), key=f"{_KEY}shift_start")
@@ -155,7 +155,7 @@ def _panel() -> None:
             "Cameras", sorted(seen), key=f"{_KEY}cameras", placeholder="All cameras you may see")
     with right:
         language = st.segmented_control(
-            "Language of the report", list(_LANGUAGES), default=current_language(), format_func=_LANGUAGES.__getitem__,
+            "Language of the report", list(_LANGUAGES), default=current_language(), format_func=words_of(_LANGUAGES),
             key=f"{_KEY}language") or "en"
     who = context.user_id or context.actor_label
     if st.button("Make report", type="primary", key=f"{_KEY}make", disabled=period is None, icon=":material/summarize:"):

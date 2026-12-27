@@ -35,6 +35,7 @@ from lumen.dashboard.data import (
     redact_database_url,
 )
 from lumen.dashboard.guest_admin import render_guest_admin
+from lumen.dashboard.i18n import t
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.demo.public import PUBLIC_DEMO_FOOTNOTE, PUBLIC_DEMO_LABEL
@@ -419,6 +420,7 @@ def _render_admin_panels(auth_ctx: AuthContext, auth_service: AuthService) -> No
             outcome_filter = st.segmented_control(
                 "Filter security outcome",
                 options=["all", "success", "denied", "failure"],
+                format_func=t,
                 default="all",
                 key="settings_security_outcome_filter",
             )
@@ -515,6 +517,7 @@ def render() -> None:
         action_filter = st.segmented_control(
             "Filter audit action",
             options=["all", "review", "purge"],
+            format_func=t,
             default="all",
             key="settings_audit_action_filter",
         )

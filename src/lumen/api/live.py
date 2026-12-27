@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import re
 import subprocess
 from hashlib import sha256
@@ -29,6 +30,7 @@ MAX_LIVE_BODY = 32 * 1024 * 1024
 MAX_MANIFEST_BODY = 2 * 1024 * 1024
 _RUN_ID = re.compile(r"live_[0-9a-f]{32}")
 _SOURCE = "live://camera/"
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/live")
 _upload_slots = anyio.Semaphore(2)
 Writer = Annotated[
@@ -145,16 +147,29 @@ async def finish_run(run_id: str, request: Request, actor: Writer) -> Response:
     return Response(status_code=204)
 
 
+class EvidenceCheckUnavailable(RuntimeError):
+    """This server cannot check evidence now. That says nothing about the evidence, so it must be asked again."""
+
+
+def _tool(command: list[str], **options) -> subprocess.CompletedProcess:
+    """Run ffprobe or ffmpeg. Without the program nothing is accepted, and nothing is called wrong either."""
+    try:
+        return subprocess.run(command, check=True, **options)
+    except OSError as exc:
+        logger.error("live evidence cannot be checked: %s cannot be started. Install ffmpeg on this server.", command[0])
+        raise EvidenceCheckUnavailable(command[0]) from exc
+
+
 def _validate_mp4(path: Path, frame_count: int) -> None:
     with path.open("rb") as file:
         signature = file.read(12)[4:8]
     if signature != b"ftyp":
         raise ValueError("missing MP4 header")
-    result = subprocess.run(
+    result = _tool(
         ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
          "-enable_drefs", "0", "-show_streams", "-show_format",
          "-of", "json", str(path)],
-        capture_output=True, check=True, timeout=5,
+        capture_output=True, timeout=5,
     )
     data = json.loads(result.stdout)
     stream, = data["streams"]
@@ -165,11 +180,11 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
         or int(stream["nb_frames"]) != frame_count
     ):
         raise ValueError("unsupported MP4 video")
-    subprocess.run(
+    _tool(
         ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
          "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i",
          str(path), "-f", "null", "-"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
     )
 
 
@@ -201,10 +216,14 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
         else:
             if len(content) > 2 * 1024 * 1024 or not content.endswith(b"\xff\xd9"):
                 raise ValueError("invalid JPEG file")
-            with Image.open(BytesIO(content), formats=["JPEG"]) as image:
-                if max(image.size) > 4096:
-                    raise ValueError("JPEG dimensions exceed limit")
-                image.load()
+            try:
+                with Image.open(BytesIO(content), formats=["JPEG"]) as image:
+                    if max(image.size) > 4096:
+                        raise ValueError("JPEG dimensions exceed limit")
+                    image.load()
+            except OSError as exc:
+                # Pillow calls a bad picture an OSError too. The disk of this server has nothing to do with it.
+                raise ValueError("invalid JPEG file") from exc
             path.write_bytes(content)
         files[relative] = path
     return files
@@ -268,9 +287,15 @@ def _persist_event(
                 event, target, key_id, digest.hexdigest(), publish,
             ):
                 raise HTTPException(409, "event conflicts with the registered live run")
-    except (ValidationError, ValueError, OSError, KeyError, binascii.Error,
+    except (ValidationError, ValueError, KeyError, binascii.Error,
             subprocess.SubprocessError, Image.DecompressionBombError):
         raise HTTPException(422, "invalid live event or evidence content") from None
+    except EvidenceCheckUnavailable:
+        raise HTTPException(503, "live evidence validation unavailable") from None
+    except OSError as exc:
+        # A full disk here is no fault of the camera. It keeps the observation and asks again.
+        logger.error("live evidence cannot be stored: %s", type(exc).__name__)
+        raise HTTPException(503, "live event persistence unavailable") from None
 
 
 @router.put("/runs/{run_id}/events", status_code=204)

@@ -192,6 +192,119 @@ def test_a_failed_summary_is_told_later_and_once(settings) -> None:  # noqa: F81
     assert "held back: 1" in summary
 
 
+REFUSED, FINE, GONE = (403, {"ok": False}), (200, {"ok": True}), (0, None)
+
+
+def test_a_refused_summary_waits_for_the_next_alert_and_says_so(settings) -> None:  # noqa: F811
+    line = Line(settings, Service(FINE, REFUSED, *[REFUSED] * 50))
+    for second in (0, 10, 20):
+        line(second)
+    line.tick()
+    assert len(line.tick(600)) == 1
+    for second in range(601, 90_000, 1800):
+        assert line.tick(second) == []
+    newest = recent_alerts(settings)[0]
+    assert newest["status"] == "failed" and "Unblock it" in newest["detail"] and "The 2 held back are told with the next alert" in newest["detail"]
+    # Stopping detection does not send it either, and nothing hangs.
+    line.sender.finish()
+    assert line.tick() == []
+    # The administrator unblocked the bot. The next alert tells all of them, and only once.
+    line.service.answers.clear()
+    line(90_000)
+    text, = line.tick()
+    assert "since the last alert: 2" in text and line.tick(99_999) == []
+
+
+def test_another_chat_gets_what_the_first_one_refused(settings) -> None:  # noqa: F811
+    line = Line(settings, Service(FINE, REFUSED))
+    line(0)
+    line(10)
+    line.tick()
+    line.tick(600)
+    assert line.tick(700) == []
+    save_rules(settings, load_rules(settings).model_copy(update={"chat_id": 99}))
+    summary, = line.tick(701)
+    assert "held back: 1" in summary and line.service.sent[-1]["chat_id"] == 99 and line.tick(5000) == []
+
+
+def test_a_chat_that_works_again_gets_the_summary_but_not_without_end(settings) -> None:  # noqa: F811
+    line = Line(settings, Service(FINE, REFUSED))
+    line(0)
+    line(10)
+    line.tick()
+    line.tick(600)
+    # Another camera shows that the bot may write again.
+    line(700, camera="cam2")
+    alert, summary = [*line.tick(), *line.tick()]
+    assert "CAM2" in alert and "held back: 1" in summary
+    # A message that is refused for itself is not offered for ever, whatever else goes through.
+    line(2000, camera="cam3")
+    line(2001, camera="cam3")
+    line.tick()
+    line.service.answers = [REFUSED]
+    line.tick(2600)
+    tries = 1
+    for number in range(20):
+        line.service.answers = [FINE, REFUSED]
+        line(3000 + 700 * number, camera="cam4")
+        line.tick()
+        before = len(line.service.sent)
+        line.tick()
+        tries += len(line.service.sent) - before
+    assert tries == alerts._MOST_ROUNDS
+    line.service.answers = []
+    line(90_000, camera="cam3")
+    assert "since the last alert: 1" in line.tick()[0]
+
+
+def test_an_outage_ends_after_ten_minutes_of_tries(settings, monkeypatch) -> None:  # noqa: F811
+    line = Line(settings, Service(FINE, *[GONE] * 10_000))
+    now = [0.0]
+    monkeypatch.setattr(alerts, "monotonic", lambda: now[0])
+    line.sender._wait = lambda seconds: now.__setitem__(0, now[0] + seconds)
+    line(0)
+    line(10)
+    line.tick()
+    tries = len(line.tick(600))
+    assert 100 <= tries <= 121 and now[0] <= alerts._MAX_AGE_S
+    assert line.tick(5000) == [] and "could not be reached" in recent_alerts(settings)[0]["detail"]
+    # The age counts on: when something else gets through, there is one more try and not ten more minutes.
+    line.service.answers = [FINE, GONE, *[GONE] * 100]
+    now[0] += 3000
+    line(5000, camera="cam2")
+    line.tick()
+    assert len(line.tick()) == 1
+    line.service.answers = []
+    line(9000)
+    assert "since the last alert: 1" in line.tick()[0]
+
+
+def test_a_summary_without_an_answer_is_never_sent_twice(settings) -> None:  # noqa: F811
+    import httpx2 as httpx
+
+    class Mute(Service):
+        def __call__(self, request):
+            answer = super().__call__(request)
+            if len(self.sent) == 2:
+                raise httpx.ReadTimeout("no answer")
+            return answer
+
+    line = Line(settings, Mute())
+    line(0)
+    line(10)
+    line.tick()
+    assert len(line.tick(600)) == 1 and line.tick(601) == []
+    newest = recent_alerts(settings)[0]
+    assert newest["status"] == "failed" and "may have arrived" in newest["detail"]
+    line(700)
+    assert "since the last alert" not in line.tick()[0]
+    # An alert is worth coming twice.
+    line.service.sent.clear()
+    line(5000)
+    line(5001, camera="cam2")
+    assert len(line.tick()) == 3
+
+
 def test_a_full_queue_keeps_summaries_for_later(line, monkeypatch) -> None:
     line(0)
     line(10)

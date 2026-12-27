@@ -44,6 +44,7 @@ from lumen.dashboard.demo_data import (
     wall_source,
 )
 from lumen.dashboard.evidence_media import render_evidence_media
+from lumen.dashboard.i18n import own, t, words_of
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.demo.notifications import (
@@ -181,7 +182,7 @@ def _render_evidence_and_review(
                 icon=":material/lock:",
             )
             st.markdown("**Recorded review note**")
-            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            st.write(own(event.review_note) if event.review_note else "No human review note is recorded for this candidate.")
             if event.reviewed_at is not None:
                 st.caption(
                     "Reviewed at "
@@ -197,7 +198,7 @@ def _render_evidence_and_review(
                 icon=":material/lock:",
             )
             st.markdown("**Recorded review note**")
-            st.write(event.review_note or "No human review note is recorded for this candidate.")
+            st.write(own(event.review_note) if event.review_note else "No human review note is recorded for this candidate.")
             return
 
         note = st.text_area(
@@ -343,7 +344,7 @@ def _render_notification_preview(
                 "Preview language",
                 options=["en", "ar"],
                 index=0 if preview_lang == "en" else 1,
-                format_func=lambda code: "English" if code == "en" else "Arabic (RTL)",
+                format_func=lambda code: t("English" if code == "en" else "Arabic (RTL)"),
                 horizontal=True,
                 key="demo_notify_preview_lang",
             )
@@ -569,23 +570,25 @@ def render() -> None:
         severity_filter = st.selectbox(
             "Severity",
             options=["all", "high", "medium", "low"],
+            format_func=t,
             key="demo_alert_severity_filter",
         )
     with filter_cols[1]:
         review_filter = st.selectbox(
             "Review status",
             options=["all", "pending", "confirmed", "dismissed", "uncertain"],
+            format_func=t,
             key="demo_alert_status_filter",
         )
     with filter_cols[2]:
         language_choice = st.selectbox(
             "Message template language",
             options=["both", "en", "ar"],
-            format_func=lambda code: {
+            format_func=words_of({
                 "both": "English + Arabic (RTL)",
                 "en": "English only",
                 "ar": "Arabic only (RTL)",
-            }[code],
+            }),
             key="demo_alert_language",
         )
 

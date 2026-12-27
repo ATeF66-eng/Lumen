@@ -56,6 +56,8 @@ _PAGE = 500
 _MOST_ROWS = 20_000
 #: Walking maps read every picture. More recordings than this would take minutes.
 _MOST_SPATIAL_RUNS = 60
+#: How far an unknown part may move a share before nothing is said about it.
+_SHARE_DOUBT = 0.005
 _INDUSTRIAL = {RunSource.RECORDED_ML, RunSource.LIVE}
 
 
@@ -86,6 +88,10 @@ class _Run:
     end: datetime
     decided: int = 0
 
+    @property
+    def hours(self) -> float:
+        return max(0.0, (self.end - self.start).total_seconds() / 3600)
+
 
 @dataclass
 class _Period:
@@ -99,6 +105,8 @@ class _Period:
     recordings: Counter[str] = field(default_factory=Counter)
     #: Recorded hours each recording adds, after overlaps.
     parts: list[tuple[_Run, float]] = field(default_factory=list)
+    #: Every observation that was looked at, whether it was counted or left out for a reason.
+    sources: set[str] = field(default_factory=set)
     excluded_runs: Counter[str] = field(default_factory=Counter)
     excluded_events: Counter[str] = field(default_factory=Counter)
 
@@ -156,7 +164,8 @@ class _Reader:
         manifest = run.manifest
         if run_source(run) not in _INDUSTRIAL:
             return "not_industrial"
-        if manifest.status is not RunStatus.COMPLETED:
+        # One moment decides about a recording and everything in it. An analysis that ended later was still running then.
+        if manifest.status is not RunStatus.COMPLETED or manifest.finished_at > self._cutoff:
             return "not_finished"
         if manifest.timestamp_source not in TRUSTED_TIMESTAMP_SOURCES or manifest.timestamp_anchor is None:
             return "no_real_time"
@@ -188,7 +197,7 @@ class _Reader:
         found = _Period(period, end)
         runs: dict[str, _Run] = {}
         for run in self._known.values():
-            if run is None or not self.wanted(run.manifest.camera_id) or run.manifest.finished_at > self._cutoff:
+            if run is None or not self.wanted(run.manifest.camera_id) or run.manifest.started_at > self._cutoff:
                 continue
             manifest, problem = run.manifest, self._problem(run)
             start = manifest.timestamp_anchor
@@ -208,6 +217,7 @@ class _Reader:
                 self.stored[event.camera_id] += 1
                 if event.created_at > self._cutoff:
                     continue
+                found.sources.add(event.event_id)
                 stored = self._run(event.run_id)
                 problem = "not_finished" if stored is None else self._problem(stored)
                 if problem is not None:
@@ -227,6 +237,10 @@ class _Reader:
             camera = item.stored.manifest.camera_id
             by_camera[camera].append(item)
             seconds = _add(unions[camera], max(item.start, period.start), min(item.end, end))
+            if seconds <= 0 and item.hours > 0:
+                # Its whole time was already counted with another analysis, so it adds nothing to any number.
+                found.excluded_runs["analyzed_twice"] += 1
+                continue
             found.parts.append((item, seconds / 3600))
             found.recordings[camera] += 1
             found.hours[camera] = found.hours.get(camera, 0.0) + seconds / 3600
@@ -241,11 +255,11 @@ class _Reader:
             found.events.append((event, status, decided_at, reason))
         return found
 
-    def decisions(self, period: Period) -> int:
-        """Count observations of any time whose newest decision until the cutoff was made in the period."""
+    def decisions(self, period: Period) -> set[str]:
+        """Name observations of any time whose newest decision until the cutoff was made in the period."""
+        found: set[str] = set()
         if min(period.end, self._cutoff) <= period.start:
-            return 0
-        total = 0
+            return found
         # A decision that was changed after the cutoff is found by its newest time, so look until now.
         for event in self.events(EventFilter(reviewed_from=period.start, limit=_PAGE)):
             if not self.wanted(event.camera_id) or event.created_at > self._cutoff:
@@ -255,8 +269,9 @@ class _Reader:
                 continue
             _, decided_at, _ = self._as_of(event)
             # Later than the cutoff was already left out above. One at that very moment counts, as everywhere else.
-            total += decided_at is not None and period.start <= decided_at < period.end
-        return total
+            if decided_at is not None and period.start <= decided_at < period.end:
+                found.add(event.event_id)
+        return found
 
 
 # ---------- Lines ----------
@@ -269,6 +284,22 @@ def _place(event: Event) -> str | None:
     return ", ".join(str(zone) for zone in zones) if zones else None
 
 
+def _judged_share(judged: int, possible: int, unsure: Sequence[tuple[int, int]]) -> float | None:
+    """Return which share of its chances a rule could judge, or ``None`` if the recordings do not tell.
+
+    ``unsure`` holds (judged, possible) of recordings that count only in part. Nobody noted when in a recording its chances were,
+    so any of them may lie in the other part. The share is told if that cannot move it by more than half a point.
+    """
+    more_judged = sum(item[0] for item in unsure)
+    more_missed = sum(item[1] - item[0] for item in unsure)
+    lowest = judged / (possible + more_missed) if possible + more_missed else None
+    highest = (judged + more_judged) / (possible + more_judged) if possible + more_judged else None
+    ends = [item for item in (lowest, highest) if item is not None]
+    if not ends or max(ends) - min(ends) > _SHARE_DOUBT:
+        return None
+    return round(judged / possible if possible else ends[0], 6)
+
+
 def _type_lines(found: _Period) -> tuple[TypeLine, ...]:
     counts: dict[EventType, Counter[ReviewStatus]] = defaultdict(Counter)
     for event, status, _, _ in found.events:
@@ -276,6 +307,7 @@ def _type_lines(found: _Period) -> tuple[TypeLine, ...]:
     lines = []
     for kind in EventType:
         hours, known, judged, possible = 0.0, False, 0, 0
+        unsure: list[tuple[int, int]] = []
         for run, part in found.parts:
             coverage = run.stored.manifest.rule_coverage
             record = next((item for item in coverage.rules if item.rule_id is kind), None) if coverage else None
@@ -285,12 +317,15 @@ def _type_lines(found: _Period) -> tuple[TypeLine, ...]:
             if record.readiness == "ready":
                 hours += part
                 if record.applicable_opportunities is not None and record.evaluated_opportunities is not None:
+                    if part < run.hours - 1e-6:
+                        unsure.append((record.evaluated_opportunities, record.applicable_opportunities))
+                        continue
                     judged += record.evaluated_opportunities
                     possible += record.applicable_opportunities
         if known or counts[kind]:
             lines.append(TypeLine(
                 event_type=kind, counts=_counts(counts[kind]), watched_hours=round(hours, 6) if known else None,
-                judged_share=round(judged / possible, 6) if possible else None))
+                judged_share=_judged_share(judged, possible, unsure)))
     return tuple(lines)
 
 
@@ -446,7 +481,7 @@ def make_report(
     then = reader.collect(before)
     by_camera, by_place = _lines(now)
     cameras = tuple(sorted(request.cameras)) if request.cameras is not None else tuple(sorted(
-        {item.camera_id for item in by_camera} | set(then.recordings)))
+        {item.camera_id for item in by_camera} | set(then.recordings) | {item[0].camera_id for item in then.events}))
     problems = []
     if moment < period.end:
         problems.append("period_not_over")
@@ -459,10 +494,12 @@ def make_report(
         problems.append("other_settings")
     rows = sorted(now.events, key=lambda item: (item[0].start_timestamp, item[0].event_id))
     codes = sorted({*now.excluded_runs, *now.excluded_events})
+    decided = reader.decisions(period)
+    listed = {item[0].event_id for item in rows[:_MOST_ROWS]}
     return ReportSnapshot(
         period=period, cutoff=moment, finished=moment >= period.end, cameras=cameras, totals=now.totals(),
         before_period=before, before=then.totals(), before_problems=tuple(problems), types=_type_lines(now),
-        by_camera=by_camera, by_place=by_place, decisions_made=reader.decisions(period),
+        by_camera=by_camera, by_place=by_place, decisions_made=len(decided),
         decided_again=len(scoped.decided_again(period.start, now.end, moment) & {
             item[0].event_id for item in now.events}) if now.events else 0,
         exclusions=tuple(Exclusion(code=code, recordings=now.excluded_runs[code], observations=now.excluded_events[code])
@@ -481,7 +518,8 @@ def make_report(
             start=event.start_timestamp, seconds=round(event.end_video_time_s - event.start_video_time_s, 3), status=status,
             dismissal=str(reason) if reason else None, decided_at=decided_at,
         ) for event, status, decided_at, reason in rows[:_MOST_ROWS]),
-        rows_not_listed=max(0, len(rows) - _MOST_ROWS), stored=sum(stored[camera] for camera in cameras))
+        rows_not_listed=max(0, len(rows) - _MOST_ROWS), stored=sum(stored[camera] for camera in cameras),
+        sources=tuple(sorted((now.sources | then.sources | decided) - listed)))
 
 
 def check_report(
@@ -512,9 +550,22 @@ def check_report(
         scoped.event_page(EventFilter(
             camera_id=camera, start_from=snapshot.period.start, start_before=end, limit=1)).total
         for camera in snapshot.cameras)
-    # New observations can arrive while old ones are deleted, so the listed ones are also looked up by name.
-    if stored < snapshot.stored or scoped.count_existing([row.event_id for row in snapshot.rows]) < len(snapshot.rows):
+    # New observations can arrive while old ones are deleted, so everything behind a number is also looked up by name.
+    names = [*(row.event_id for row in snapshot.rows), *(snapshot.sources or ())]
+    there = scoped.count_existing(names)
+    if there < len(names) and repository.count_existing(names) == len(names):
+        raise ReportRefused("camera_not_allowed", "This account may not see one of the cameras of this report any more.")
+    if stored < snapshot.stored or there < len(names) or snapshot.sources is None and _fewer_before(scoped, snapshot):
         raise ReportRefused("source_deleted", "Observations of this report were deleted. Make the report again.")
+
+
+def _fewer_before(scoped: Repository, snapshot: ReportSnapshot) -> bool:
+    """Whether an older report counted more in the period before than there is now. It did not keep the names."""
+    end = min(snapshot.before_period.end, snapshot.cutoff)
+    if not snapshot.before.counts.total or end <= snapshot.before_period.start:
+        return False
+    return snapshot.before.counts.total > sum(scoped.event_page(EventFilter(
+        camera_id=camera, start_from=snapshot.before_period.start, start_before=end, limit=1)).total for camera in snapshot.cameras)
 
 
 __all__ = ["ReportRefused", "ReportRequest", "check_report", "make_report"]

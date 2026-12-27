@@ -26,6 +26,7 @@ from lumen.config import Settings, get_settings
 from lumen.dashboard.auth import enforce_dashboard_auth
 from lumen.dashboard.camera_health import authorized_health_reader
 from lumen.dashboard.components import data_table, empty_state, panel
+from lumen.dashboard.i18n import own, words_of
 from lumen.dashboard.model_comparison import authorized_comparison_reader
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.shadow_evaluation import authorized_shadow_reader
@@ -545,7 +546,7 @@ def _panel() -> None:
         camera = st.selectbox("Camera", cameras, key=f"{_KEY}camera")
     with second:
         task = st.segmented_control(
-            "Model", list(_TASKS), default="phone", format_func=_TASKS.__getitem__, key=f"{_KEY}task") or "phone"
+            "Model", list(_TASKS), default="phone", format_func=words_of(_TASKS), key=f"{_KEY}task") or "phone"
     with st.spinner("Reading recordings…"):
         report = reader.report(camera, task)
     if report is None:
@@ -564,7 +565,7 @@ def _render_report(report: DriftReport, context: AuthContext) -> None:
     reference, last = report.reference, report.latest
     st.caption(
         f"Reference: {reference.start:%Y-%m-%d} to {reference.end:%Y-%m-%d} UTC · {len(reference.run_ids)} recordings, "
-        f"{reference.hours:.1f} hours · {reference.model_name}")
+        f"{reference.hours:.1f} hours · {own(reference.model_name)}")
     if last is None:
         st.info("The first check is at 00:00 UTC after the reference period. There is nothing to compare yet.")
         return
@@ -619,8 +620,8 @@ def _render_report(report: DriftReport, context: AuthContext) -> None:
             f"Limits version {rules.rules_version} ({rules.digest[:12]}). One check a day. A warning needs "
             f"{rules.persistence_checks} checks in a row, ends after {rules.recovery_checks} without the change, and "
             f"does not come back within {rules.cooldown_days} days. The limits are in configs/monitoring/model_drift.yaml.")
-        st.caption(f"Reference pinned {reference.pinned_at:%Y-%m-%d %H:%M} UTC by {reference.pinned_by}."
-                   + (f" Note: {reference.note}" if reference.note else ""))
+        st.caption(f"Reference pinned {reference.pinned_at:%Y-%m-%d %H:%M} UTC by {own(reference.pinned_by)}."
+                   + (f" Note: {own(reference.note)}" if reference.note else ""))
 
 
 def _render_reviews(report: DriftReport) -> None:

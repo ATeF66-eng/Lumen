@@ -11,7 +11,7 @@ import logging
 import os
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
@@ -36,6 +36,8 @@ _API = "https://api.telegram.org"
 _MAX_AGE_S = 600.0
 _LOG_LINES = 500
 _MAX_WAITING = 100
+#: A summary that was given up this often waits for the next alert of its group, whatever else works meanwhile.
+_MOST_ROUNDS = 5
 _log_lock = Lock()
 
 Language = Literal["en", "ar"]
@@ -83,11 +85,14 @@ _WORDS: dict[Language, dict[str, str]] = {
 
 
 class AlertError(RuntimeError):
-    """A delivery problem in words an administrator can act on."""
+    """A delivery problem in words an administrator can act on.
 
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+    With ``retry_after`` it can pass by itself. ``uncertain`` means that Telegram may have taken the message all the same.
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None = None, uncertain: bool = False) -> None:
         super().__init__(message)
-        self.retry_after = retry_after
+        self.retry_after, self.uncertain = retry_after, uncertain
 
 
 class AlertRules(BaseModel):
@@ -135,10 +140,15 @@ class Held:
     count: int
     first: Alert
     last: Alert
+    #: How often telling them was given up, and when it was tried first.
+    rounds: int = 0
+    tried_at: float | None = None
+    #: The chat that did not take them. They are not offered to it again by themselves.
+    stopped_by: int | None = None
 
     def plus(self, other: Held) -> Held:
         """Join what was held before with what was held later."""
-        return Held(self.count + other.count, self.first, other.last)
+        return replace(self, count=self.count + other.count, last=other.last)
 
 
 def _folder(settings: Settings) -> Path:
@@ -264,7 +274,10 @@ class Telegram:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             logger.warning("Telegram request failed: %s", type(exc).__name__)
             raise AlertError(
-                "Telegram could not be reached. Check the internet.", retry_after=5.0
+                "Telegram could not be reached. Check the internet.", retry_after=5.0,
+                # Without a connection nothing was sent. After that nobody knows.
+                uncertain=isinstance(exc, httpx.TransportError) and not isinstance(
+                    exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)),
             ) from None
         if response.status_code == 200 and isinstance(data, dict) and data.get("ok"):
             return data.get("result")
@@ -332,6 +345,9 @@ class AlertSender:
     The first alert of a group goes out at once. A group is one camera or video, one kind, and one zone or workstation. What
     repeats within the chosen time is held and counted. It is told in the next alert of the group or, if summaries are on, in a
     summary when the time is over. Nothing is counted twice: what one message told, the next one does not.
+
+    A summary the chat refuses, or that could not be sent for ten minutes, is not tried again and again. Its number is told with
+    the next alert of the group. It gets another try before that only when the chat was changed or took something else.
     """
 
     def __init__(
@@ -404,20 +420,29 @@ class AlertSender:
                 filmed = held.last.video_time_s is not None
                 now = video_time_s if filmed else self._clock()
                 over = now is not None and now - self._last.get(group, 0.0) >= rules.repeat_minutes * 60
-                if not (everything or over) or self._queue.qsize() >= _MAX_WAITING:
-                    # Without room it stays held and gets its turn later.
+                if not (everything or over) or self._queue.qsize() >= _MAX_WAITING or held.stopped_by == rules.chat_id:
+                    # Without room it stays held and gets its turn later. After a refusal it waits for the next alert.
                     continue
                 del self._held[group]
                 if held.last.event_type in rules.event_types:
                     self._queue.put_nowait(_Message(held.last, held, summary=True))
 
-    def _give_back(self, message: _Message) -> None:
-        """Hold again what a message could not tell, so the next one does."""
+    def _give_back(self, message: _Message, chat_id: int, began: float) -> None:
+        """Hold again what a message could not tell, so the next one does. It keeps its age and how often it was tried."""
         if message.held is None:
             return
+        old = message.held
+        held = replace(old, rounds=old.rounds + 1, tried_at=began if old.tried_at is None else old.tried_at, stopped_by=chat_id)
         with self._lock:
             group = self._group(message.alert, load_rules(self._settings))
-            self._held[group] = message.held.plus(self._held[group]) if group in self._held else message.held
+            self._held[group] = held.plus(self._held[group]) if group in self._held else held
+
+    def _works_again(self, chat_id: int) -> None:
+        """The chat took a message. What it did not take before gets one more try, but not without end."""
+        with self._lock:
+            for group, held in self._held.items():
+                if held.stopped_by == chat_id and held.rounds < _MOST_ROUNDS:
+                    self._held[group] = replace(held, stopped_by=None)
 
     def _deliver(self) -> None:
         while True:
@@ -444,7 +469,9 @@ class AlertSender:
     def _deliver_one(self, message: _Message) -> None:
         assert self._client is not None
         alert, held = message.alert, message.held
-        began = monotonic() if message.summary else alert.created
+        # The age of a summary counts from its first try, also when it is tried again later.
+        tried_at = held.tried_at if held is not None else None
+        began = alert.created if not message.summary else monotonic() if tried_at is None else tried_at
         while True:
             # What is right now counts, not what was chosen when the alert began to wait.
             rules = load_rules(self._settings)
@@ -460,6 +487,11 @@ class AlertSender:
                 else:
                     self._client.send(rules.chat_id, format_alert(alert, rules.language, held.count if held else 0))
             except AlertError as exc:
+                if message.summary and held is not None and exc.uncertain:
+                    # An alert may come twice rather than not at all. A summary is only a number and is never told twice.
+                    _record(self._settings, alert, "failed",
+                            f"Telegram gave no answer. The summary of {held.count} held back may have arrived. It is not sent again.")
+                    return
                 # A late alert about something long over would only mislead.
                 if (
                     exc.retry_after is not None
@@ -467,14 +499,16 @@ class AlertSender:
                 ):
                     self._wait(exc.retry_after)
                     continue
-                _record(self._settings, alert, "failed", str(exc))
-                self._give_back(message)
+                _record(self._settings, alert, "failed", str(exc) if not message.summary or held is None else (
+                    f"{exc} The {held.count} held back are told with the next alert."))
+                self._give_back(message, rules.chat_id, began)
                 if not message.summary:
                     # Let the next event of this kind try again at once.
                     with self._lock:
                         self._last.pop(self._group(alert, rules), None)
                 return
             _record(self._settings, alert, "sent", f"Summary of {held.count} held back" if message.summary and held else "")
+            self._works_again(rules.chat_id)
             return
 
     def finish(self) -> None:

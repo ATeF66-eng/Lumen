@@ -181,7 +181,7 @@ def stop_training(job: Job) -> None:
 
 def _clean(folder: Path) -> None:
     """Delete the job's image copies and training files. The report and log stay."""
-    for name in ("export", "data", "run"):
+    for name in ("export", "allowed", "data", "run"):
         shutil.rmtree(folder / name, ignore_errors=True)
     (folder / "candidate.pt").unlink(missing_ok=True)
 
@@ -253,6 +253,7 @@ def _learn(
         repository, model, current=Path(stage.model), confidence=confidence,
         base=get_settings().data_root / "external/review_base" / model, work=folder,
         split_file=folder.parent.parent / "split.json", progress=progress,
+        cache=get_settings().effective_output_dir / "model-comparisons",
     )
     status["report"] = report.to_dict()
     if report.better:

@@ -2012,6 +2012,7 @@ def load_config(
     *,
     check_files: bool = True,
     preset: PresetConfig | None = None,
+    zones: ZonesFile | None | object = _CONTEXT_UNSET,
 ) -> LoadedConfig:
     """Load and validate a YAML run configuration and its context files.
 
@@ -2019,6 +2020,7 @@ def load_config(
         path: Path to the root YAML configuration.
         check_files: When true, referenced zone/workstation files must exist.
         preset: Optional tuning overlay applied after the base configuration validates.
+        zones: Zones to use instead of the referenced file, which is not read then.
 
     Returns:
         A :class:`LoadedConfig` with resolved paths and a deterministic content hash.
@@ -2032,7 +2034,7 @@ def load_config(
 
     payload = _read_yaml(config_path)
     config = _load_model(AppConfig, payload, config_path)
-    return load_config_context(config, config_path, check_files=check_files, preset=preset)
+    return load_config_context(config, config_path, check_files=check_files, preset=preset, zones=zones)
 
 
 def load_config_context(
@@ -2041,17 +2043,21 @@ def load_config_context(
     *,
     check_files: bool = True,
     preset: PresetConfig | None = None,
+    zones: ZonesFile | None | object = _CONTEXT_UNSET,
 ) -> LoadedConfig:
     """Validate and bind the context files for an already parsed configuration."""
     base_dir = config_path.parent
 
     zones_path = _resolve_path(base_dir, config.context.zones_file)
-    zones: ZonesFile | None = None
-    if zones_path is not None:
-        if check_files and not zones_path.exists():
-            raise ConfigError(f"zones file does not exist: {zones_path}")
-        zones_payload = _read_yaml(zones_path)
-        zones = _load_model(ZonesFile, zones_payload, zones_path)
+    given, zones = zones, None
+    if zones_path is not None and given is not None:
+        if given is _CONTEXT_UNSET:
+            if check_files and not zones_path.exists():
+                raise ConfigError(f"zones file does not exist: {zones_path}")
+            zones_payload = _read_yaml(zones_path)
+            zones = _load_model(ZonesFile, zones_payload, zones_path)
+        else:
+            zones = cast(ZonesFile, given)
         try:
             validate_zones_file(zones)
         except ZoneError as exc:

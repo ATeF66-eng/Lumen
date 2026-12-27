@@ -1,6 +1,6 @@
 schema_version: "1.0"
 title: "Lumen Capability & Readiness Matrix"
-reviewed_at: "2026-12-05"
+reviewed_at: "2026-12-27"
 disclaimer: >
   Capability status describes the current MVP. Recorded analysis and replay have been demonstrated.
   Site deployment and customer validation have yet to be established.
@@ -261,6 +261,175 @@ features:
     limitations: >
       Clock synchronization simulates real-time alert arrival over recorded clips for screen-recorded
       demonstration.
+
+  - id: camera_health
+    name: "Camera Health & Viewpoint Watch"
+    category: "Ingestion"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      Watches the light, sharpness, picture rate, and viewpoint of the site's cameras, and keeps
+      the times in which a camera was watched and sent pictures. No picture is stored.
+    evidence_paths:
+      - "src/lumen/camera/health.py"
+      - "src/lumen/camera/history.py"
+      - "src/lumen/dashboard/camera_health.py"
+      - "tests/test_camera_health.py"
+    limitations: >
+      The limits are starting values that were tried on public recordings and simulated moves, not
+      proven at a site. A camera that is started again takes its present view as the reference.
+
+  - id: camera_positions
+    name: "Approved Camera Positions & Floor Meters"
+    category: "Ingestion"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      A person approves that a picture size, a camera position, and its zones belong together, and
+      can add meters for a flat floor. Rules that were tried with another position are not used
+      any more, and older maps keep their own zones.
+    evidence_paths:
+      - "src/lumen/camera/geometry.py"
+      - "src/lumen/camera/scene.py"
+      - "src/lumen/dashboard/camera_geometry.py"
+      - "tests/test_scene_binding.py"
+    limitations: >
+      Lumen notices a move only while it watches the camera. Meters hold for feet on one flat
+      floor inside the measured points, and were tried with calculated pictures only.
+
+  - id: spatial_maps
+    name: "Maps of Time, Movement & Observations"
+    category: "Perception"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      Shows where people spent time, moved, and crowded in the picture of one camera, and where
+      observations were. Zones are used only when they provably are the ones of the recording.
+    evidence_paths:
+      - "src/lumen/spatial/reader.py"
+      - "src/lumen/dashboard/spatial_map.py"
+      - "tests/test_spatial.py"
+    limitations: >
+      Maps show places and never people. Recordings are combined only when camera health proves
+      that the view stayed the same, which is rare today.
+
+  - id: rule_builder_and_releases
+    name: "Rule Drafts, Trials & Releases"
+    category: "Context & Rules"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      Engineers write drafts of rule settings and try them on stored recordings. Administrators
+      approve and release them for one camera, and can go back. Every step names who and why.
+    evidence_paths:
+      - "src/lumen/rule_builder/replay.py"
+      - "src/lumen/rule_builder/release.py"
+      - "src/lumen/dashboard/rule_releases.py"
+      - "tests/test_rule_release.py"
+    limitations: >
+      Off by default. A trial says what changes, not which side is right. A release counts from
+      the next start of live detection, and the command line and the Linux worker do not use one.
+
+  - id: model_checks
+    name: "Model Comparison, Shadow Evaluation & Drift"
+    category: "Governance"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      Compares two models on the same test images, runs a second model beside the one in use
+      without any effect, and warns when recordings of a camera change against a reference period.
+    evidence_paths:
+      - "src/lumen/eval/comparison.py"
+      - "src/lumen/eval/shadow.py"
+      - "src/lumen/eval/drift.py"
+      - "tests/test_model_comparison.py"
+    limitations: >
+      Nothing switches a model by itself. Changed predictions are no proof of worse quality, which
+      needs recordings that a person labelled completely. Results on site footage have yet to be
+      measured.
+
+  - id: reports
+    name: "Reports & Report Schedules"
+    category: "Governance"
+    status: implemented
+    phase: "Phase 1.5"
+    summary: >
+      Reports of a day, shift, week, or month on the clock of the site, on the page, as PDF, and
+      as Excel, in English and Arabic. Schedules put them into personal inboxes with only the
+      cameras of each reader.
+    evidence_paths:
+      - "src/lumen/dashboard/reports.py"
+      - "src/lumen/reporting/pdf.py"
+      - "src/lumen/dashboard/report_worker.py"
+      - "tests/test_report_consistency.py"
+    limitations: >
+      Observations are candidates and no proven violations. A report ends when an observation
+      behind its numbers is deleted. Schedules are off by default and need the report worker to
+      run.
+
+  - id: dashboard_tools
+    name: "Search, Playback, Own Overview & Installation"
+    category: "Deployment & UX"
+    status: implemented
+    phase: "Phase 1.5"
+    summary: >
+      Search with Ctrl+K and filters over all recordings, a player with observations on its time
+      line, an overview that everybody arranges, a short tour, and installation as an app.
+    evidence_paths:
+      - "src/lumen/dashboard/palette.py"
+      - "src/lumen/dashboard/playback.py"
+      - "src/lumen/dashboard/overview_layout.py"
+      - "src/lumen/dashboard/app_install.py"
+    limitations: >
+      The installed app needs the connection to Lumen and shows only a notice without it.
+      Installing it on a real phone has yet to be tried.
+
+  - id: arabic_dashboard
+    name: "Dashboard in Arabic & English"
+    category: "Deployment & UX"
+    status: implemented
+    phase: "Phase 1.5"
+    summary: >
+      Each account chooses its language. Arabic is written from right to left. Names of cameras,
+      zones, people, and files are never translated, and what is stored stays the same.
+    evidence_paths:
+      - "src/lumen/dashboard/i18n/__init__.py"
+      - "tests/test_i18n.py"
+      - "tests/test_i18n_names.py"
+    limitations: >
+      The sign-in page, the public demonstration, and a few texts that Streamlit writes itself are
+      in English.
+
+  - id: live_delivery_queue
+    name: "Delivery from a Camera Worker over Outages"
+    category: "Ingestion"
+    status: prototype
+    phase: "Phase 1.5"
+    summary: >
+      A Linux camera worker keeps finished observations with their evidence on its disk until the
+      server has them. The order stays, nothing is stored twice, and what is older than the limit
+      is deleted and never sent.
+    evidence_paths:
+      - "src/lumen/live_delivery.py"
+      - "src/lumen/api/live.py"
+      - "tests/test_live_delivery.py"
+    limitations: >
+      Tried with simulated outages and restarts. Observations that were not finished when the
+      worker lost power are gone.
+
+  - id: guided_scenarios
+    name: "Simulated Scenarios to Try"
+    category: "Deployment & UX"
+    status: simulated
+    phase: "Phase 1.5"
+    summary: >
+      Five short situations with made-up signals show how rules, warnings, and maps decide. The
+      results are calculated by the real rules.
+    evidence_paths:
+      - "src/lumen/demo/guided.py"
+      - "tests/test_demo_scenarios.py"
+    limitations: >
+      Made-up signals say nothing about how accurate the models are.
 
   - id: stage2_machine_telemetry_sim
     name: "Simulated Machine Vibration / Current Telemetry & ESP32 Docs"

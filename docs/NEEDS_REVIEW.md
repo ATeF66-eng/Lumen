@@ -64,8 +64,10 @@ export-reviews`, and the count on this page now also leave out:
 - look-alikes of the fixed test images,
 - demonstrations with made-up detections.
 
-The training job divides recordings itself. It now also drops training images that show a kept-aside recording again,
-and demonstrations.
+The training job divides recordings itself and then asks the same rule (`export_for_training`) what is left, so a download and a
+training never disagree. If fewer than three quarters of the needed images are left for training, it does not start and says how
+many images show what a test already uses. Practice images that look like a test image are left out too. See
+[D-064](../DECISIONS.md#d-064---what-a-test-uses-is-never-learned-from-by-one-rule).
 
 ## Remove it
 

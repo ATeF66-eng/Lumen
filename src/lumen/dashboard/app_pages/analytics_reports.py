@@ -162,7 +162,7 @@ def _render_analytics(repository: Repository, runs: list[StoredRun]) -> None:
     scope_col, run_col = st.columns([1, 2], gap="medium")
     with scope_col:
         scope = st.segmented_control(
-            "Review scope", options=["Selected run", all_label],
+            "Review scope", options=["Selected run", all_label], format_func=t,
             default="Selected run", key="analytics_scope",
         )
     with run_col:

@@ -13,7 +13,7 @@ import numpy as np
 
 from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.dashboard.upload_runner import (
-    DEFAULT_UPLOADS_DIR,
+    default_uploads_dir,
     find_repo_root,
     sanitize_upload_filename,
 )
@@ -202,7 +202,8 @@ def discover_source_videos(repo_root: Path | None = None, *, limit: int = 40) ->
     root = repo_root or find_repo_root()
     candidates: list[Path] = []
     search_dirs = (
-        DEFAULT_UPLOADS_DIR,
+        # Where this page and Upload & Run store what somebody uploads.
+        default_uploads_dir(),
         root / "outputs" / "uploads",
         root / "data" / "workers",
         root / "data" / "workingzone",

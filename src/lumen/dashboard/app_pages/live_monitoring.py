@@ -21,6 +21,7 @@ from lumen.dashboard.data import (
     format_wall_clock,
     run_label,
 )
+from lumen.dashboard.i18n import t
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.live_media import (
     issue_live_media,
@@ -59,7 +60,7 @@ def render_recorded_playback(repository: Repository) -> None:
         return
     with st.expander("Recorded playback"):
         selected = st.selectbox(
-            "Recording", list(runs), format_func=lambda run_id: run_label(runs[run_id]),
+            "Recording", list(runs), format_func=lambda run_id: t(run_label(runs[run_id])),
         )
         run = runs[selected]
         render_playback(repository, run, key="live")

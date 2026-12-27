@@ -29,6 +29,7 @@ from lumen.dashboard.data import (
     run_source,
 )
 from lumen.dashboard.event_search import FIND_REQUEST_KEY
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.model_comparison import authorized_comparison_reader
 from lumen.eval.review_eligibility import export_for_training, read_sides
 from lumen.eval.review_priority import (
@@ -63,7 +64,7 @@ def choose_queue() -> str:
     elif FIND_REQUEST_KEY in st.session_state:
         st.session_state[_QUEUE_KEY] = _FIND
     chosen = st.segmented_control(
-        "Queue", [_NORMAL, _SUGGESTED, _FIND], default=_NORMAL, key=_QUEUE_KEY,
+        "Queue", [_NORMAL, _SUGGESTED, _FIND], format_func=t, default=_NORMAL, key=_QUEUE_KEY,
         help="The suggested list helps the models most. It never changes the normal queue.",
     )
     return {_SUGGESTED: "suggested", _FIND: "find"}.get(chosen, "normal")
@@ -224,8 +225,8 @@ def _show_item(
 
     def label(event_id: str) -> str:
         item, event = by_id[event_id]
-        return (
-            f"{event_display_title(event.event_type)} · {event.camera_id} · {event_time_label(event)}"
+        return t(
+            f"{event_display_title(event.event_type)} · {own(event.camera_id)} · {event_time_label(event)}"
             + (" · by chance" if item.random else ""))
 
     with panel(

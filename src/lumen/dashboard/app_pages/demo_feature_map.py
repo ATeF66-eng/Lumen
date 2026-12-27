@@ -18,6 +18,7 @@ from lumen.dashboard.components import (
     render_standard_section,
     status_indicator,
 )
+from lumen.dashboard.i18n import t
 from lumen.dashboard.registry import DEMO_PAGES
 from lumen.demo.features import FeatureStatus, feature_status_counts, load_feature_catalog
 
@@ -104,9 +105,7 @@ def render() -> None:
         selected_status = st.selectbox(
             "Filter by status",
             options=["all", *(status.value for status in FeatureStatus)],
-            format_func=lambda val: "All statuses"
-            if val == "all"
-            else _STATUS_LABELS[FeatureStatus(val)],
+            format_func=lambda val: t("All statuses" if val == "all" else _STATUS_LABELS[FeatureStatus(val)]),
             key="demo_feature_status_filter",
         )
     categories = sorted({item.category for item in catalog.features})
@@ -114,7 +113,7 @@ def render() -> None:
         selected_category = st.selectbox(
             "Filter by category",
             options=["all", *categories],
-            format_func=lambda val: "All categories" if val == "all" else val,
+            format_func=lambda val: t("All categories" if val == "all" else val),
             key="demo_feature_category_filter",
         )
 

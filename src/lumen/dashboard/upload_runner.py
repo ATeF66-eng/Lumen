@@ -56,9 +56,6 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _STORED_PREFIX_RE = re.compile(r"^\d{8}T\d{6}Z_(?:[0-9a-f]{16}_)?")
 _ALLOWED_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 
-#: Legacy cwd-relative upload directory used by the Draw Zones tool.
-#: New code should call :func:`default_uploads_dir` so ``LUMEN_OUTPUT_DIR`` is honored.
-DEFAULT_UPLOADS_DIR = Path("outputs/uploads")
 AUTO_UPLOAD_PRESET = "__auto__"
 _OCCLUDED_PEOPLE_PRESET = "occluded_people"
 _OCCLUDED_PERSON_MODEL = "models/person_yolo11s_v2.pt"

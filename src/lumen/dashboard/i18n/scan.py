@@ -22,10 +22,15 @@ _SHOWN: dict[str, tuple[tuple[int, ...], tuple[str, ...]]] = {
     "render_page_header": ((0, 1), ("title", "purpose", "eyebrow", "status_label", "notice")),
     "render_standard_section": ((0, 1), ("title", "description", "eyebrow", "empty_title", "empty_message")),
     "PageDefinition": ((), ("title", "purpose", "group")), "data_table": ((), ("empty_title", "empty_description", "alt")),
-    "hit": ((0,), ()), "Card": ((1,), ()), "Step": ((2, 3), ("title", "text")),
+    "t": ((0,), ()), "hit": ((0,), ()), "Card": ((1,), ()), "Step": ((2, 3), ("title", "text")),
 }
 #: Names of variables whose values are shown, such as labels of states.
 _NAMED = re.compile(r"(LABELS|_REASONS|REASONS|_STATUS|_STATES|_KINDS|HINTS|_NEEDS|_WORDS|_TEXT|TITLES|_NAMES|_UNITS|NOTICE)$")
+#: What the heading of a column looks like. Keys of data are written small. The other ones belong to requests and answers of a server.
+_HEADING = re.compile(r"[A-Z][a-z]+( [A-Za-z()/-]+)*")
+_NO_HEADING = {"Authorization", "Cookie", "Origin", "Host", "Accept", "Location", "Range"}
+#: A sentence or a phrase, and no pattern, style, or question to the database.
+_PHRASE = re.compile(r"[A-Z][^\n\\|^$<>=;]*[A-Za-z] [A-Za-z][^\n\\|^$<>=;]*")
 
 
 def _template(node: ast.expr) -> str | None:
@@ -57,10 +62,27 @@ def visible(text: str) -> bool:
     return bool(re.search(r"[A-Za-z]{2,}", plain)) and not re.fullmatch(r"[a-z0-9_./-]+", text.strip()) and "{%" not in text
 
 
+def _in_tables(tree: ast.Module) -> Iterator[tuple[str, int]]:
+    """Return the headings of tables, words in their cells, and the phrases that a module keeps in a table of its own."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for key, value in zip(node.keys, node.values, strict=True):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and _HEADING.fullmatch(key.value) and key.value not in _NO_HEADING:
+                yield key.value, node.lineno
+                yield from ((text, node.lineno) for text in _texts(value) if "{}" not in text)
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(node.value, ast.Dict | ast.List | ast.Tuple):
+            for item in ast.walk(node.value):
+                if isinstance(item, ast.expr) and (text := _template(item)) and _PHRASE.fullmatch(text):
+                    yield text, item.lineno
+
+
 def texts_of(path: Path) -> dict[str, int]:
     """Return each visible text of a file with its first line."""
-    found: dict[str, int] = {}
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = {text: line for text, line in _in_tables(tree) if visible(text)}
+    for node in ast.walk(tree):
         candidates: list[ast.expr] = []
         if isinstance(node, ast.Call):
             name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""

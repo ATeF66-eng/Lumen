@@ -6,6 +6,7 @@ that are kept aside for testing, copies of them, and demonstrations.
 
 from __future__ import annotations
 
+import csv
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -92,7 +93,7 @@ class TrainingOnly(RealRecordings):
 
     def __init__(
         self, repository: Repository, sides: Mapping[str, Mapping[str, str]], base: Path | None = None,
-        cache: Path | None = None,
+        cache: Path | None = None, fixed: Mapping[str, Path] | None = None,
     ) -> None:
         self._sides = sides
         self._kept = {
@@ -104,8 +105,8 @@ class TrainingOnly(RealRecordings):
         collected = _Collect(sides)
         export_review_training(repository, None, gate=collected)
         self._tests = collected.seen
-        for model in MODEL_CLASSES if base is not None else ():
-            folder = base / model / "test/images"
+        folders = {} if base is None else {model: base / model / "test/images" for model in MODEL_CLASSES}
+        for model, folder in {**folders, **(fixed or {})}.items():
             if folder.is_dir():
                 known = fingerprints(sorted(folder.iterdir()), None if cache is None else cache / f"images-{model}.json")
                 self._tests[model] = [*self._tests[model], *known.values()]
@@ -126,25 +127,29 @@ class TrainingOnly(RealRecordings):
 
 def export_for_training(
     repository: Repository, out_dir: Path | None, *, sides: Mapping[str, Mapping[str, str]],
-    base: Path | None = None, cache: Path | None = None,
+    base: Path | None = None, cache: Path | None = None, fixed: Mapping[str, Path] | None = None,
 ) -> ReviewTrainingResult:
-    """Run the existing export without anything that is kept aside. ``None`` as folder only counts."""
-    return export_review_training(repository, out_dir, gate=TrainingOnly(repository, sides, base, cache))
+    """Run the existing export without anything that is kept aside. ``None`` as folder only counts.
+
+    The download, the command line, and the training job all use this, so there is one answer to what may be learned from.
+    ``base`` holds the fixed test images of every model. ``fixed`` names the folder of a model that is somewhere else.
+    """
+    return export_review_training(repository, out_dir, gate=TrainingOnly(repository, sides, base, cache, fixed))
 
 
-def held_out_copies(
-    repository: Repository, rows: Sequence[Mapping[str, str]], split: Mapping[str, str], export: Path
-) -> set[str]:
-    """Return the exported training images that show a recording or a picture of the held-out side again."""
-    test = [row for row in rows if split[row["run_id"]] == "test"]
-    training = [row for row in rows if split[row["run_id"]] == "train"]
-    names = {run_id: recording_identity(run) for run_id in {row["run_id"] for row in rows}
-             if (run := repository.get_run(run_id)) is not None}
-    kept = {names.get(row["run_id"]) for row in test} - {None}
-    known = fingerprints([export / row["image"] for row in (*test, *training)])
-    seen = find_seen(
-        [known[export / row["image"]] for row in training], [known[export / row["image"]] for row in test])
-    return {
-        row["image"] for row, was in zip(training, seen, strict=True)
-        if was is not None or names.get(row["run_id"]) in kept
-    }
+def exported_images(folder: Path | None, model: str) -> list[dict[str, str]]:
+    """Return the rows of an export that belong to one model."""
+    if folder is None:
+        return []
+    with (folder / "samples.csv").open(encoding="utf-8", newline="") as handle:
+        return [row for row in csv.DictReader(handle) if row["image"].startswith(f"{model}/")]
+
+
+def without_test_images(
+    practice: Sequence[Path], tests: Sequence[Path], model: str, cache: Path | None = None,
+) -> list[Path]:
+    """Return practice images that no test shows again. An image of one flat color shows nothing that could be remembered."""
+    known = fingerprints([*practice, *tests], None if cache is None else cache / f"images-{model}.json")
+    seen = find_seen([known[path] for path in practice], [known[path] for path in tests])
+    return [path for path, was in zip(practice, seen, strict=True)
+            if was is None or len(set(known[path].gray)) == 1]

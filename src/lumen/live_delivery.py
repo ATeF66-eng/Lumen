@@ -4,6 +4,8 @@ One queue on the private disk of the camera computer: a folder for each recordin
 run, its observations in order, and its end are sent one after another, and each is forgotten only after the server said yes.
 A yes that got lost is asked for again; the server knows every observation by its number and content, so nothing is stored
 twice. What can never be delivered is set aside and counted. Nothing is dropped without being counted.
+
+What is older than allowed is never sent. That is decided before every single request, also after the computer was off.
 """
 
 from __future__ import annotations
@@ -51,7 +53,8 @@ def _refusal(action: str, status: int) -> DeliveryError:
     text = f"live API {action} returned HTTP {status}"
     if status in {401, 403}:
         return DeliveryError(text, "blocked", "credential_refused")
-    if status == 404 or 300 <= status < 400:
+    if status == 404 or status < 400:
+        # Also a friendly answer that is not the agreed one: a login page or a proxy took it, and Lumen never saw it.
         return DeliveryError(text, "blocked", "ingestion_off")
     if status in {408, 425, 429} or status >= 500:
         return DeliveryError(text, "later", "server_busy")
@@ -159,7 +162,12 @@ class EventDelivery:
         self._reason = ""
         self._storage_reason = ""
         self._began: dict[Path, tuple[datetime, str]] = {}
+        self._since: dict[Path, datetime] = {}
+        #: Whether something was deleted since the last measurement.
+        self._smaller = False
         self._bytes, self._measured_at = 0, float("-inf")
+        #: Everything that was ever added, so a measurement notices what came while it was running.
+        self._added = 0
         self._lock = Lock()
         self._counts = {"expired": 0, "not_queued": 0}
 
@@ -202,8 +210,12 @@ class EventDelivery:
         try:
             journal.mkdir(mode=0o700)
             # Where it was meant to go. Another server later is not the same permission.
+            text = manifest.model_dump_json()
             _put_file(journal / "destination", self._destination)
-            _put_file(journal / "initial.json", manifest.model_dump_json())
+            # The limit of time counts from here, by the clock of this computer.
+            _put_file(journal / "queued", self._clock().isoformat())
+            _put_file(journal / "initial.json", text)
+            self._add(len(self._destination) + len(text.encode("utf-8")))
         except OSError:
             # The camera goes on. Its observations are counted as not queued.
             self._storage_reason = "disk_full"
@@ -213,12 +225,19 @@ class EventDelivery:
         """Queue one observation. Returns false, and counts it, when there is no room."""
         journal = directory / ".delivery"
         paths = [directory / path for path in (event.evidence.clip_path, *event.evidence.keyframe_paths) if path]
-        size = sum(path.stat().st_size for path in paths if path.is_file())
-        problem = "queue_full" if self._bytes + size > self._limit else (
+        text = event.model_dump_json()
+        size = len(text.encode("utf-8"))
+        files = sum(path.stat().st_size for path in paths if path.is_file())
+        full = self._bytes + files + size > self._limit
+        if full:
+            # The estimate can hold a file twice, or one that is gone already. Nothing is refused because of an estimate.
+            self._measure()
+            full = self._bytes + size > self._limit
+        problem = "queue_full" if full else (
             "disk_full" if self._free(self.spool) < _KEEP_FREE_BYTES or not (journal / "initial.json").is_file() else "")
         if not problem:
             try:
-                _put_file(journal / f"event-{event.event_id}.json", event.model_dump_json())
+                _put_file(journal / f"event-{event.event_id}.json", text)
             except OSError:
                 problem = "disk_full"
         self._storage_reason = problem
@@ -232,9 +251,14 @@ class EventDelivery:
             except OSError:
                 logger.warning("a segment could not be marked as incomplete")
             return False
-        self._bytes += size
+        self._add(files + size)
         self._wake.set()
         return True
+
+    def _add(self, size: int) -> None:
+        with self._lock:
+            self._bytes += size
+            self._added += size
 
     def seal(self, directory: Path) -> None:
         journal = directory / ".delivery"
@@ -266,13 +290,16 @@ class EventDelivery:
         }
 
     def _measure(self) -> None:
-        total = 0
+        with self._lock:
+            before = self._added
+        self._smaller, total = False, 0
         for path in self.spool.rglob("*"):
             try:
                 total += path.stat().st_size if path.is_file() else 0
             except OSError:
                 continue
-        self._bytes, self._measured_at = total, monotonic()
+        with self._lock:
+            self._bytes, self._measured_at = total + self._added - before, monotonic()
         if self._storage_reason and total < self._limit and self._free(self.spool) >= _KEEP_FREE_BYTES:
             self._storage_reason = ""
 
@@ -290,7 +317,7 @@ class EventDelivery:
         return self._began[directory]
 
     def _forget(self, directory: Path) -> None:
-        for kept in (self._retry, self._why, self._began):
+        for kept in (self._retry, self._why, self._began, self._since):
             kept.pop(directory, None)
 
     def _segments(self) -> list[tuple[datetime, Path]]:
@@ -303,20 +330,59 @@ class EventDelivery:
                 continue
         return [(began, directory) for began, _, directory in sorted(found)]
 
-    def _expired(self, directory: Path, began: datetime) -> bool:
-        if began >= self._clock() - self._keep:
+    def _queued(self, directory: Path, began: datetime) -> datetime:
+        """Return since when a segment waits. Segments of older versions do not say it. They began when they were recorded."""
+        if (known := self._since.get(directory)) is None:
+            try:
+                known = datetime.fromisoformat((directory / ".delivery/queued").read_text(encoding="utf-8"))
+                self._since[directory] = known
+            except (OSError, ValueError):
+                known = began
+        return known
+
+    def _too_old(self, directory: Path, began: datetime, times: int = 1) -> bool:
+        if self._queued(directory, began) >= self._clock() - times * self._keep:
             return False
         journal = directory / ".delivery"
         # A segment that is still being recorded is never too old.
-        if (journal / "initial.json").is_file() and not (journal / "sealed").is_file():
-            return False
-        lost = sum(1 for _ in journal.glob("event-*.json"))
-        logger.error("delivery segment %s expired with %d undelivered observations", directory.name, lost)
-        shutil.rmtree(directory)
-        self._forget(directory)
+        return not (journal / "initial.json").is_file() or (journal / "sealed").is_file()
+
+    def _expire(self, directory: Path, began: datetime) -> None:
+        """Delete the observations of a segment that is too old, with their evidence, and count them.
+
+        If the server already knows the recording, only the note that it ended stays, for as long again. Otherwise it would be
+        "running" there for ever. That note holds no observation.
+        """
+        if not self._too_old(directory, began):
+            return
+        journal = directory / ".delivery"
+        if (journal / "closing").is_file() and not self._too_old(directory, began, times=2):
+            return
+        lost = [*journal.glob("event-*.json"), *journal.glob("rejected-*.json")]
+        open_there = (journal / "started").is_file() and (directory / "manifest.json").is_file() and not any(
+            (journal / name).is_file() for name in ("finished", "refused")) and not self._too_old(directory, began, times=2)
         if lost:
-            self._count("expired", lost)
-        return True
+            logger.error("delivery segment %s expired with %d undelivered observations", directory.name, len(lost))
+        if open_there and lost:
+            # Marked first, so a crash in between cannot make the recording look complete. If only its end was still missing at the
+            # server, it is complete.
+            (journal / "incomplete").touch()
+        for path in lost:
+            path.unlink(missing_ok=True)
+        if lost:
+            self._count("expired", len(lost))
+        self._smaller = True
+        if not open_there:
+            shutil.rmtree(directory)
+            self._forget(directory)
+            return
+        for path in directory.iterdir():
+            if path.is_dir() and path != journal:
+                shutil.rmtree(path)
+            elif path.is_file() and path.name != "manifest.json":
+                path.unlink()
+        # Written last, so a crash in between lets the next round go on with it.
+        (journal / "closing").touch()
 
     def _wait(self, delay: float) -> tuple[float, float]:
         return monotonic() + delay * self._jitter(0.75, 1.25), min(_LONGEST_WAIT_S, delay * 2)
@@ -334,22 +400,23 @@ class EventDelivery:
     def _round(self) -> None:
         if monotonic() - self._measured_at >= _MEASURE_EVERY_S:
             self._measure()
-        self._send()
-        if self._stop.is_set():
-            return
-        # Only after a try: a worker that was off for long may still deliver what is old.
+        # Before the first try: what became too old while the worker was off, or the line broken, must not leave any more.
         for began, directory in self._segments():
-            self._expired(directory, began)
+            self._expire(directory, began)
+        self._send()
+        if self._smaller:
+            # What left makes room at once.
+            self._measure()
 
     def _send(self) -> None:
-        for _, directory in self._segments():
+        for began, directory in self._segments():
             if self._stop.is_set() or monotonic() < self._pause[0]:
                 return
             next_at, delay = self._retry.get(directory, (0.0, 1.0))
             if monotonic() < next_at:
                 continue
             try:
-                self._deliver(directory)
+                self._deliver(directory, began)
             except DeliveryError as problem:
                 logger.warning("live delivery deferred for %s: %s", directory.name, problem)
                 if problem.kind == "blocked":
@@ -370,7 +437,7 @@ class EventDelivery:
         self._pause = (0.0, 1.0)
         self._reason = ""
 
-    def _deliver(self, directory: Path) -> None:
+    def _deliver(self, directory: Path, began: datetime) -> None:
         journal = directory / ".delivery"
         initial_path = journal / "initial.json"
         if not initial_path.is_file() or (journal / "refused").is_file() or (journal / "finished").is_file():
@@ -378,6 +445,8 @@ class EventDelivery:
         sealed = (journal / "sealed").is_file()
         events = sorted(journal.glob("event-*.json"), key=_number)
         started = journal / "started"
+        if events and self._too_old(directory, began):
+            return
         if events or started.is_file():
             destination = journal / "destination"
             if destination.is_file() and destination.read_text(encoding="utf-8") != self._destination:
@@ -395,7 +464,8 @@ class EventDelivery:
                 _put_file(started, "")
             api.running = initial
             for path in events:
-                if self._stop.is_set():
+                # Sending a long segment takes time too. The next round deletes what became too old meanwhile.
+                if self._stop.is_set() or self._too_old(directory, began):
                     return
                 try:
                     try:
@@ -411,6 +481,7 @@ class EventDelivery:
                     logger.error("an observation was set aside: %s", problem)
                 else:
                     path.unlink()
+                    self._smaller = True
                     self._worked()
             if sealed:
                 missing = (journal / "incomplete").is_file() or any(journal.glob("rejected-*.json"))
@@ -428,6 +499,7 @@ class EventDelivery:
                     return
         if sealed:
             shutil.rmtree(directory)
+            self._smaller = True
 
     def _set_aside(self, marker: Path, problem: DeliveryError) -> None:
         _put_file(marker, problem.reason)

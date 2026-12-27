@@ -12,6 +12,7 @@ from lumen.auth.rbac import Permission
 from lumen.config import get_settings
 from lumen.dashboard.auth import require_backend_permission, require_dashboard_access
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.i18n import own
 from lumen.dashboard.illustrations import illustration
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.runtime import load_repository
@@ -67,7 +68,7 @@ def _render_add(register: WorkerRegister, auth: AuthContext) -> None:
 def _render_worker(register: WorkerRegister, worker: Worker, auth: AuthContext) -> None:
     worker_id = worker.worker_id
     with panel(
-        f"{worker_id} · {worker.name}",
+        f"{own(worker_id)} · {own(worker.name)}",
         eyebrow="Tag and status",
         description=(
             "Print both pages at 100% on matte paper. Wear one tag on the chest and one on the back."

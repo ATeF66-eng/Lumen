@@ -868,6 +868,12 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
 - [docs/GUEST_EXPERIENCE.md](docs/GUEST_EXPERIENCE.md) - Try Lumen for visitors: accounts, turns, privacy, and measurements
+- [docs/AUTH.md](docs/AUTH.md) - accounts, roles, permissions, and sessions
+- Cameras: [positions and meters](docs/CAMERA_GEOMETRY.md), [health](docs/CAMERA_HEALTH.md), [maps](docs/SPATIAL.md), [delivery from a camera worker](docs/LIVE_DELIVERY.md)
+- Rules: [drafts](docs/RULE_BUILDER.md), [trying them on a recording](docs/RULE_REPLAY.md), [releases](docs/RULE_RELEASE.md)
+- Models: [comparison](docs/MODEL_COMPARISON.md), [shadow evaluation](docs/SHADOW_EVALUATION.md), [drift](docs/MODEL_DRIFT.md), [what to review first](docs/NEEDS_REVIEW.md)
+- Reports: [reports](docs/REPORTS.md), [schedules](docs/REPORT_SCHEDULES.md), [repeated alerts](docs/ALERT_GROUPS.md)
+- Dashboard: [search](docs/SEARCH.md), [playback](docs/PLAYBACK.md), [overview and tour](docs/OVERVIEW_AND_TOUR.md), [installing it](docs/APP_INSTALL.md), [simulated scenarios](docs/DEMO_SCENARIOS.md), [English and Arabic](docs/LANGUAGES.md)
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - free public demo and container deployment on Render/Fly/Railway

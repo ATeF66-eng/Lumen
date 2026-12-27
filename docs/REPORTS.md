@@ -36,11 +36,17 @@ Without them the clock is UTC, weeks start on Monday, and a shift is chosen by i
 | Rule watched, hours | Recorded time in which the rule was ready. 0 means nobody watched, not that nothing happened. |
 | Rule could judge | Judged opportunities / opportunities where the rule applied |
 
+**One moment decides about everything.** An analysis that ended after "Data until" was still running then. Its hours, its
+observations, and decisions about them are left out together, and it is listed as not finished.
+
+**A recording that counts only in part**, because it crosses midnight or overlaps another one: nobody noted when in it a rule could
+judge. "Rule could judge" is shown if that cannot change it by more than half a point, and otherwise as "–".
+
 A share without anything below the line is shown as "–", never as 0 or 100%.
 
 Left out, with the reason and the number in the report: tests, demonstrations, and recordings of unknown origin; analyses that
 did not finish; recordings without a known real time; and the second analysis of the same time of one camera. The analysis
-people decided more about is kept, then the newer one. Visitor trials and shadow evaluations are never stored as recordings,
+people decided more about is kept, then the newer one. One whose whole time was counted already changes no number at all. Visitor trials and shadow evaluations are never stored as recordings,
 so they cannot appear.
 
 Camera availability, people in the picture, model quality, drift, and rule releases come from their own parts of Lumen
@@ -54,6 +60,11 @@ record them), names of workers, notes of reviewers, and pictures.
 Reading a report needs `runs:read` and `events:read`. Cameras are limited in the database query, before anything is counted.
 The account, its cameras, and whether the observations still exist are checked again when a report is shown and when a file is
 saved. If one of these fails, the report is removed from the page.
+
+All observations behind the numbers are looked up: of both periods, of the decisions, and those that are not listed. So a report
+ends when the retention deletes the period before, although the period itself is still there. Make it again then; it says that
+there is nothing to compare with. Reports made before 2026-12-27 do not name these observations. They are refused when the
+storage holds fewer than they counted.
 
 A report lives in the memory of the browser session until it is replaced or the session ends. Files are made at the click.
 Lumen keeps no copy.

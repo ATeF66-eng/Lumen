@@ -28,8 +28,8 @@ APP = ROOT / "app.py"
 PASSWORD = "A long password for tests only"
 ARABIC = re.compile(r"[\u0600-\u06ff]")
 #: Texts for logs, for searching, or in Arabic already. Nobody reads them on a page in English.
-NOT_SHOWN = re.compile(r"%s|^a (stored|replay|part|report|scheduled|notice|visitor)|^A visitor detection process sent|^the (camera worker|evaluation process) sent"
-                       r"|^public demo repository|^preferences could|[\u0600-\u06ff]")
+NOT_SHOWN = re.compile(r"%s|^a (stored|rule draft|replay|part|report|scheduled|notice|visitor)|^A visitor detection process sent|^the (camera worker|evaluation process) sent"
+                       r"|^English$|^\{\} UTC · \{\}$|^public demo repository|^preferences could|[\u0600-\u06ff]")
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,8 @@ def _settings(tmp_path, repository, monkeypatch):
 
 
 def sources() -> list[Path]:
-    return [path for path in ROOT.rglob("*.py") if "i18n" not in path.parts] + [ROOT.parent / "demo/guided.py"]
+    return [path for path in ROOT.rglob("*.py") if "i18n" not in path.parts] + [
+        ROOT.parent / "demo/guided.py", ROOT.parent / "camera/scene.py", *(ROOT.parent / "rule_builder").glob("*.py")]
 
 
 def test_every_visible_text_has_arabic() -> None:
@@ -65,6 +66,18 @@ def test_every_visible_text_has_arabic() -> None:
         missing += [f"{path.name}:{line} {text}" for text, line in texts_of(path).items()
                     if not NOT_SHOWN.search(text) and text not in known and i18n._arabic(text.replace("{}", "7")) is None]
     assert not missing, "\n".join(missing)
+
+
+def test_the_scan_sees_tables_and_not_only_calls(tmp_path) -> None:
+    code = tmp_path / "page.py"
+    code.write_text(
+        '_FOUND = {"dark": ("The picture is dark", "Check the lighting."), "sql": "SELECT a FROM b WHERE c = 1"}\n'
+        'HEADERS = {"Authorization": "x", "Cache-Control": "no-cache"}\n'
+        'def rows(item):\n'
+        '    label = t("The same recording") if item else item.name\n'
+        '    return [{"Seen for": item.time, "Used for": "Checking" if item else "Fitting", "run_id": label}]\n', encoding="utf-8")
+    assert set(texts_of(code)) == {
+        "The picture is dark", "Check the lighting.", "The same recording", "Seen for", "Used for", "Checking", "Fitting"}
 
 
 def test_the_catalog_is_whole() -> None:

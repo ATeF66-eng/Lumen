@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,10 +20,12 @@ from pydantic import ValidationError
 
 from lumen.auth.context import AuthContext, AuthorizationError
 from lumen.auth.rbac import Permission
+from lumen.camera.scene import SCENE_PROBLEMS, Scene, position_problem, scene_at, scene_problems
 from lumen.config import AppConfig, EventsConfig, LoadedConfig, Settings, get_settings
 from lumen.dashboard.auth import enforce_dashboard_auth
 from lumen.dashboard.components import data_table
 from lumen.dashboard.data import OVERVIEW_REVIEW_TARGET_KEY, run_label
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.rule_drafts import RuleDrafts, authorized_rule_drafts
 from lumen.dashboard.runtime import load_repository
 from lumen.eval.annotations import EventAnnotationFile
@@ -65,10 +68,12 @@ LIMITATIONS = {
     "uneven_times": "The times of the video are uneven, so seconds can be slightly wrong.",
     "rules_not_judged": "Some rules could not be judged with this recording.",
     "part_only": "Only a part of the recording was used.",
+    "other_position": "The recording was made before the camera got its present position, so it shows another view.",
     "other_models": "The recording was made with other model files than this draft would use.",
     "other_detection_limits": "The recording was made with other detection settings than this draft would use.",
 }
 STALE = {
+    **SCENE_PROBLEMS,
     "draft_changed": "The draft has a newer version or was discarded.",
     "baseline_changed": "The configuration it was compared with was changed.",
     "recording_changed": "The recording was deleted or changed.",
@@ -93,9 +98,10 @@ class RuleReplays:
 
     def __init__(
         self, context: AuthContext, repository: Repository, drafts: RuleDrafts, folder: Path, releases: ReleaseLog,
+        settings: Settings,
     ) -> None:
         self._context, self._repository, self._drafts, self._folder = context, repository, drafts, folder
-        self._releases = releases
+        self._releases, self._settings_now = releases, settings
 
     # ---------- What can be used ----------
 
@@ -159,6 +165,19 @@ class RuleReplays:
         config = {**content.config, "events": events.model_dump(mode="json")}
         return self._drafts.prepared(content.model_copy(update={"config": config}), facts)
 
+    def scene(self, content: DraftContent, moment: datetime) -> Scene:
+        """Return the position of the camera at a moment, and the zones of a draft."""
+        return scene_at(self._settings_now, content.camera_id, moment, zones=content.zones,
+                        zones_file=content.app_config.context.zones_file)
+
+    def _other_position(self, run: StoredRun) -> bool:
+        """Whether a recording shows another view than the camera has now. Without a clock nobody knows, and nothing is said."""
+        manifest = run.manifest
+        if manifest.timestamp_anchor is None or manifest.timestamp_source not in TRUSTED_TIMESTAMP_SOURCES:
+            return False
+        then = scene_at(self._settings_now, manifest.camera_id, manifest.timestamp_anchor, zones=None)
+        return position_problem(self._settings_now, manifest.camera_id, then) is not None
+
     def _stored_events(self, run_id: str) -> list[Event]:
         if not self._context.can(Permission.EVENTS_READ):
             return []
@@ -204,6 +223,12 @@ class RuleReplays:
         proposed = self._drafts.prepared(content, facts)
         changed = frozenset(item.rule for item in event_differences(events, content.events) if item.rule)
 
+        try:
+            # The scene of the moment before the trial. If somebody approves another position meanwhile, the result is stale at once.
+            scene, other_position = self.scene(content, utcnow()), self._other_position(run)
+        except ValueError as exc:
+            raise ReplayRejected("position_unreadable", SCENE_PROBLEMS["position_unreadable"]) from exc
+
         def stopped() -> bool:
             now = self._context if recheck is None else recheck()
             return stop() or now is None or not now.can(Permission.RULES_DRAFT) or not now.can(Permission.RUNS_READ) or (
@@ -222,10 +247,13 @@ class RuleReplays:
             progress=progress, stored=self._stored_events(run_id), judge=judge if labels is not None else None)
         if stopped():
             raise ReplayCancelled("The replay was stopped.")
+        if other_position:
+            result = result.model_copy(update={"limitations": (*result.limitations, "other_position")})
         receipt = Receipt(
             receipt_id=uuid4().hex, created_at=utcnow(), created_by=self._context.actor_label, draft=revision.reference,
             draft_digest=revision.digest, camera_id=content.camera_id, baseline=name, baseline_digest=digest,
-            run_id=run_id, facts_digest=summary.facts_digest, start_s=start_s, end_s=end_s, result=result)
+            run_id=run_id, facts_digest=summary.facts_digest, start_s=start_s, end_s=end_s, result=result,
+            scene=scene)
         self._store(receipt)
         return receipt
 
@@ -235,7 +263,7 @@ class RuleReplays:
         self._folder.mkdir(parents=True, exist_ok=True)
         target = self._folder / f"{receipt.receipt_id}.json"
         temporary = target.with_suffix(".tmp")
-        temporary.write_text(f"{receipt.digest}\n{receipt.model_dump_json(indent=1)}", encoding="utf-8")
+        temporary.write_text(f"{receipt.digest}\n{receipt.model_dump_json(indent=1, exclude=None if receipt.scene else {'scene'})}", encoding="utf-8")
         os.replace(temporary, target)
 
     def receipt(self, receipt_id: str) -> Receipt | None:
@@ -283,6 +311,13 @@ class RuleReplays:
             found.append("camera_or_models_changed")
         if receipt.result.version != REPLAY_VERSION:
             found.append("newer_replay_version")
+        try:
+            # An older receipt does not name its scene, but it says when it was made.
+            scene = receipt.scene or self.scene(revision.content, receipt.created_at)
+            found += [item.code for item in scene_problems(
+                self._settings_now, receipt.camera_id, scene, self._drafts.catalog.folder)]
+        except ValueError:
+            found.append("position_unreadable")
         return tuple(found)
 
 
@@ -297,7 +332,7 @@ def authorized_rule_replays(
     context.require(Permission.RUNS_READ)
     return RuleReplays(
         context, repository.scoped_to(context.camera_scope), drafts or authorized_rule_drafts(context, repository),
-        resolved.effective_output_dir.resolve() / "rule-replays", ReleaseLog(release_folder(resolved)))
+        resolved.effective_output_dir.resolve() / "rule-replays", ReleaseLog(release_folder(resolved)), resolved)
 
 
 # ---------- Show ----------
@@ -338,15 +373,15 @@ def pair_rows(pairs: Sequence[Pair]) -> list[dict[str, str]]:
     def side(item) -> str:
         if item is None:
             return "–"
-        edge = " (from the start)" if item.cut_at_start else ""
-        return f"{_time(item.start_s)} to {_time(item.end_s)}{edge}{' (until the end)' if item.cut_at_end else ''}"
+        edges = [t(words) for words, cut in (("(from the start)", item.cut_at_start), ("(until the end)", item.cut_at_end)) if cut]
+        return " ".join([_time(item.start_s), t("to"), _time(item.end_s), *edges])
 
     return [{
-        "Change": _KINDS[item.kind], "Rule": RULE_NAMES[item.rule], "Place": item.place or "Picture",
+        "Change": _KINDS[item.kind], "Rule": RULE_NAMES[item.rule], "Place": item.place or t("Picture"),
         "Person": "–" if item.track_id is None else f"{item.track_id}", "In use": side(item.baseline),
         "Draft": side(item.proposed), "Opens at": " → ".join(
             _time(one.opened_s) for one in (item.baseline, item.proposed) if one is not None),
-        "Stored observation": item.event_id or "none",
+        "Stored observation": item.event_id or t("none"),
     } for item in pairs]
 
 
@@ -400,7 +435,7 @@ def _render_receipt(receipt: Receipt, stale: Sequence[str]) -> None:
     data_table(pd.DataFrame([row for row, item in zip(rows, result.rules, strict=True) if item.state in {
         "compared", "unavailable"}]), key=f"{_KEY}rules", wrap=True, alt="Observations of both sides")
     for state, words in (("no_targets", "Nothing to watch, because no zone or workstation fits"), ("off", "Off on both sides")):
-        if names := [RULE_NAMES[item.rule] for item in result.rules if item.state == state]:
+        if names := [t(RULE_NAMES[item.rule]) for item in result.rules if item.state == state]:
             st.caption(f"{words}: {', '.join(names)}.")
     if timeline := timeline_html(receipt):
         st.html(timeline)
@@ -413,7 +448,7 @@ def _render_receipt(receipt: Receipt, stale: Sequence[str]) -> None:
         if linked:
             chosen = st.selectbox(
                 "Stored evidence", linked, key=f"{_KEY}evidence_{receipt.receipt_id}",
-                format_func=lambda item: f"{_KINDS[item.kind]} · {RULE_NAMES[item.rule]} · {item.event_id}")
+                format_func=lambda item: t(f"{_KINDS[item.kind]} · {RULE_NAMES[item.rule]} · {own(item.event_id)}"))
             if st.button("Open in Events & Review", key=f"{_KEY}open", icon=":material/fact_check:"):
                 st.session_state[OVERVIEW_REVIEW_TARGET_KEY] = (receipt.run_id, chosen.event_id)
                 st.switch_page("app_pages/events_review.py")
@@ -439,7 +474,7 @@ def render_replay(revision: Revision) -> Receipt | None:
         st.info("There is no finished recording of this camera with stored detections.")
         return None
     prefix = f"{_KEY}{revision.draft_id}_{revision.revision}_"
-    chosen = st.selectbox("Recording", list(runs), key=f"{prefix}run", format_func=lambda item: run_label(runs[item]))
+    chosen = st.selectbox("Recording", list(runs), key=f"{prefix}run", format_func=lambda item: t(run_label(runs[item])))
     minutes = max(runs[chosen].manifest.duration_s, 1.0) / 60
     until = st.slider(
         "Until minute", 0.0, minutes, minutes, step=minutes / 100, format="%.1f", key=f"{prefix}until_{chosen}",

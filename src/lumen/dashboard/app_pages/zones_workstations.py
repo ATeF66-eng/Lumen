@@ -20,6 +20,7 @@ from lumen.dashboard.data import (
     discover_zone_configs,
     recorded_ml_runs,
 )
+from lumen.dashboard.i18n import own, t
 from lumen.dashboard.registry import PAGES
 from lumen.dashboard.runtime import load_repository
 from lumen.dashboard.zone_editor import render_zone_geometry_rgb
@@ -105,7 +106,7 @@ def render() -> None:
             KpiCard(
                 "Referenced source IDs",
                 value=len(cameras) if cameras else None,
-                context=", ".join(cameras) if cameras else None,
+                context=own(", ".join(cameras)) if cameras else None,
                 unavailable_reason="No cameras referenced by zone or workstation YAML files.",
             ),
         ),
@@ -152,15 +153,15 @@ def render() -> None:
                 options = range(len(zone_configs))
                 index = st.selectbox(
                     "Zone configuration", options,
-                    format_func=lambda index: (
-                        f"{zone_configs[index][1].camera_id} · "
+                    format_func=lambda index: t(
+                        f"{own(zone_configs[index][1].camera_id)} · "
                         f"{_configuration_source(zone_configs[index][0], 'zones')}"
                     ),
                 )
                 source, geometry = zone_configs[index]
                 st.image(
                     render_zone_geometry_rgb(geometry),
-                    caption=f"{geometry.camera_id} · {_configuration_source(source, 'zones')}",
+                    caption=f"{own(geometry.camera_id)} · {_configuration_source(source, 'zones')}",
                     width=600,
                 )
             with st.expander("Zone polygon coordinates", expanded=False):

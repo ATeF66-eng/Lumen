@@ -9,7 +9,8 @@ were. It only reads finished runs. It analyzes nothing again, writes nothing, an
 from lumen.schemas import EventType
 from lumen.spatial import SpatialMode, SpatialQuery, authorized_spatial_reader
 
-reader = authorized_spatial_reader(context, repository, health=authorized_health_reader(context))
+reader = authorized_spatial_reader(
+    context, repository, health=authorized_health_reader(context), positions=geometry_log(settings))
 query = SpatialQuery(camera_id="cam01", run_ids=("run_1",), event_type=EventType.POSSIBLE_PHONE_USE)
 
 dwell = reader.map(SpatialMode.DWELL, query)
@@ -70,9 +71,14 @@ health watched one unbroken steady view through all of them. Otherwise the answe
 is rarely possible. Ask for one run at a time. Time that two runs share counts once. In a single live run, the time
 in which camera health doubted the view is left out.
 
-**Zones** are used only when the files on disk still have the fingerprint of the run (`geometry.zones` is
-`proven`). A run does not keep a copy of its zones. After somebody edits them, or after an update that changes the
-settings, older runs keep their cells and lose their zone values.
+**Zones** are used only when they provably are the ones of the run (`geometry.zones` is `proven`). A run does not keep a copy
+of its zones, only a fingerprint of its settings together with them. Zones are looked for on the disk, and then in the
+approved [positions of the camera](CAMERA_GEOMETRY.md), if `positions` was given to the reader. So older runs keep their own zones
+and values after somebody turned the camera and drew new ones. If no zones have the fingerprint, for example because the old
+ones were never approved with a position, runs keep their cells and have no zone values.
+
+`geometry.position` is the number of the position that was approved at the time of the recording. It is for information, and
+decides nothing.
 
 Maps with different `geometry.id` must not be compared cell by cell.
 

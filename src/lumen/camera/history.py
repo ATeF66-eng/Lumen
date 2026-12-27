@@ -493,6 +493,17 @@ class CameraHealthReader:
             for row in rows
         ]
 
+    def moved_after(self, camera_id: str, moment: datetime) -> bool:
+        """Whether the camera was seen in another view after a moment, and not back in its own one since, by the same session."""
+        last: dict[str, sqlite3.Row] = {}
+        for row in sorted(
+            self._rows("intervals", "kind = 'geometry' AND state IN ('moved', 'steady') AND end_at > ?",
+                       (moment.timestamp(),), camera_id),
+            key=lambda item: item["start_at"],
+        ):
+            last[row["session_id"]] = row
+        return any(row["state"] == "moved" for row in last.values())
+
     def geometry_warnings(self) -> list[GeometryWarning]:
         """Return cameras whose view changed or could not be checked, live or when last watched."""
         return [

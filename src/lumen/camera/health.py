@@ -220,12 +220,14 @@ class HealthLimits:
     window_s: float = 60.0
     sample_interval_s: float = 1.0
     #: Measuring holds the calling thread for at most this share of the time. OpenCV uses several
-    #: cores meanwhile, so the processor time is higher.
+    #: cores meanwhile, so the processor time is higher. On a slow device it happens less often. Only the
+    #: light is looked at every ``sample_interval_s`` on every device, because that costs next to nothing.
     max_load: float = 0.05
     stale_after_s: float = 2.0
     lost_after_s: float = 5.0
     recovered_after_s: float = 3.0
-    #: Without a new sample for this long, findings about the picture become unknown.
+    #: Without a new sample for this long, findings about the picture become unknown. If this device needs
+    #: longer pauses between two samples, it is three of them.
     sample_expires_s: float = 15.0
     picture_after_s: float = 5.0
     picture_clear_s: float = 5.0
@@ -258,6 +260,8 @@ class HealthLimits:
 
 #: Evidence that is neither for nor against. The state stays, but waiting starts again.
 _BETWEEN = "between"
+#: How much blue, green, and red count for brightness, as in OpenCV.
+_GRAY_WEIGHTS = np.array([0.114, 0.587, 0.299])
 _Evidence = bool | Literal["between"] | None
 
 
@@ -385,6 +389,8 @@ class CameraHealthMonitor:
         self._samples: deque[_Sample] = deque(
             maxlen=ceil(limits.window_s / limits.sample_interval_s) + 1
         )
+        #: When, and how bright. Whole samples count too.
+        self._light: deque[tuple[float, float]] = deque(maxlen=5)
         self._buckets: deque[_Bucket] = deque(maxlen=ceil(limits.rate_window_s / _BUCKET_S) + 1)
         self._arrival_delays: deque[float] = deque(maxlen=120)
         self._processing_delays: deque[float] = deque(maxlen=120)
@@ -405,6 +411,7 @@ class CameraHealthMonitor:
             now = self._advance()
             self._arrive(now, timing)
             if now < self._next_sample_at or not self._measuring.acquire(blocking=False):
+                self._look_at_light(frame, now)
                 return False
             generation, reference, candidate = self._generation, self._reference, self._candidate
             advanced = self._advances(timing)
@@ -418,7 +425,7 @@ class CameraHealthMonitor:
             self._measuring.release()
         with self._lock:
             self._costs.append(cost)
-            self._next_sample_at = max(self._next_sample_at, now + cost / self.limits.max_load)
+            self._next_sample_at = max(self._next_sample_at, now + self._pause())
             # A reconnect or a new reference during the measurement makes the result meaningless.
             if generation != self._generation or reference is not self._reference:
                 return False
@@ -539,6 +546,7 @@ class CameraHealthMonitor:
     def _forget_samples(self, reason: str) -> None:
         """Start again after a reconnect. The reference stays, because the camera may have moved."""
         self._samples.clear()
+        self._light.clear()
         self._buckets.clear()
         for values in (self._arrival_delays, self._processing_delays):
             values.clear()
@@ -565,6 +573,31 @@ class CameraHealthMonitor:
         # A lost connection does not put a moved camera back.
         if not (keep_moved and self._latches[HealthCondition.VIEW_CHANGED].state):
             self._latches[HealthCondition.VIEW_CHANGED].reset(reason)
+
+    def _pause(self) -> float:
+        """Return how long to wait between two samples, so that measuring stays below its share of the time.
+
+        The usual cost decides, not the last one: a single slow measurement, such as the first one or one while another
+        program started, says nothing about the next. Until three are known, the pause is at most four intervals.
+        """
+        limits, last = self.limits, list(self._costs)[-5:]
+        if len(last) < 3:
+            return max(limits.sample_interval_s, min(min(last) / limits.max_load, 4 * limits.sample_interval_s))
+        return max(limits.sample_interval_s, median(last) / limits.max_load)
+
+    def _look_at_light(self, frame: np.ndarray | None, now: float) -> None:
+        """Judge only the light, from every eighth pixel, when no whole sample is due. It takes less than a tenth of a millisecond.
+
+        A dark or a dazzled camera is found after the same time on every device, however long a whole sample takes there.
+        """
+        if self._light and now - self._light[-1][0] < self.limits.sample_interval_s:
+            return
+        if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim not in (2, 3) or min(frame.shape[:2]) < 32 or (
+                frame.ndim == 3 and frame.shape[2] not in (3, 4)):
+            return
+        some = frame[::8, ::8]
+        self._light.append((now, float(some.mean() if some.ndim == 2 else some[..., :3].mean(axis=(0, 1)) @ _GRAY_WEIGHTS)))
+        self._judge_light(now)
 
     # ---------- Measuring, without holding the lock ----------
 
@@ -608,6 +641,7 @@ class CameraHealthMonitor:
         now, before = sample.at, self._samples[-1] if self._samples else None
         repeated = before is not None and before.digest == sample.digest and before.size == sample.size
         self._samples.append(sample)
+        self._light.append((now, sample.quality.brightness))
         self._judge_light(now)
         if repeated and sample.advanced:
             # Newer pictures that look exactly the same: a still scene, or a camera that repeats itself.
@@ -631,7 +665,8 @@ class CameraHealthMonitor:
         return median(getattr(item.quality, name) for item in list(self._samples)[-5:])
 
     def _judge_light(self, now: float) -> None:
-        brightness = self._recent("brightness")
+        # The median of the last five, so that one flash or shadow decides nothing.
+        brightness = median(value for _, value in self._light)
         self._update(
             HealthCondition.DARK, now, _band(brightness, DARK_BRIGHTNESS, DARK_BRIGHTNESS + 10),
             "low_brightness" if brightness < DARK_BRIGHTNESS else "enough_light",
@@ -812,12 +847,15 @@ class CameraHealthMonitor:
             arriving = silence < limits.stale_after_s
             self._update(lost, now, False if arriving else _BETWEEN, "pictures_arrive")
         last = self._samples[-1].at if self._samples else None
-        expired = last is not None and now - last >= limits.sample_expires_s
-        if silence >= limits.lost_after_s or expired:
-            reason = "stream_lost" if silence >= limits.lost_after_s else "no_recent_sample"
+        gone = silence >= limits.lost_after_s
+        expires = limits.sample_expires_s if not self._costs else max(limits.sample_expires_s, 3 * self._pause())
+        reason = "stream_lost" if gone else "no_recent_sample"
+        if gone or self._light and now - self._light[-1][0] >= limits.sample_expires_s:
+            for name in (HealthCondition.DARK, HealthCondition.OVEREXPOSED):
+                self._update(name, now, None, reason)
+        if gone or last is not None and now - last >= expires:
             for name in (
-                HealthCondition.DARK, HealthCondition.OVEREXPOSED, HealthCondition.SOFT,
-                HealthCondition.SUSPECTED_OBSTRUCTION, HealthCondition.POSSIBLE_FREEZE,
+                HealthCondition.SOFT, HealthCondition.SUSPECTED_OBSTRUCTION, HealthCondition.POSSIBLE_FREEZE,
                 HealthCondition.SHAKING,
             ):
                 self._update(name, now, None, reason)

@@ -18,6 +18,7 @@ from lumen.dashboard.auth import (
     require_dashboard_access,
 )
 from lumen.dashboard.components import data_table, empty_state, panel, render_page_header
+from lumen.dashboard.i18n import own, t, words_of
 from lumen.dashboard.registry import TOOL_PAGES
 from lumen.dashboard.rule_drafts import RuleDrafts, authorized_rule_drafts
 from lumen.dashboard.rule_releases import render_propose, render_releases
@@ -77,11 +78,11 @@ def _apply(action: str, change: Callable[[RuleDrafts], Revision | None], done: s
 
 def _shown(value: Any, unit: str = "") -> str:
     if isinstance(value, bool):
-        return "Yes" if value else "No"
+        return t("Yes" if value else "No")
     if isinstance(value, list | tuple):
-        return ", ".join(str(item) for item in value) if value and not isinstance(value[0], dict) else (
-            f"{len(value)} entries" if value else "None")
-    return f"{value:g} {_UNITS.get(unit, '')}".strip() if isinstance(value, int | float) else str(value)
+        return ", ".join(t(_ITEMS[item]) if item in _ITEMS else str(item) for item in value) if value and not isinstance(value[0], dict) else (
+            t(f"{len(value)} entries") if value else t("None"))
+    return f"{value:g} {t(_UNITS.get(unit, ''))}".strip() if isinstance(value, int | float) else str(value)
 
 
 def difference_rows(items: tuple[Difference, ...]) -> list[dict[str, str]]:
@@ -112,7 +113,7 @@ def _render_new(drafts: RuleDrafts, *, first: bool) -> None:
             name = st.text_input("Name", key=f"{_KEY}new_name", max_chars=120, placeholder="Welding area: helmet")
             chosen = st.selectbox(
                 "Zones", [_NO_ZONES, *zones], key=f"{_KEY}new_zones_{camera}",
-                format_func=lambda item: item if item == _NO_ZONES else (
+                format_func=lambda item: t(item) if item == _NO_ZONES else (
                     f"{item} · {', '.join(zone.name for zone in zones[item].zones)}"))
             picked = st.multiselect(
                 "Workstations", list(stations), key=f"{_KEY}new_stations_{camera}",
@@ -129,7 +130,7 @@ def _render_new(drafts: RuleDrafts, *, first: bool) -> None:
 
 def _number(rule: EventType, name: str, value: float, key: str, *, whole: bool) -> float | int:
     field, limits = FORM[rule][name], limits_of(rule, name)
-    label = f"{field.label} ({_UNITS[field.unit]})"
+    label = f"{t(field.label)} ({t(_UNITS[field.unit])})"
     if whole:
         return st.number_input(
             label, value=int(value), min_value=int(limits.low or 0), step=1, key=key, help=field.help)
@@ -153,7 +154,7 @@ def _render_rule(revision: Revision, rule: EventType, prefix: str) -> tuple[dict
                 values[name] = st.toggle(field.label, value=value, key=key, help=field.help)
             elif field.unit == "items":
                 values[name] = st.multiselect(
-                    field.label, list(_ITEMS), default=value, format_func=_ITEMS.__getitem__, key=key, help=field.help)
+                    field.label, list(_ITEMS), default=value, format_func=words_of(_ITEMS), key=key, help=field.help)
             else:
                 values[name] = _number(rule, name, value, key, whole=field.unit == "frames")
     wish = next((item for item in revision.content.requests if item.rule is rule), None)
@@ -257,12 +258,12 @@ def _render_summary(drafts: RuleDrafts, revision: Revision, summary: CapabilityS
 def _render_compare(drafts: RuleDrafts, revision: Revision) -> None:
     numbers = [number for number in drafts.revisions(revision.draft_id) if number != revision.revision]
     others = {f"Version {number} of this draft": (revision.draft_id, number) for number in reversed(numbers)}
-    others |= {f"{item.content.name} · {item.content.camera_id} · {item.draft_id[:6]}": (item.draft_id, item.revision)
+    others |= {f"{own(item.content.name)} · {own(item.content.camera_id)} · {item.draft_id[:6]}": (item.draft_id, item.revision)
                for item in drafts.all() if item.draft_id != revision.draft_id}
     if not others:
         st.caption("There is no other draft or version yet.")
         return
-    choice = st.selectbox("Compare with", list(others), key=f"{_KEY}compare_{revision.draft_id}_{revision.revision}")
+    choice = st.selectbox("Compare with", list(others), format_func=t, key=f"{_KEY}compare_{revision.draft_id}_{revision.revision}")
     other = drafts.load(*others[choice])
     if other is None:
         st.info("This version cannot be read any more.")
@@ -282,6 +283,9 @@ def _render_draft(drafts: RuleDrafts, revision: Revision) -> None:
     if drafts.base_changed(content):
         st.warning(
             f"{content.base_name} was changed or removed since this draft was started. The draft still has the old settings.")
+    if drafts.zones_changed(content):
+        st.warning("The saved zones were changed since this draft was started. It cannot be released any more. Make a new one with "
+                   "the zones of now.")
     changes = difference_rows(drafts.changes(revision))
     st.markdown("**What this draft changes**")
     if changes:
