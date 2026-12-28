@@ -275,7 +275,7 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     for operation, failure in (
         ("lumen.api.live.TemporaryDirectory", PermissionError("sentinel_directory")),
         ("pathlib.Path.write_bytes", OSError(errno.ENOSPC, "sentinel_disk")),
-        ("pathlib.Path.replace", PermissionError("sentinel_publish")),
+        ("lumen.storage.secure_files.os.replace", PermissionError("sentinel_publish")),
     ):
         with monkeypatch.context() as patch:
             patch.setattr(operation, Mock(side_effect=failure))
@@ -286,7 +286,10 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert not (settings.output_dir / run_id / clip).exists()
 
     def fail(event, output_dir, key_id, digest, publish):
-        publish()
+        publication = publish()
+        if publication is not None:
+            publication.rollback()
+            publication.close()
         raise StorageError("temporary commit failure")
 
     with monkeypatch.context() as patch:
@@ -365,8 +368,17 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
             raise StorageError("simulated database commit failure")
 
     def publish():
+        import os
+
+        from lumen.storage.secure_files import PublishedEntry, PublishedEvidence
+
         clip.write_bytes(b"test clip")
-        return clip.unlink
+        dir_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        info = os.lstat(clip.name, dir_fd=dir_fd)
+        return PublishedEvidence(
+            [PublishedEntry(dir_fd, clip.name, info.st_dev, info.st_ino, info.st_size)],
+            [dir_fd],
+        )
 
     monkeypatch.setattr(repository.database, "write_session", failed_commit)
     with pytest.raises(StorageError, match="simulated database commit failure"):

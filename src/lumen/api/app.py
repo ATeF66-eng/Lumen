@@ -9,7 +9,7 @@ from datetime import date as date_type
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from lumen import __version__
@@ -85,6 +85,14 @@ from lumen.storage import (
     Repository,
 )
 from lumen.storage.db import Database
+from lumen.storage.secure_files import (
+    API_PRIVATE_MEDIA_HEADERS,
+    PrivateMediaResponse,
+    UnsafeEvidencePathError,
+    open_confined_regular_file,
+    validate_relative_evidence_path,
+    validate_unnormalized_root,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -588,7 +596,7 @@ def create_app(
         clip_id: str,
         request: Request,
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
-    ) -> FileResponse:
+    ) -> Response:
         if request.app.state.settings.privacy_locked:
             raise HTTPException(404, "clip unavailable pending provenance review")
         clip = request.app.state.repository.scoped_to(ctx.camera_scope).get_clip(clip_id)
@@ -597,14 +605,26 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip not found: {clip_id}",
             )
-        path = Repository.resolve_clip_path(clip)
-        if path is None or request.app.state.settings.is_raw_upload_path(path) or not path.is_file():
+        try:
+            raw_root = validate_unnormalized_root(clip.output_dir)
+            parts = validate_relative_evidence_path(clip.path)
+            candidate = raw_root.joinpath(*parts)
+            if request.app.state.settings.is_raw_upload_path(candidate):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"clip file not found: {clip_id}",
+                )
+            fd, info = open_confined_regular_file(raw_root, parts, reject_empty=True)
+        except (OSError, UnsafeEvidencePathError):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip file not found: {clip_id}",
-            )
-        return FileResponse(
-            path, media_type="video/mp4", headers={"Cache-Control": "private, no-store"},
+            ) from None
+        return PrivateMediaResponse.from_fd(
+            fd,
+            info,
+            "video/mp4",
+            headers=API_PRIVATE_MEDIA_HEADERS,
         )
 
     @app.post("/retention/purge", response_model=PurgeResponse)

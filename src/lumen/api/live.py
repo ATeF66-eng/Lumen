@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -25,6 +26,13 @@ from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
 from lumen.schemas import Event, ReviewStatus, RunManifest, RunStatus, TimestampSource
 from lumen.storage import DuplicateRunError, StorageError
+from lumen.storage.secure_files import (
+    PublishedEvidence,
+    UnsafeEvidencePathError,
+    open_dir_nofollow,
+    publish_files_relative,
+    validate_unnormalized_root,
+)
 
 MAX_LIVE_BODY = 32 * 1024 * 1024
 MAX_MANIFEST_BODY = 2 * 1024 * 1024
@@ -61,7 +69,14 @@ def _root(request: Request, run_id: str) -> Path:
         raise HTTPException(404)
     if not _RUN_ID.fullmatch(run_id):
         raise HTTPException(422, "invalid live run ID")
-    root = request.app.state.settings.output_dir.resolve()
+    raw_output_dir = settings.output_dir
+    if not raw_output_dir.is_absolute():
+        raw_output_dir = Path.cwd() / raw_output_dir
+    try:
+        validated = validate_unnormalized_root(raw_output_dir)
+    except UnsafeEvidencePathError:
+        raise HTTPException(409, "live output directory is unavailable") from None
+    root = validated.resolve()
     target = root / run_id
     if target.is_symlink():
         raise HTTPException(409, "live output directory is unavailable")
@@ -267,45 +282,31 @@ def _persist_event(
             or any(model.backend != "ultralytics" for model in event.model_info)
         ):
             raise ValueError("invalid live event provenance or lifecycle")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        root_fd = open_dir_nofollow(target.parent, create=True, mode=0o750)
+        os.close(root_fd)
         with TemporaryDirectory(prefix=".live-", dir=target.parent) as dirname:
-            files = _validated_files(upload, Path(dirname))
+            staging_dir = Path(dirname)
+            files = _validated_files(upload, staging_dir)
             digest = sha256(event.model_dump_json().encode())
             for relative in sorted(files):
                 digest.update(relative.encode())
                 digest.update(sha256(upload.files[relative].encode()).digest())
 
-            def publish():
-                written: list[tuple[Path, tuple[int, int]]] = []
-
-                def rollback() -> None:
-                    for path, identity in written:
-                        try:
-                            current = path.lstat()
-                            if (current.st_dev, current.st_ino) == identity:
-                                path.unlink()
-                        except FileNotFoundError:
-                            continue
-
-                targets = {target / relative: source for relative, source in files.items()}
-                for destination in targets:
-                    destination.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
-                    if destination.parent.resolve() != destination.parent:
-                        raise ValueError("evidence directory contains a symlink")
-                try:
-                    for destination, source in targets.items():
-                        info = source.stat()
-                        source.replace(destination)
-                        written.append((destination, (info.st_dev, info.st_ino)))
-                except OSError:
-                    rollback()
-                    raise
-                return rollback
+            def publish() -> PublishedEvidence:
+                return publish_files_relative(
+                    root_dir=target.parent,
+                    run_name=target.name,
+                    staging_dir=staging_dir,
+                    files=files,
+                    dir_mode=0o750,
+                )
 
             if not request.app.state.repository.append_live_event(
                 event, target, key_id, digest.hexdigest(), publish,
             ):
                 raise HTTPException(409, "event conflicts with the registered live run")
+    except UnsafeEvidencePathError:
+        raise HTTPException(503, "live evidence storage unavailable") from None
     except (ValidationError, ValueError, KeyError, binascii.Error, json.JSONDecodeError,
             subprocess.CalledProcessError, Image.DecompressionBombError, UnidentifiedImageError):
         raise HTTPException(422, "invalid live event or evidence content") from None

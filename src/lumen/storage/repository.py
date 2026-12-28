@@ -17,7 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from lumen.storage.secure_files import PublishedEvidence
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -696,11 +699,11 @@ class Repository:
 
     def append_live_event(
         self, event: Event, output_dir: Path, key_id: str, digest: str,
-        publish_evidence: Callable[[], Callable[[], None] | None],
+        publish_evidence: Callable[[], PublishedEvidence | None],
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
-        rollback_media = None
+        publication: PublishedEvidence | None = None
         try:
             with self._database.write_session() as session:
                 run = session.get(RunRow, event.run_id)
@@ -732,17 +735,20 @@ class Repository:
                     event_id=event.event_id, run_id=event.run_id, digest=digest,
                 ))
                 session.flush()
-                rollback_media = publish_evidence()
-        except Exception:
-            if rollback_media is not None:
+                publication = publish_evidence()
+        except BaseException:
+            if publication is not None:
                 # A lost commit response can be ambiguous. Confirm rollback before cleanup.
                 try:
                     with self._database.session() as check:
                         if check.get(LiveEventReceiptRow, event.event_id) is None:
-                            rollback_media()
+                            publication.rollback()
                 except (OSError, SQLAlchemyError):
                     logger.exception("could not reconcile evidence for %s", event.event_id)
             raise
+        finally:
+            if publication is not None:
+                publication.close()
         return True
 
     def scoped_to(self, cameras: frozenset[str] | None) -> Repository:
