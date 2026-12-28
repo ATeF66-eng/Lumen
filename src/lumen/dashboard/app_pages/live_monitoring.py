@@ -87,17 +87,25 @@ def render_live_alerts(repository: Repository) -> None:
         events = repository.recent_live_events()
         if not events:
             st.info("No live safety observations have been received.")
+        settings = get_settings()
         for event in events:
             clip = repository.get_clip(event.event_id)
             clip_path = repository.resolve_clip_path(clip) if clip is not None else None
-            evidence = clip_path is not None and clip_path.is_file()
+            if clip_path is not None and clip_path.is_file():
+                evidence_label = (
+                    "Evidence withheld"
+                    if settings.privacy_locked or settings.is_raw_upload_path(clip_path)
+                    else "Evidence available"
+                )
+            else:
+                evidence_label = "Evidence unavailable"
             details, action = st.columns([4, 1], vertical_alignment="center")
             details.markdown(f"**{event_display_title(event.event_type)}**")
             details.caption(
                 f"{severity_for_event(event.event_type).title()} severity · "
                 f"{event.camera_id} · {format_wall_clock(event.start_timestamp)} · "
                 f"{REVIEW_STATUS_LABELS[event.review_status]} · "
-                f"{'Evidence available' if evidence else 'Evidence unavailable'}"
+                f"{evidence_label}"
             )
             if action.button("Open observation", key=f"live_alert_{event.event_id}"):
                 st.session_state[OVERVIEW_REVIEW_TARGET_KEY] = (event.run_id, event.event_id)

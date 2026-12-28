@@ -1,5 +1,12 @@
 # Lumen Decisions Log
 
+> **Current containment status:** Owner decisions `D1`–`D11` in
+> [docs/production/DECISIONS_REQUIRED.md](docs/production/DECISIONS_REQUIRED.md) remain **open**
+> pending approval. For factory and production use, `privacy_locked` containment supersedes the
+> historical `accepted` notes on `D-052`–`D-056` (printed worker tags, review-derived training
+> images, dashboard retraining, external chat assistant, and Telegram alerts) until those decisions
+> are approved. Historical entries below are preserved verbatim for traceability.
+
 Decisions are recorded here when they affect data contracts, privacy, event semantics, or the
 ability to run the project. Dates use ISO 8601. Status is `accepted`, `proposed`, or `superseded`.
 

@@ -164,3 +164,40 @@ def test_a_key_must_not_travel_unencrypted() -> None:
 def test_the_guide_has_text_for_every_topic() -> None:
     assert {"live", "review", "training", "privacy"} <= set(help_topics())
     assert all(len(text) > 80 for text in help_topics().values())
+
+
+def test_hides_short_names_and_worker_identifiers(repository: Repository, tmp_path: Path) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    worker = repository.workers.add("Li", employee_number="LI-78265", actor="test")
+    assert worker.worker_id == "W-001"
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Did Li or W-001 or LI-78265 visit the line list?",
+        [{"role": "user", "content": "Check li and w-001 and li-78265"}],
+    )
+    sent = json.dumps(service.bodies)
+    assert re.search(r"\bli\b", sent, flags=re.IGNORECASE) is None
+    assert "w-001" not in sent.lower()
+    assert "li-78265" not in sent.lower()
+    assert "78265" not in sent
+    assert "[worker]" in sent
+    assert "[worker-id]" in sent
+    assert "line list" in sent
+
+
+def test_hides_unicode_names_without_keyerror(repository: Repository, tmp_path: Path) -> None:
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Li", actor="test")
+    repository.workers.add("İpek", actor="test")
+    repository.workers.add("Groß", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Check İpek, Groß, Li, and Lİ in the line.",
+        [],
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for name in ("İpek", "Groß", "Lİ"):
+        assert name not in sent
+    assert sent.count("[worker]") >= 4

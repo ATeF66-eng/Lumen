@@ -7,15 +7,16 @@ import binascii
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -31,6 +32,7 @@ _RUN_ID = re.compile(r"live_[0-9a-f]{32}")
 _SOURCE = "live://camera/"
 router = APIRouter(prefix="/live")
 _upload_slots = anyio.Semaphore(2)
+_T = TypeVar("_T")
 Writer = Annotated[
     AuthContext, Depends(require_permission(
         Permission.RUNS_WRITE, require_authenticated=True, allow_live_worker=True,
@@ -109,6 +111,13 @@ def _audit(request: Request, actor: AuthContext, action: str, run_id: str) -> No
     )
 
 
+async def _run_persistence(operation: Callable[..., _T], *args: object) -> _T:
+    try:
+        return await anyio.to_thread.run_sync(operation, *args)
+    except (SQLAlchemyError, StorageError):
+        raise HTTPException(503, "live event persistence unavailable") from None
+
+
 @router.put("/runs/{run_id}/start", status_code=204)
 async def start_run(run_id: str, request: Request, actor: Writer) -> Response:
     key_id, camera_id = _worker(request, actor)
@@ -129,7 +138,7 @@ async def start_run(run_id: str, request: Request, actor: Writer) -> Response:
         else:
             _audit(request, actor, "pipeline.live_started", run_id)
 
-    await anyio.to_thread.run_sync(start)
+    await _run_persistence(start)
     return Response(status_code=204)
 
 
@@ -140,11 +149,12 @@ async def finish_run(run_id: str, request: Request, actor: Writer) -> Response:
     manifest = _manifest(await _body(request, MAX_MANIFEST_BODY), run_id, camera_id)
     if manifest.status == RunStatus.RUNNING:
         raise HTTPException(422, "a terminal run state is required")
-    if not await anyio.to_thread.run_sync(
-        request.app.state.repository.finish_live_run, manifest, target, key_id
-    ):
-        raise HTTPException(409, "live run does not match the registered run")
-    _audit(request, actor, "pipeline.live_finished", run_id)
+    def finish() -> None:
+        if not request.app.state.repository.finish_live_run(manifest, target, key_id):
+            raise HTTPException(409, "live run does not match the registered run")
+        _audit(request, actor, "pipeline.live_finished", run_id)
+
+    await _run_persistence(finish)
     return Response(status_code=204)
 
 
@@ -160,15 +170,29 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
              "-of", "json", str(path)],
             capture_output=True, check=True, timeout=5,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         raise HTTPException(503, "live evidence validation unavailable") from None
     data = json.loads(result.stdout)
-    stream, = data["streams"]
+    if not isinstance(data, dict):
+        raise ValueError("invalid MP4 metadata")
+    streams = data.get("streams")
+    container = data.get("format")
+    if (
+        not isinstance(streams, list) or len(streams) != 1
+        or not isinstance(streams[0], dict) or not isinstance(container, dict)
+    ):
+        raise ValueError("invalid MP4 metadata")
+    stream = streams[0]
+    try:
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float(container["duration"])
+        frames = int(stream["nb_frames"])
+    except (TypeError, OverflowError):
+        raise ValueError("invalid MP4 metadata") from None
     if (
         stream["codec_type"] != "video" or stream["codec_name"] != "h264"
-        or not 1 <= int(stream["width"]) <= 4096 or not 1 <= int(stream["height"]) <= 4096
-        or not 0 < float(data["format"]["duration"]) <= 600
-        or int(stream["nb_frames"]) != frame_count
+        or not 1 <= width <= 4096 or not 1 <= height <= 4096
+        or not 0 < duration <= 600 or frames != frame_count
     ):
         raise ValueError("unsupported MP4 video")
     try:
@@ -178,7 +202,7 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
              str(path), "-f", "null", "-"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         raise HTTPException(503, "live evidence validation unavailable") from None
 
 
@@ -211,10 +235,14 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
         else:
             if len(content) > 2 * 1024 * 1024 or not content.endswith(b"\xff\xd9"):
                 raise ValueError("invalid JPEG file")
-            with Image.open(BytesIO(content), formats=["JPEG"]) as image:
-                if max(image.size) > 4096:
-                    raise ValueError("JPEG dimensions exceed limit")
-                image.load()
+            try:
+                with Image.open(BytesIO(content), formats=["JPEG"]) as image:
+                    if max(image.size) > 4096:
+                        raise ValueError("JPEG dimensions exceed limit")
+                    image.load()
+            except OSError:
+                # Pillow reports corrupt in-memory JPEG data as an I/O error.
+                raise ValueError("invalid JPEG file") from None
             path.write_bytes(content)
         files[relative] = path
     return files
@@ -278,16 +306,18 @@ def _persist_event(
                 event, target, key_id, digest.hexdigest(), publish,
             ):
                 raise HTTPException(409, "event conflicts with the registered live run")
-    except (ValidationError, ValueError, OSError, KeyError, binascii.Error,
-            subprocess.SubprocessError, Image.DecompressionBombError):
+    except (ValidationError, ValueError, KeyError, binascii.Error, json.JSONDecodeError,
+            subprocess.CalledProcessError, Image.DecompressionBombError, UnidentifiedImageError):
         raise HTTPException(422, "invalid live event or evidence content") from None
+    except OSError:
+        raise HTTPException(503, "live evidence storage unavailable") from None
 
 
 @router.put("/runs/{run_id}/events", status_code=204)
 async def append_event(run_id: str, request: Request, actor: Writer) -> Response:
     key_id, camera_id = _worker(request, actor)
     target = _root(request, run_id)
-    if await anyio.to_thread.run_sync(request.app.state.repository.live_run_key, run_id) != key_id:
+    if await _run_persistence(request.app.state.repository.live_run_key, run_id) != key_id:
         raise HTTPException(409, "event conflicts with the registered live run")
     try:
         _upload_slots.acquire_nowait()
@@ -295,9 +325,7 @@ async def append_event(run_id: str, request: Request, actor: Writer) -> Response
         raise HTTPException(503, "live evidence validation is busy") from None
     try:
         payload = await _body(request, MAX_LIVE_BODY)
-        await anyio.to_thread.run_sync(_persist_event, request, target, payload, key_id, camera_id)
-    except (SQLAlchemyError, StorageError):
-        raise HTTPException(503, "live event persistence unavailable") from None
+        await _run_persistence(_persist_event, request, target, payload, key_id, camera_id)
     finally:
         _upload_slots.release()
     return Response(status_code=204)

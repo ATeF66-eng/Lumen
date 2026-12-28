@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import StatementError
 
 from lumen.schemas import EventType, MachineState, MachineStateRecord, ReviewStatus
 from lumen.storage import (
@@ -39,15 +40,41 @@ def test_redact_database_url_removes_user_info_and_query() -> None:
 
 
 @pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("sqlite:///./lumen.db", "sqlite:///./lumen.db"),
+        ("sqlite:////tmp/lumen.db", "sqlite:////tmp/lumen.db"),
+        (r"sqlite:///C:\data\lumen.db", r"sqlite:///C:\data\lumen.db"),
+        ("sqlite+pysqlite:///lumen.db", "sqlite+pysqlite:///lumen.db"),
+        ("postgresql://user:pass@db:5432/lumen", "postgresql://db:5432/lumen"),
+        ("postgresql://user:pass@[::1]:5432/lumen", "postgresql://[::1]:5432/lumen"),
+        ("sqlite:///path/with@sign.db", "sqlite:///path/with@sign.db"),
+    ],
+)
+def test_redact_database_url_preserves_valid_locations(url: str, expected: str) -> None:
+    assert redact_database_url(url) == expected
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "sentinel_credentials_without_a_url",
         "postgresql://user:sentinel_password@localhost:sentinel_port/lumen",
         "postgresql://user:sentinel_password@[invalid-ip/lumen",
         "postgresql://user:unescaped@sentinel_password@localhost/lumen",
+        "postgresql+psycopg://user:pass@SENTINEL/suffix@db.local/lumen",
+        "postgresql+psycopg://user:pass/SENTINEL@db.local/lumen",
+        "postgresql+psycopg://prefix/SENTINEL@db.local/lumen",
+        "postgresql+psycopg://user:p%40ss/SENTINEL@db.local/lumen",
     ],
 )
 def test_redact_database_url_handles_malformed_urls(url: str) -> None:
+    assert redact_database_url(url) == "<invalid database URL>"
+
+
+@pytest.mark.parametrize("separator", ["%3b", "%3B", "%40", "%2F", "%3f", "%23", "%20", "%00"])
+def test_redact_database_url_rejects_encoded_host_delimiters(separator: str) -> None:
+    url = f"postgresql://user:pass@db.local{separator}password=sentinel/lumen"
     assert redact_database_url(url) == "<invalid database URL>"
 
 
@@ -187,6 +214,24 @@ def test_database_initialization_error_drops_driver_error(tmp_path: Path) -> Non
         assert "sentinel_token" not in "".join(traceback.format_exception(error.value))
     finally:
         database.dispose()
+
+
+def test_database_errors_hide_bind_parameters(repository: Repository) -> None:
+    with repository.database.session() as session, pytest.raises(StatementError) as error:
+        session.execute(text("SELECT :value FROM nonexistent_table"), {"value": "sentinel_bind"})
+    assert "sentinel_bind" not in str(error.value)
+
+
+def test_save_run_drops_driver_error(repository: Repository, tmp_path: Path, monkeypatch) -> None:
+    def fail_write():
+        raise StatementError("write failed", "INSERT", {"value": "sentinel_bind"}, None)
+
+    monkeypatch.setattr(repository.database, "write_session", fail_write)
+    with pytest.raises(StorageError) as error:
+        repository.save_run(make_manifest(), tmp_path)
+    assert str(error.value) == "cannot persist run run-1 (StatementError)"
+    assert error.value.__cause__ is None
+    assert "sentinel_bind" not in "".join(traceback.format_exception(error.value))
 
 
 def test_sqlite_uses_wal_and_enforces_foreign_keys(repository: Repository) -> None:

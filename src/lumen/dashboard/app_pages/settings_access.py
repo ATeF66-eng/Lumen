@@ -584,7 +584,19 @@ def render() -> None:
                     "Value": (
                         "Configured (secrets hidden)"
                         if settings.has_auth_configured
-                        else "Not set (loopback-only local mode)"
+                        else (
+                            "Not set (loopback-only local mode enabled)"
+                            if settings.allow_insecure_local_api
+                            else "Not set (API fails closed until configured)"
+                        )
+                    ),
+                },
+                {
+                    "Setting": "Privacy lock",
+                    "Value": (
+                        "Enabled (pilot containment)"
+                        if settings.privacy_locked
+                        else "Disabled"
                     ),
                 },
                 {
@@ -697,15 +709,26 @@ def render() -> None:
     with panel(
         "RBAC permission matrix",
         eyebrow="Centralized authorization policy",
-        description="Effective capabilities mapped to Viewer, Operator, Engineer, and Admin roles.",
+        description=(
+            "Effective capabilities mapped to Viewer, Operator, Reviewer (camera-scoped), "
+            "Raw Custodian (camera-scoped), Engineer, and Admin roles."
+        ),
         key="settings_rbac_matrix_panel",
     ):
+        matrix_roles = (
+            Role.VIEWER,
+            Role.OPERATOR,
+            Role.REVIEWER,
+            Role.RAW_CUSTODIAN,
+            Role.ENGINEER,
+            Role.ADMIN,
+        )
         matrix_rows = [
             {
                 "Permission": spec.permission.value,
                 "Roles": ", ".join(
                     role.value
-                    for role in (Role.VIEWER, Role.OPERATOR, Role.ENGINEER, Role.ADMIN)
+                    for role in matrix_roles
                     if role in spec.allowed_roles
                 ),
                 "Description": spec.description,

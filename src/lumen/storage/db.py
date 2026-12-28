@@ -50,6 +50,8 @@ def redact_database_url(database_url: object) -> str:
         # Reject ambiguous URLs that place credentials in different fields across parsers.
         if (
             parts.scheme != url.drivername
+            # An unescaped slash in a password can move the real @ into the path.
+            or ("@" in parts.netloc and database_url.count("@") > 1)
             or (parts.username is None) != (url.username is None)
             or (parts.password is None) != (url.password is None)
             or parts.hostname != (url.host.lower() if url.host is not None else None)
@@ -59,15 +61,14 @@ def redact_database_url(database_url: object) -> str:
     except (ArgumentError, ValueError):
         return invalid
     host_and_port = parts.netloc.rsplit("@", 1)[-1]
-    if ";" in host_and_port or (url.host is not None and ";" in url.host):
+    decoded_host = unquote(host_and_port)
+    if re.search(r"[;@/?#\s]", decoded_host) or _CONTROL_CHARS_RE.search(decoded_host):
         return invalid
     path = parts.path.split(";", 1)[0]
     unquoted_path = unquote(path)
-    if (
-        ";" in unquoted_path
-        or _CONTROL_CHARS_RE.search(unquoted_path)
-        or _CONTROL_CHARS_RE.search(unquote(host_and_port))
-    ):
+    if ";" in unquoted_path or _CONTROL_CHARS_RE.search(unquoted_path):
+        return invalid
+    if url.get_backend_name() != "sqlite" and "@" in unquoted_path:
         return invalid
     return f"{parts.scheme}://{host_and_port}{path}"
 
@@ -213,7 +214,7 @@ def _create_engine(
 ) -> Engine:
     url = make_url(database_url)
     backend = url.get_backend_name()
-    kwargs: dict[str, object] = {"pool_pre_ping": True}
+    kwargs: dict[str, object] = {"pool_pre_ping": True, "hide_parameters": True}
     is_memory = False
     if backend == "sqlite":
         database = url.database or ""

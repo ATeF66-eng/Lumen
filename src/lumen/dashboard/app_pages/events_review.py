@@ -366,7 +366,12 @@ def _render_worker(repository: Repository, event: Event) -> bool:
                 if linked.source == "tag"
                 else f"Set by reviewer {linked.updated_by}"
             )
-        if not can_name or not auth_ctx.can(Permission.EVENTS_REVIEW) or repository.read_only:
+        if (
+            not can_name
+            or not auth_ctx.can(Permission.EVENTS_REVIEW)
+            or repository.read_only
+            or get_settings().privacy_locked
+        ):
             return False
         with st.expander("Correct the worker"):
             names = {worker.worker_id: worker.name for worker in workers}

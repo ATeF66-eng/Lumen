@@ -1320,8 +1320,14 @@ def run_ingestion(
                         reported_source_frames=reader.metadata.frame_count or None,
                         source_verified=reader_stop == "end_of_input",
                     )
+                    if isinstance(exc, KeyboardInterrupt):
+                        safe_error = "cancelled"
+                    elif isinstance(exc, (SQLAlchemyError, StorageError)):
+                        safe_error = f"persistence failed ({type(exc).__name__})"
+                    else:
+                        safe_error = type(exc).__name__
                     failed = manifest.model_copy(update={
-                        "status": RunStatus.FAILED, "error": str(exc) or type(exc).__name__,
+                        "status": RunStatus.FAILED, "error": safe_error,
                         "rule_coverage": failed_coverage,
                     })
                     write_manifest(manifest_path, failed)

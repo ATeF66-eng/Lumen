@@ -111,13 +111,13 @@ The rest of this guide deploys the full review dashboard in a container.
 | Variable | Value | Purpose |
 |---|---|---|
 | `LUMEN_DATABASE_URL` | `sqlite:////data/lumen.db` | SQLite database (durable only with a volume) |
-| `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts, uploads, annotated video |
+| `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts and annotated video (raw uploads are disabled under `privacy_locked`; dev-only uploads use sibling `<output_dir.name>-raw-development/`) |
 | `LUMEN_DEMO_MODE` | `normal` | Explicit deployment mode (`normal` or `public`; unset defaults to `public` in Python, missing/blank/invalid fails closed in container entrypoint) |
-| `LUMEN_DEPLOYMENT_PROFILE` | `container` | Set by the image. `production` and `container` require RBAC in `normal` mode and reject the local unauthenticated API opt-in and legacy shared password. |
+| `LUMEN_DEPLOYMENT_PROFILE` | `container` | Default in `Dockerfile`; `compose.yaml`, `fly.toml`, and `render.yaml` override this to `production`. Both `container` and `production` enforce `privacy_locked`, require RBAC in `normal` mode, and reject the local unauthenticated API opt-in and legacy shared password. |
 | `LUMEN_AUTH_ENABLED` | `1` | Per-user RBAC authentication. Required in `normal` production/container deployments. |
 | `LUMEN_AUTH_SECRET` | a strong secret | Session/API signing secret, at least 32 random characters. Required when RBAC is enabled; placeholders and repeated values are rejected. |
-| `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable without the required companions fails closed. |
-| `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. Remove it after the first successful start; existing users are never overwritten or reset. |
+| `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable (`_USERNAME`, `_PASSWORD`, `_PASSWORD_FILE`, `_EMAIL`, `_DISPLAY_NAME`) without the required companions fails closed with `AuthStartupError`. |
+| `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. After durable provisioning, remove **all** `LUMEN_BOOTSTRAP_ADMIN_*` variables together (never leave `LUMEN_BOOTSTRAP_ADMIN_USERNAME` set without its password source); existing users are never overwritten or reset. |
 | `LUMEN_DASHBOARD_PASSWORD` | unset | Legacy local-only shared password. Do not use in production/container profiles; it is rejected alongside RBAC there and provides no per-user identity or audit attribution. |
 | `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Lock head blur on and engage `privacy_locked` for the hosted dashboard |
 | `LUMEN_DEVELOPMENT_*` | unset (`false`) | Isolated synthetic-development switches (`RAW_UPLOAD`, `RECORDED_CALIBRATION`, `REVIEW_EXPORT`, `EXTERNAL_TRANSFER`). Ineffective in `container`/`production`/`public` or blur-locked deployments. |
@@ -125,9 +125,12 @@ The rest of this guide deploys the full review dashboard in a container.
 | `YOLO_CONFIG_DIR` | `/data/ultralytics` | Ultralytics settings |
 | `PORT` | set by the platform | HTTP port; the entrypoint honors it |
 
-The dashboard process runs as an unprivileged user. Uploaded files land in
-`/data/outputs/uploads`; run artifacts land in `/data/outputs/<run_id>`. These
-paths survive restarts only when `/data` is a mounted volume.
+The dashboard process runs as an unprivileged user. Run artifacts land in
+`/data/outputs/<run_id>` (surviving restarts only when `/data` is a mounted
+volume). Under `privacy_locked`, raw uploads are disabled; in unlocked local
+development (`LUMEN_DEVELOPMENT_RAW_UPLOAD=1`), new originals are written to
+the sibling `<output_dir.name>-raw-development/` directory (legacy
+`<output_dir>/uploads/` is excluded from derived media serving).
 
 ## Render
 
@@ -139,19 +142,28 @@ paths survive restarts only when `/data` is a mounted volume.
    `LUMEN_BOOTSTRAP_ADMIN_USERNAME=admin`.
 4. The checked-in blueprint uses the **Free** plan with no disk, which costs
    $0 while it is within Render's free-instance limit. The dashboard, login
-   gate, and Draw Zones UI work, but the SQLite database, uploads, outputs, and
-   authored zones reset on every deploy, restart, or spin-down. The 512 MB
-   instance can also be OOM-killed by torch/OpenCV during real inference.
-   For durable storage and predictable inference, change `plan: free` to
-   `plan: standard` and uncomment the `disk` block in `render.yaml`. The
+   gate, and Draw Zones UI work, but the SQLite database (including the
+   identity database and provisioned administrator account), outputs, and
+   authored zones reset on every deploy, restart, or spin-down. **If you
+   remove the bootstrap variables on an ephemeral database, the next restart
+   loses the administrator account and fails closed with `AuthStartupError`.**
+   Use persistent identity storage (a mounted `/data` disk or a persistent
+   PostgreSQL database) before removing one-time bootstrap variables. The
+   512 MB instance can also be OOM-killed by torch/OpenCV during real
+   inference. For durable storage and predictable inference, change `plan: free`
+   to `plan: standard` and uncomment the `disk` block in `render.yaml`. The
    Standard (2 GB) plan currently costs $25/month plus $0.25/GB/month for the
    10 GB disk.
 
 The service starts only after the auth secret and bootstrap administrator are
 set and the active-administrator startup check passes. If the Blueprint is
 applied without them, the container exits with a clear error in the logs. After
-the first successful start, remove `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` from the
-service; the administrator is never recreated or reset.
+durable provisioning on persistent storage, remove **all** one-time bootstrap
+variables together (`LUMEN_BOOTSTRAP_ADMIN_USERNAME`,
+`LUMEN_BOOTSTRAP_ADMIN_PASSWORD`, and any `_PASSWORD_FILE`, `_EMAIL`, or
+`_DISPLAY_NAME` variables). Leaving `LUMEN_BOOTSTRAP_ADMIN_USERNAME` set
+without its password source triggers `AuthStartupError` on subsequent restarts;
+existing administrators are never recreated or reset.
 
 ## Fly.io
 
@@ -164,8 +176,8 @@ fly secrets set LUMEN_BOOTSTRAP_ADMIN_USERNAME="admin"
 fly secrets set LUMEN_BOOTSTRAP_ADMIN_PASSWORD="<one-time-strong-password>"
 fly deploy
 fly open
-# After the first successful start:
-fly secrets unset LUMEN_BOOTSTRAP_ADMIN_PASSWORD
+# After durable provisioning, unset ALL one-time bootstrap variables together:
+fly secrets unset LUMEN_BOOTSTRAP_ADMIN_USERNAME LUMEN_BOOTSTRAP_ADMIN_PASSWORD
 ```
 
 For private access without a public URL, remove the `[http_service]` block from
@@ -185,7 +197,9 @@ Then open `http://127.0.0.1:8501`.
 4. Set `LUMEN_DATABASE_URL`, `LUMEN_OUTPUT_DIR`, `LUMEN_AUTH_ENABLED=1`,
    `LUMEN_AUTH_SECRET`, the one-time `LUMEN_BOOTSTRAP_ADMIN_USERNAME` and
    `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` (or `_FILE`), `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`,
-   and `MAX_UPLOAD_MB`. Remove the bootstrap password after the first start.
+   and `MAX_UPLOAD_MB`. After durable provisioning, remove **all**
+   `LUMEN_BOOTSTRAP_ADMIN_*` variables together (`_USERNAME`, `_PASSWORD`,
+   `_PASSWORD_FILE`, `_EMAIL`, `_DISPLAY_NAME`).
 5. Generate a domain.
 
 Railway injects `PORT`; the entrypoint uses it.

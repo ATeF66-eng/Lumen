@@ -656,7 +656,9 @@ class Repository:
         except (DuplicateRunError, StorageError):
             raise
         except SQLAlchemyError as exc:
-            raise StorageError(f"cannot persist run {manifest.run_id}: {exc}") from exc
+            raise StorageError(
+                f"cannot persist run {manifest.run_id} ({type(exc).__name__})"
+            ) from None
 
     def live_run_key(self, run_id: str) -> str | None:
         with self._database.session() as session:

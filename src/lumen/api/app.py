@@ -8,7 +8,8 @@ import uuid
 from datetime import date as date_type
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from lumen import __version__
@@ -87,6 +88,17 @@ from lumen.storage.db import Database
 logger = logging.getLogger(__name__)
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_TOKEN_SHAPED_REQUEST_ID_RE = re.compile(r"(?:lmn1\.|lmn_k_)", re.IGNORECASE)
+
+
+def _safe_request_id(raw_value: str) -> str:
+    candidate = raw_value.strip()
+    if (
+        _SAFE_REQUEST_ID_RE.fullmatch(candidate)
+        and not _TOKEN_SHAPED_REQUEST_ID_RE.search(candidate)
+    ):
+        return candidate
+    return uuid.uuid4().hex[:16]
 
 
 def _to_user_response(user: UserRecord) -> UserResponse:
@@ -229,12 +241,24 @@ def create_app(
 
     @app.middleware("http")
     async def _request_id_middleware(request: Request, call_next: object) -> Response:
-        raw_id = request.headers.get("X-Request-ID", "").strip()
-        req_id = raw_id if _SAFE_REQUEST_ID_RE.fullmatch(raw_id) else uuid.uuid4().hex[:16]
+        req_id = _safe_request_id(request.headers.get("X-Request-ID", ""))
         request.state.request_id = req_id
-        response: Response = await call_next(request)  # type: ignore[operator]
+        try:
+            response: Response = await call_next(request)  # type: ignore[operator]
+        except Exception as exc:
+            logger.error("request failed request_id=%s error_type=%s", req_id, type(exc).__name__)
+            response = JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
         response.headers["X-Request-ID"] = req_id
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # A missing field can put the entire request body, including passwords, in input.
+        errors = [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
@@ -583,12 +607,13 @@ def create_app(
     ) -> PurgeResponse:
         repo: Repository = request.app.state.repository
         auth_service: AuthService = request.app.state.auth_service
-        shared_db = (
-            ctx.is_authenticated
-            and not body.dry_run
-            and auth_service._database is repo.database
-        )
-        if ctx.is_authenticated and not body.dry_run and auth_service.read_only:
+        audit_required = ctx.is_authenticated and not body.dry_run
+        if audit_required and auth_service._database is not repo.database:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="retention purge requires shared operational and security-audit database",
+            )
+        if audit_required and auth_service.read_only:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="security audit log is read-only; refusing retention purge",
@@ -613,27 +638,13 @@ def create_app(
                 body.older_than_days,
                 dry_run=body.dry_run,
                 actor=ctx.actor_label,
-                session_hook=_audit_hook if shared_db else None,
+                session_hook=_audit_hook if audit_required else None,
             )
         except SecurityAuditError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
             ) from exc
-        if ctx.is_authenticated and not body.dry_run and not shared_db:
-            auth_service.record_audit_event(
-                actor=ctx,
-                action="admin.retention_purge",
-                outcome="success",
-                target_type="repository",
-                target_id="events",
-                metadata={
-                    "older_than_days": body.older_than_days,
-                    "events_purged": result.events,
-                    "clips_purged": result.clips,
-                },
-                fail_closed=True,
-            )
         return PurgeResponse(
             dry_run=result.dry_run,
             older_than_days=body.older_than_days,

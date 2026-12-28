@@ -193,19 +193,22 @@ def test_browser_live_grant_with_unavailable_upstream_keeps_canvas_hidden():
 
 
 @pytest.mark.parametrize(
-    ("enabled", "url", "token", "message"),
+    ("external_transfer", "enabled", "url", "token", "message"),
     [
-        (False, "", None, "disabled"),
-        (True, "", "test-token", "worker address"),
-        (True, "http://worker/video", None, "worker credential"),
-        (True, "", None, "worker address and worker credential"),
+        (False, False, "", None, "disabled"),
+        (False, True, "http://worker/video", "test-token", "disabled"),
+        (True, True, "", "test-token", "worker address"),
+        (True, True, "http://worker/video", None, "worker credential"),
+        (True, True, "", None, "worker address and worker credential"),
     ],
 )
-def test_unconfigured_live_camera_has_an_explicit_status(monkeypatch, enabled, url, token, message):
+def test_unconfigured_live_camera_has_an_explicit_status(
+    monkeypatch, external_transfer, enabled, url, token, message,
+):
     settings = Settings(
         _env_file=None,
         demo_mode="normal",
-        development_external_transfer=enabled,
+        development_external_transfer=external_transfer,
         dashboard_live_stream_enabled=enabled,
         live_stream_upstream_url=url,
         live_stream_upstream_token=token,

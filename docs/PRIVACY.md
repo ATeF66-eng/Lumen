@@ -113,10 +113,17 @@ service, `api.groq.com` by default:
   state, dismissal reason, and the rule's explanation;
 - training counts and results, and the user's role.
 
-It never sends video, pictures, review notes, file names, worker names, or worker IDs. Registered
-names are replaced before sending, but a nickname, a part of a name, or another personal detail typed
-into the chat is sent. Camera and zone names are sent, so do not put personal names in them. The chat
-stays in the browser session and is not stored by Lumen.
+Structured assistant tool payloads omit video, pictures, review notes, file names, worker names, and
+worker IDs. When external transfer is explicitly unlocked in local development (still blocked by
+default in `production`/`container`/`public` pending `D10`), `_hide_names()` in
+`src/lumen/dashboard/assistant.py` replaces registered worker names (length ≥ 2) with `[worker]` and
+registered `worker_id` / `employee_number` identifiers (length ≥ 2) with `[worker-id]` in user-typed
+chat messages and recent history before sending (longest match first, case-insensitive word
+boundaries). This is defense-in-depth, not a guarantee against free-text PII: it does **not** redact
+bare integer printed tag codes, nicknames, partial names, or arbitrary personal details typed into
+the chat.
+Camera and zone names are sent, so do not put personal names in them. The chat stays in the browser
+session and is not stored by Lumen.
 
 Groq stated in December 2026 that it does not keep requests by default, except for up to 30 days when
 it investigates reliability or abuse. Check the current terms, and tell workers, before site use. Some

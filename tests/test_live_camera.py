@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import subprocess
 from argparse import ArgumentTypeError
 from base64 import b64encode
@@ -12,12 +13,14 @@ from threading import Event as ThreadEvent
 from threading import Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import cv2
 import httpx2 as httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.applications import Starlette
 from streamlit.testing.v1 import AppTest
 
@@ -156,6 +159,21 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     }).status_code == 422
     assert repository.get_run(run_id).manifest.status == RunStatus.RUNNING
 
+    # Repeat start to exercise the duplicate-run lookups as well as the initial save.
+    for endpoint, method, request_body, error_type in (
+        (start, "save_run", body, StorageError),
+        (start, "get_run", body, SQLAlchemyError),
+        (start, "live_run_key", body, StorageError),
+        (events, "live_run_key", {}, SQLAlchemyError),
+        (finish, "finish_live_run", {**body, "status": "completed"}, StorageError),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(repository, method, Mock(side_effect=error_type("sentinel_db")))
+            response = client.put(endpoint, headers=headers, json=request_body)
+        assert response.status_code == 503
+        assert response.json() == {"detail": "live event persistence unavailable"}
+        assert response.headers["X-Request-ID"]
+
     clip = f"clips/{event_id}.mp4"
     keyframe = f"keyframes/{event_id}_start.jpg"
     image = np.zeros((32, 48, 3), np.uint8)
@@ -190,8 +208,9 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     })
     assert response.status_code == 422
     assert response.json() == {"detail": "invalid live event or evidence content"}
-    broken["files"] = {**payload["files"], keyframe: "aW52YWxpZA=="}
-    assert client.put(events, headers=headers, json=broken).status_code == 422
+    for invalid_jpeg in (b"invalid", b"invalid\xff\xd9"):
+        broken["files"] = {**payload["files"], keyframe: b64encode(invalid_jpeg).decode()}
+        assert client.put(events, headers=headers, json=broken).status_code == 422
     broken["event"] = {**payload["event"], "evidence": {"clip_path": "../bad.mp4"}}
     assert client.put(events, headers=headers, json=broken).status_code == 422
     broken["event"] = {**payload["event"], "model_info": [model.model_copy(
@@ -210,24 +229,60 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         }).status_code in {409, 422}
 
     run_subprocess = subprocess.run
-    for tool in ("ffprobe", "ffmpeg"):
+    for tool, error, status_code in (
+        ("ffprobe", FileNotFoundError(2, "internal launch diagnostic", "/internal/bin/ffprobe"), 503),
+        ("ffmpeg", FileNotFoundError(2, "internal launch diagnostic", "/internal/bin/ffmpeg"), 503),
+        ("ffprobe", subprocess.TimeoutExpired("ffprobe", 5), 503),
+        ("ffmpeg", subprocess.TimeoutExpired("ffmpeg", 12), 503),
+        ("ffmpeg", subprocess.CalledProcessError(1, "ffmpeg"), 422),
+    ):
         intercepted: list[str] = []
 
-        def missing_binary(args, *, missing=tool, seen=intercepted, **kwargs):
-            if args[0] == missing:
+        def fail_binary(args, *, binary=tool, failure=error, seen=intercepted, **kwargs):
+            if args[0] == binary:
                 seen.append(args[0])
-                raise FileNotFoundError(2, "internal launch diagnostic", f"/internal/bin/{missing}")
+                raise failure
             return run_subprocess(args, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(subprocess, "run", missing_binary)
+            patch.setattr(subprocess, "run", fail_binary)
             response = client.put(events, headers=headers, json=payload)
         assert intercepted == [tool]
-        assert response.status_code == 503
-        assert response.json() == {"detail": "live evidence validation unavailable"}
+        assert response.status_code == status_code
+        detail = (
+            "live evidence validation unavailable" if status_code == 503
+            else "invalid live event or evidence content"
+        )
+        assert response.json() == {"detail": detail}
         assert repository.get_event(event_id) is None
         with repository.database.session() as session:
             assert session.get(LiveEventReceiptRow, event_id) is None
+        assert not (settings.output_dir / run_id / clip).exists()
+
+    for stdout in (
+        b'null',
+        b'{"streams":null,"format":{}}',
+        b'{"streams":[null],"format":{}}',
+        b'{"streams":[{}],"format":null}',
+        b'{"streams":[{"width":null}],"format":{}}',
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", Mock(return_value=SimpleNamespace(stdout=stdout)))
+            response = client.put(events, headers=headers, json=payload)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "invalid live event or evidence content"}
+
+    for operation, failure in (
+        ("lumen.api.live.TemporaryDirectory", PermissionError("sentinel_directory")),
+        ("pathlib.Path.write_bytes", OSError(errno.ENOSPC, "sentinel_disk")),
+        ("pathlib.Path.replace", PermissionError("sentinel_publish")),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(operation, Mock(side_effect=failure))
+            response = client.put(events, headers=headers, json=payload)
+        assert response.status_code == 503
+        assert response.json() == {"detail": "live evidence storage unavailable"}
+        assert repository.get_event(event_id) is None
         assert not (settings.output_dir / run_id / clip).exists()
 
     def fail(event, output_dir, key_id, digest, publish):

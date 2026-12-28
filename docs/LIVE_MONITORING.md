@@ -45,6 +45,13 @@ which enables head blur.
 
 5. To persist runs and evidence in unlocked `local` lab testing, set `LUMEN_LIVE_INGESTION_ENABLED=true` on the API and worker, set `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1` on the worker, pass the authenticated HTTPS origin with `--api-url`, and supply a scoped user API key through `LUMEN_LIVE_WORKER_API_KEY`. Issue that key to a dedicated service user with only `runs:write`. On the API, set `LUMEN_LIVE_WORKER_CAMERA_KEYS` to a JSON object mapping each authorized key ID to its camera ID (mapped keys are restricted exclusively to `/live/*` and denied elsewhere with `403`; on mounted `/live/*` routes, auth and worker-key checks run before `404` privacy/ingestion checks). Use `--api-ca` for a privately issued HTTPS certificate. SIGINT closes the segment and releases the camera.
 
+### Live ingestion HTTP status codes (`/live/runs/{id}/start`, `/events`, `/finish`)
+
+- `401` / `403` / `404`: Missing/invalid credentials (`401`), unauthorized or non-mapped worker key (`403`), or unmounted router / `privacy_locked` / live ingestion disabled (`404`).
+- `408` / `413` / `409`: Body read timeout (`408`), payload over size limit (`413`: 2 MiB manifest, 32 MiB event), or symlinked/conflicting run ID or worker key (`409`).
+- `422`: Invalid run ID, manifest, event schema, unsupported MP4/JPEG, or invalid/corrupt media content.
+- `503` (transient/infrastructure unavailability, distinct from `422`): Returned on `/live/runs/{id}/events` for missing or unavailable `ffprobe`/`ffmpeg`, validation `subprocess.TimeoutExpired`, staging/storage `OSError`, and a busy validation concurrency slot (`_upload_slots`, capacity 2), and on `/start`, `/events`, and `/finish` (including ownership lookups) for database persistence unavailability (`SQLAlchemyError`/`StorageError`).
+
 For a controlled live rate trial, add `--live-target-fps 6`, `--live-target-fps 10`, or `--live-target-fps 12` to the worker command. Restart the worker without the flag to return to the rate in its YAML profile. Use the same camera profile and weights throughout a comparison.
 
 Engine candidates start pending human review. Camera context and rule settings determine which candidates can be emitted. Calibrate zone polygons at the native capture resolution before enabling zone rules. The worker keeps pending deliveries in a per-device spool next to the configured weights directory and resumes them after a restart.

@@ -236,14 +236,44 @@ class Assistant:
         )
 
     def _hide_names(self, text: str) -> str:
-        """Replace registered names, so a typed name does not leave this computer."""
-        for worker in self._repository.workers.list():
-            if len(worker.name.strip()) > 2:
-                text = re.sub(
-                    rf"(?<!\w){re.escape(worker.name.strip())}(?!\w)", "[worker]", text,
-                    flags=re.IGNORECASE,
-                )
-        return text
+        """Replace registered names and identifiers so they do not leave this computer."""
+        workers = self._repository.workers.list()
+        entries: dict[str, tuple[str, str]] = {}
+        for worker in workers:
+            for value in (
+                worker.worker_id.strip(),
+                (worker.employee_number or "").strip(),
+            ):
+                if len(value) >= 2:
+                    entries[value.casefold()] = (value, "[worker-id]")
+        for worker in workers:
+            name = worker.name.strip()
+            if len(name) >= 2:
+                entries[name.casefold()] = (name, "[worker]")
+        if not entries:
+            return text
+        # Build regex from original tokens (not casefold()) so characters like "İ" and "ß"
+        # match under re.IGNORECASE, and match names + IDs longest-first in one pass.
+        # Add both raw and lowered forms in lookup to prevent KeyError on Unicode case pairs.
+        lookup: dict[str, str] = {}
+        raw_tokens: list[str] = []
+        for folded, (raw, replacement) in entries.items():
+            raw_tokens.append(raw)
+            lookup[folded] = replacement
+            lookup[raw.lower()] = replacement
+        pattern = re.compile(
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(token) for token in sorted(set(raw_tokens), key=len, reverse=True))
+            + r")(?!\w)",
+            flags=re.IGNORECASE,
+        )
+        return pattern.sub(
+            lambda match: lookup.get(
+                match.group(0).casefold(),
+                lookup.get(match.group(0).lower(), "[worker]"),
+            ),
+            text,
+        )
 
     def _run_tool(self, call: dict[str, Any]) -> str:
         try:

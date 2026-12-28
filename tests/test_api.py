@@ -10,10 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lumen.api import create_app
+from lumen.auth import AuthService
 from lumen.config import Settings, get_settings
 from lumen.demo import run_demo
 from lumen.schemas import EventType, ReviewStatus, RunStatus
-from lumen.storage import Repository
+from lumen.storage import Database, Repository
 from lumen.storage.models import ClipRow
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
@@ -77,9 +78,100 @@ def test_health_reports_database_failure(
         raise RuntimeError("database is down")
 
     monkeypatch.setattr(repository, "ping", fail)
-    response = client.get("/health")
+    response = client.get("/health", headers={"X-Request-ID": "check-503"})
     assert response.status_code == 503
+    assert response.headers["X-Request-ID"] == "check-503"
     assert "database unavailable" in response.json()["detail"]
+
+
+def test_password_validation_errors_exclude_input_and_context(
+    repository: Repository, tmp_path: Path,
+) -> None:
+    settings = Settings(
+        demo_mode="normal", database_url=repository.database_url, output_dir=tmp_path / "outputs",
+        auth_enabled=True, auth_secret="test-signing-secret-with-enough-characters",
+    )
+    auth = AuthService(repository.database, settings)
+    auth.bootstrap_admin(username="admin", password="AdminPassword!123")
+    client = TestClient(create_app(settings=settings, repository=repository, auth_service=auth))
+    token = auth.authenticate_password(
+        identifier="admin", password="AdminPassword!123", auth_method="api_bearer",
+    ).token
+    for path, body, field in (
+        ("/auth/login", {"password": "sentinel"}, "username"),
+        ("/auth/login", {"username": "admin", "password": "sentinel" * 130}, "password"),
+        ("/admin/users", {"username": "newuser", "password": "sentinel"}, "password"),
+        ("/auth/password", {"current_password": "sentinel", "new_password": "sentinel"}, "new_password"),
+    ):
+        response = client.post(path, json=body, headers={
+            "X-Request-ID": "check-422", "Authorization": f"Bearer {token}",
+        })
+        assert response.status_code == 422
+        assert response.headers["X-Request-ID"] == "check-422"
+        assert "sentinel" not in response.text
+        error, = response.json()["detail"]
+        assert set(error) == {"loc", "msg", "type"}
+        assert error["loc"] == ["body", field]
+
+
+def test_unhandled_error_preserves_request_id_and_hides_details(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = build_client(repository, tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("sentinel_driver_detail")
+
+    monkeypatch.setattr(repository, "list_events", fail)
+    response = client.get("/events", headers={"X-Request-ID": "check-500"})
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == "check-500"
+    assert response.json() == {"detail": "Internal Server Error"}
+    assert "sentinel_driver_detail" not in caplog.text
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_authenticated_purge_requires_shared_audit_database(
+    repository: Repository, tmp_path: Path, shared: bool,
+) -> None:
+    clip = "clips/event-1.mp4"
+    run_dir = tmp_path / "run-1"
+    seed_run(repository, run_dir, [make_event(clip_path=clip)])
+    audit_db = repository.database if shared else Database(f"sqlite:///{tmp_path / 'audit.db'}")
+    try:
+        audit_db.create_all()
+        settings = Settings(
+            demo_mode="normal", database_url=repository.database_url,
+            auth_database_url=audit_db.database_url, admin_api_key="admin-key",
+            output_dir=tmp_path / "outputs",
+        )
+        auth = AuthService(audit_db, settings)
+        client = TestClient(create_app(settings=settings, repository=repository, auth_service=auth))
+        headers = {"X-API-Key": "admin-key"}
+        preview = client.post(
+            "/retention/purge", headers=headers, json={"older_than_days": 0, "dry_run": True},
+        )
+        assert preview.status_code == 200
+        assert preview.json()["events"] == 1
+        response = client.post(
+            "/retention/purge", headers=headers, json={"older_than_days": 0, "dry_run": False},
+        )
+        if shared:
+            assert response.status_code == 200
+            assert repository.get_event("event-1") is None
+            assert len(auth.audit.list_events(action="admin.retention_purge")) == 1
+        else:
+            assert response.status_code == 503
+            assert response.json() == {
+                "detail": "retention purge requires shared operational and security-audit database",
+            }
+            assert repository.get_event("event-1") is not None
+            assert (run_dir / clip).is_file()
+            assert not auth.audit.list_events(action="admin.retention_purge")
+    finally:
+        if not shared:
+            audit_db.dispose()
 
 
 def test_api_key_protects_data_endpoints_but_not_health(
@@ -533,3 +625,33 @@ def test_blank_api_key_does_not_enable_or_authenticate(
     )
     assert constructed.has_auth_configured is False
     assert _resolve_key(constructed, "   ") is None
+
+
+def test_token_shaped_request_id_is_replaced_before_logging_or_returning(
+    repository: Repository,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sentinel_key = "lmn_k_" + "a" * 52
+    app = create_app(
+        settings=Settings(
+            demo_mode="normal",
+            database_url=repository.database_url,
+            output_dir=tmp_path / "outputs",
+            allow_insecure_local_api=True,
+        ),
+        repository=repository,
+    )
+
+    @app.get("/boom-test")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("boom")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    for candidate in (sentinel_key, f"req-{sentinel_key}"):
+        with caplog.at_level("ERROR"):
+            response = client.get("/boom-test", headers={"X-Request-ID": candidate})
+        assert response.status_code == 500
+        assert response.headers["X-Request-ID"] != candidate
+        assert sentinel_key not in response.headers["X-Request-ID"]
+        assert sentinel_key not in caplog.text

@@ -8,6 +8,7 @@ from typing import Annotated, NoReturn
 
 import typer
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from lumen.auth.context import AuthContext
 from lumen.auth.passwords import PasswordPolicyError
@@ -573,12 +574,12 @@ def db_migrate_cmd() -> None:
         )
     try:
         db = Database(settings.effective_database_url)
-    except StorageError as exc:
-        _fail(str(exc))
-    try:
-        applied = apply_migrations(db.engine)
-    finally:
-        db.dispose()
+        try:
+            applied = apply_migrations(db.engine)
+        finally:
+            db.dispose()
+    except (SQLAlchemyError, StorageError) as exc:
+        _fail(f"database migration failed ({type(exc).__name__})")
     if applied:
         typer.echo("Applied migrations: " + ", ".join(applied))
     else:
@@ -591,11 +592,11 @@ def db_status_cmd() -> None:
     settings = _load_settings()
     try:
         db = Database(settings.effective_database_url, read_only=settings.is_public_demo)
-    except StorageError as exc:
-        _fail(str(exc))
-    try:
-        status_info = get_migration_status(db.engine)
-    finally:
-        db.dispose()
+        try:
+            status_info = get_migration_status(db.engine)
+        finally:
+            db.dispose()
+    except (SQLAlchemyError, StorageError) as exc:
+        _fail(f"database status check failed ({type(exc).__name__})")
     typer.echo("Applied: " + (", ".join(status_info.applied) if status_info.applied else "none"))
     typer.echo("Pending: " + (", ".join(status_info.pending) if status_info.pending else "none"))

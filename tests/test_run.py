@@ -860,6 +860,47 @@ def test_failed_run_writes_failed_manifest(
     assert "peak_rss_mb" in payload
 
 
+def test_save_run_error_is_redacted_in_failed_manifest(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    loaded = load_config(config_path)
+    loaded.config.output.write_db = True
+    sentinel = "SUPER_SECRET_DB_PASSWORD_SENTINEL"
+
+    class FailingRepository:
+        read_only = False
+
+        def initialize(self) -> None:
+            pass
+
+        def save_run(self, *args: object, **kwargs: object) -> None:
+            raise OperationalError(
+                "INSERT INTO runs ...",
+                {"password": sentinel},
+                Exception(f"FATAL: authentication failed for {sentinel}"),
+            )
+
+    with pytest.raises(OperationalError):
+        run_ingestion(
+            video_path=synthetic_video,
+            camera_id="cam01",
+            loaded_config=loaded,
+            output_dir=tmp_path / "db-failed",
+            probe_container=False,
+            repository=FailingRepository(),  # type: ignore[arg-type]
+        )
+
+    manifest_text = (tmp_path / "db-failed" / "manifest.json").read_text(encoding="utf-8")
+    assert sentinel not in manifest_text
+    payload = json.loads(manifest_text)
+    assert payload["status"] == "failed"
+    assert payload["error"] == "persistence failed (OperationalError)"
+
+
 def test_pipeline_persists_stitched_from_on_merged_detections(
     synthetic_video: Path,
     config_payload: dict[str, object],

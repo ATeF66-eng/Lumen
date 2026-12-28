@@ -6,7 +6,8 @@
 FROM python:3.11-slim AS runtime
 
 # Pre-download the default detector weights at build time. Set to 0 for an
-# offline build; the first run will then download them at runtime.
+# offline build; under privacy_locked, runtime downloads are blocked and
+# locally staged weights are required for enabled YOLO stages.
 ARG PRELOAD_MODELS=1
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

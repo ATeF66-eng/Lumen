@@ -7,8 +7,9 @@
 #   fly secrets set LUMEN_AUTH_SECRET="<at-least-32-random-characters>"
 #   fly secrets set LUMEN_BOOTSTRAP_ADMIN_USERNAME="admin"
 #   fly secrets set LUMEN_BOOTSTRAP_ADMIN_PASSWORD="<one-time-strong-password>"
-# Remove or unset the bootstrap password secret after the first successful start;
-# the administrator is never recreated or reset.
+# Remove or unset ALL bootstrap secrets (username, password, etc.) together
+# after the first successful start; leaving only the username fails startup.
+# The administrator is never recreated or reset.
 
 app = "lumen-dashboard"
 primary_region = "iad"
