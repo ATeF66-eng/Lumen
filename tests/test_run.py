@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from lumen.config import ConfigError, TrackStitchingConfig, get_settings, load_config
+from lumen.logging import JsonFormatter
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.perception.stitching import TrackStitcher
 from lumen.pipeline.run import run_ingestion
@@ -31,6 +32,7 @@ from lumen.schemas import (
     RunStatus,
     TimestampSource,
 )
+from lumen.storage import Repository
 
 
 def read_frames(path: Path) -> list[FrameResult]:
@@ -156,6 +158,42 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert [model.name for model in manifest.models] == ["fake-detector", "fake-tracker"]
     assert (result.output_dir / "config.yaml").exists()
     assert (result.output_dir / "manifest.json").exists()
+
+
+def test_run_persisted_json_log_omits_database_credentials(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        repository.database,
+        "database_url",
+        "postgresql://sentinel_user:sentinel_password@localhost/lumen?token=sentinel_token",
+    )
+    loaded = load_config(config_path)
+    loaded.config.output.write_db = True
+    with caplog.at_level(logging.INFO, logger="lumen.pipeline.run"):
+        result = run_ingestion(
+            video_path=synthetic_video,
+            camera_id="cam01",
+            loaded_config=loaded,
+            output_dir=tmp_path / "persisted",
+            run_id="run-persisted",
+            probe_container=False,
+            repository=repository,
+        )
+
+    assert repository.get_run("run-persisted") is not None
+    record, = (record for record in caplog.records if record.getMessage() == "run persisted")
+    rendered = JsonFormatter().format(record)
+    assert "sentinel" not in rendered
+    payload = json.loads(rendered)
+    assert "database_url" not in payload
+    assert payload["run_id"] == "run-persisted"
+    assert payload["events"] == result.event_count
 
 
 def test_pose_and_movement_features_are_written(

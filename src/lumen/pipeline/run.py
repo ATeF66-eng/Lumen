@@ -1332,7 +1332,6 @@ def run_ingestion(
                     extra={
                         "context": {
                             "run_id": run_id,
-                            "database_url": storage.database_url,
                             "events": len(closed_events),
                         }
                     },

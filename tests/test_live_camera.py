@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from argparse import ArgumentTypeError
 from base64 import b64encode
 from datetime import timedelta
@@ -34,6 +35,7 @@ from lumen.live_stream import CONTENT_TYPE, mjpeg_frames
 from lumen.live_worker import EventDelivery, _configuration, _live_target_fps
 from lumen.schemas import ModelInfo, ReviewStatus, RunStatus, TimestampSource
 from lumen.storage import StorageError
+from lumen.storage.models import LiveEventReceiptRow
 from tests.helpers import make_event, make_manifest
 
 
@@ -181,6 +183,13 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     }).status_code == 422
     broken = {**payload, "files": {**payload["files"], clip: "c29tZXRoaW5n"}}
     assert client.put(events, headers=headers, json=broken).status_code == 422
+    # A corrupt file with an MP4 signature reaches ffprobe and produces stderr.
+    corrupt_mp4 = b64encode(b"\x00\x00\x00\x14ftypisom").decode()
+    response = client.put(events, headers=headers, json={
+        **payload, "files": {**payload["files"], clip: corrupt_mp4},
+    })
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid live event or evidence content"}
     broken["files"] = {**payload["files"], keyframe: "aW52YWxpZA=="}
     assert client.put(events, headers=headers, json=broken).status_code == 422
     broken["event"] = {**payload["event"], "evidence": {"clip_path": "../bad.mp4"}}
@@ -199,6 +208,27 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert client.put(events, headers=headers, json={
             **payload, "event": {**payload["event"], field: value},
         }).status_code in {409, 422}
+
+    run_subprocess = subprocess.run
+    for tool in ("ffprobe", "ffmpeg"):
+        intercepted: list[str] = []
+
+        def missing_binary(args, *, missing=tool, seen=intercepted, **kwargs):
+            if args[0] == missing:
+                seen.append(args[0])
+                raise FileNotFoundError(2, "internal launch diagnostic", f"/internal/bin/{missing}")
+            return run_subprocess(args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", missing_binary)
+            response = client.put(events, headers=headers, json=payload)
+        assert intercepted == [tool]
+        assert response.status_code == 503
+        assert response.json() == {"detail": "live evidence validation unavailable"}
+        assert repository.get_event(event_id) is None
+        with repository.database.session() as session:
+            assert session.get(LiveEventReceiptRow, event_id) is None
+        assert not (settings.output_dir / run_id / clip).exists()
 
     def fail(event, output_dir, key_id, digest, publish):
         publish()

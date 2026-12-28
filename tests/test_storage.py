@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import sqlite3
+import traceback
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.engine import URL
 
 from lumen.schemas import EventType, MachineState, MachineStateRecord, ReviewStatus
 from lumen.storage import (
+    Database,
     DuplicateRunError,
     EventFilter,
     EventNotFoundError,
@@ -18,8 +22,171 @@ from lumen.storage import (
     Repository,
     StorageError,
 )
+from lumen.storage import db as storage_db
+from lumen.storage.db import redact_database_url
 from lumen.storage.models import AuditRow, ClipRow
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
+
+
+def test_redact_database_url_removes_user_info_and_query() -> None:
+    url = (
+        "postgresql+psycopg://sentinel_user:sentinel%40password@[::1]:5432/lumen"
+        "?sslmode=require&token=sentinel_token&password=sentinel_query_password"
+        "#sentinel_fragment"
+    )
+    assert redact_database_url(url) == "postgresql+psycopg://[::1]:5432/lumen"
+    assert redact_database_url("sqlite:////tmp/lumen.db?token=sentinel") == "sqlite:////tmp/lumen.db"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "sentinel_credentials_without_a_url",
+        "postgresql://user:sentinel_password@localhost:sentinel_port/lumen",
+        "postgresql://user:sentinel_password@[invalid-ip/lumen",
+        "postgresql://user:unescaped@sentinel_password@localhost/lumen",
+    ],
+)
+def test_redact_database_url_handles_malformed_urls(url: str) -> None:
+    assert redact_database_url(url) == "<invalid database URL>"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected", "secret"),
+    [
+        (
+            "postgresql://sentinel_user:sentinel_pass@localhost:5432/lumen;password=secret",
+            "postgresql://localhost:5432/lumen",
+            "secret",
+        ),
+        (
+            "mysql://sentinel_user:sentinel_pass@localhost:3306/lumen;pwd=secret",
+            "mysql://localhost:3306/lumen",
+            "secret",
+        ),
+        (
+            "mssql+pyodbc://sentinel_user:sentinel_pass@localhost:1433/lumen;PWD=sentinel",
+            "mssql+pyodbc://localhost:1433/lumen",
+            "sentinel",
+        ),
+        (
+            "sqlite:////tmp/lumen.db;mode=ro;password=secret",
+            "sqlite:////tmp/lumen.db",
+            "secret",
+        ),
+        (
+            "postgresql://sentinel_user:sentinel_pass@localhost/lumen%3Bpassword=secret",
+            "<invalid database URL>",
+            "secret",
+        ),
+        (
+            "postgresql://sentinel_user:sentinel_pass@localhost;password=secret/lumen",
+            "<invalid database URL>",
+            "secret",
+        ),
+    ],
+)
+def test_redact_database_url_hides_semicolon_parameters(
+    url: str, expected: str, secret: str
+) -> None:
+    redacted = redact_database_url(url)
+    assert redacted == expected
+    assert secret not in redacted
+    assert ";" not in redacted
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://user:sentinel_password@localhost/lumen\x00extra",
+        "postgresql://user:sentinel_password@localhost/lumen\x1b[31m",
+        "postgresql://user:sentinel_password@localhost/lumen\t",
+        "postgresql://user:sentinel_password@localhost/lumen\r\n",
+        "postgresql://user:sentinel_password@localhost/lumen\x7f",
+        "postgresql://user:sentinel_password@localhost/lumen\x9b31m",
+        "postgresql://user:sentinel_password@localhost/lumen%00secret",
+        "postgresql://user:sentinel_password@localhost/lumen%1b[31m",
+    ],
+)
+def test_redact_database_url_rejects_control_characters(url: str) -> None:
+    assert redact_database_url(url) == "<invalid database URL>"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        123,
+        b"postgresql://user:sentinel_password@localhost/lumen",
+        URL.create(
+            "postgresql",
+            username="sentinel_user",
+            password="sentinel_password",
+            host="localhost",
+            database="lumen",
+        ),
+        object(),
+    ],
+)
+def test_redact_database_url_rejects_non_string_inputs(value: object) -> None:
+    assert redact_database_url(value) == "<invalid database URL>"
+
+
+def test_redact_database_url_rejects_password_presence_mismatch(monkeypatch) -> None:
+    url = "postgresql://sentinel_user@localhost/lumen"
+    mismatched = URL.create(
+        "postgresql",
+        username="sentinel_user",
+        password="sentinel_password",
+        host="localhost",
+        database="lumen",
+    )
+    monkeypatch.setattr(storage_db, "make_url", lambda _: mismatched)
+    assert redact_database_url(url) == "<invalid database URL>"
+
+
+def test_database_open_error_redacts_url_and_drops_driver_error(monkeypatch) -> None:
+    url = "postgresql://sentinel_user:sentinel_password@localhost/lumen?token=sentinel_token"
+
+    def fail_engine(database_url, **kwargs):
+        raise RuntimeError(f"driver could not open {database_url}")
+
+    monkeypatch.setattr(storage_db, "create_engine", fail_engine)
+    with pytest.raises(StorageError) as error:
+        Database(url)
+    assert str(error.value) == "cannot open database postgresql://localhost/lumen (RuntimeError)"
+    assert error.value.__cause__ is None
+    assert error.value.__context__ is None
+    assert "sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+def test_database_open_error_for_malformed_url_is_safe() -> None:
+    url = "postgresql://user:sentinel_password@localhost:sentinel_port/lumen"
+    with pytest.raises(StorageError) as error:
+        Database(url)
+    assert str(error.value) == "cannot open database <invalid database URL> (ValueError)"
+    assert error.value.__cause__ is None
+    assert error.value.__context__ is None
+    assert "sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+def test_database_initialization_error_drops_driver_error(tmp_path: Path) -> None:
+    path = tmp_path / "startup.db"
+    url = f"sqlite:///{path}"
+
+    def fail_connection():
+        raise sqlite3.OperationalError(f"driver could not open {url}?token=sentinel_token")
+
+    database = Database(url, sqlite_creator=fail_connection)
+    try:
+        with pytest.raises(StorageError) as error:
+            database.create_all()
+        assert str(error.value) == f"cannot initialize database sqlite:///{path} (OperationalError)"
+        assert error.value.__cause__ is None
+        assert error.value.__context__ is None
+        assert "sentinel_token" not in "".join(traceback.format_exception(error.value))
+    finally:
+        database.dispose()
 
 
 def test_sqlite_uses_wal_and_enforces_foreign_keys(repository: Repository) -> None:

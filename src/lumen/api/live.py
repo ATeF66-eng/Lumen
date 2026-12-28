@@ -153,12 +153,15 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
         signature = file.read(12)[4:8]
     if signature != b"ftyp":
         raise ValueError("missing MP4 header")
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-         "-enable_drefs", "0", "-show_streams", "-show_format",
-         "-of", "json", str(path)],
-        capture_output=True, check=True, timeout=5,
-    )
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+             "-enable_drefs", "0", "-show_streams", "-show_format",
+             "-of", "json", str(path)],
+            capture_output=True, check=True, timeout=5,
+        )
+    except OSError:
+        raise HTTPException(503, "live evidence validation unavailable") from None
     data = json.loads(result.stdout)
     stream, = data["streams"]
     if (
@@ -168,12 +171,15 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
         or int(stream["nb_frames"]) != frame_count
     ):
         raise ValueError("unsupported MP4 video")
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
-         "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i",
-         str(path), "-f", "null", "-"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
+             "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i",
+             str(path), "-f", "null", "-"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12,
+        )
+    except OSError:
+        raise HTTPException(503, "live evidence validation unavailable") from None
 
 
 def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]:
