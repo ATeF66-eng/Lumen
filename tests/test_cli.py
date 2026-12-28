@@ -215,11 +215,11 @@ def test_run_ingestion_command(
 
 
 @pytest.mark.parametrize(
-    ("preset", "model", "imgsz", "target_fps"),
+    ("preset", "model", "imgsz", "target_fps", "tracker_backend"),
     [
-        ("fast", "yolo11n.pt", "640", "5.0"),
-        ("balanced", "yolo11s.pt", "960", "10.0"),
-        ("accurate", "yolo11m.pt", "1280", "10.0"),
+        ("fast", "yolo11n.pt", "640", "5.0", "bytetrack"),
+        ("balanced", "yolo11s.pt", "960", "10.0", "botsort"),
+        ("accurate", "yolo11m.pt", "1280", "10.0", "botsort"),
     ],
 )
 def test_run_with_preset_writes_effective_config(
@@ -231,7 +231,21 @@ def test_run_with_preset_writes_effective_config(
     model: str,
     imgsz: str,
     target_fps: str,
+    tracker_backend: str,
 ) -> None:
+    from lumen.perception.fake import FakeTracker
+    from lumen.perception.stitching import TrackStitcher
+
+    observed_trackers: list[str] = []
+
+    def _fake_build_tracker(tracker_config: Any) -> Any:
+        observed_trackers.append(tracker_config.backend)
+        tracker = FakeTracker()
+        if tracker_config.stitching.enabled:
+            return TrackStitcher(tracker, tracker_config.stitching)
+        return tracker
+
+    monkeypatch.setattr("lumen.pipeline.run.build_tracker", _fake_build_tracker)
     monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     get_settings.cache_clear()
     output_dir = tmp_path / f"preset-run-{preset}"
@@ -257,10 +271,12 @@ def test_run_with_preset_writes_effective_config(
     finally:
         get_settings.cache_clear()
     assert result.exit_code == 0, result.output
+    assert observed_trackers == [tracker_backend]
     effective = (output_dir / "config.yaml").read_text(encoding="utf-8")
     assert f"model: {model}" in effective
     assert f"imgsz: {imgsz}" in effective
     assert f"target_fps: {target_fps}" in effective
+    assert f"backend: {tracker_backend}" in effective
     assert "backend: fake" in effective
     assert "Effective Lumen configuration" in effective
 

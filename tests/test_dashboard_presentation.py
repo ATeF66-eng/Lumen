@@ -203,8 +203,12 @@ def test_browser_live_grant_with_unavailable_upstream_keeps_canvas_hidden():
 )
 def test_unconfigured_live_camera_has_an_explicit_status(monkeypatch, enabled, url, token, message):
     settings = Settings(
-        demo_mode="normal", dashboard_live_stream_enabled=enabled,
-        live_stream_upstream_url=url, live_stream_upstream_token=token,
+        _env_file=None,
+        demo_mode="normal",
+        development_external_transfer=enabled,
+        dashboard_live_stream_enabled=enabled,
+        live_stream_upstream_url=url,
+        live_stream_upstream_token=token,
     )
     monkeypatch.setattr(live_media, "get_settings", lambda: settings)
     dashboard = AppTest.from_string(

@@ -757,7 +757,9 @@ def test_dashboard_blocked_upload_replaces_stale_success_display(
             getvalue=synthetic_video.read_bytes,
         ),
     )
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_RAW_UPLOAD", "1")
     monkeypatch.delenv("LUMEN_DASHBOARD_PASSWORD", raising=False)
+    get_settings.cache_clear()
     app = AppTest.from_file(str(APP)).run(timeout=60)
     app.session_state["run_selector_selection"] = prior_id
     app.session_state["upload_run_last_run_id"] = prior_id

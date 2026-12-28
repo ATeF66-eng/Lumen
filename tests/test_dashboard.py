@@ -11,7 +11,9 @@ import pytest
 import yaml
 from streamlit.testing.v1 import AppTest
 
+from lumen.auth import AuthService
 from lumen.config import get_settings
+from lumen.dashboard.auth import clear_auth_context_cache
 from lumen.dashboard.data import (
     OVERVIEW_REVIEW_TARGET_KEY,
     RunLocationNames,
@@ -920,14 +922,48 @@ def test_dashboard_modules_have_no_kai_mock_or_plotly_and_use_navigation() -> No
 def test_analytics_exports_training_images_or_says_why_not(
     tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", "1")
+    monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+    monkeypatch.setenv(
+        "LUMEN_AUTH_SECRET",
+        "dashboard-analytics-export-test-secret-at-least-32-chars",
+    )
+    clear_auth_context_cache()
+    from lumen.dashboard.runtime import _open_repository
+
+    _open_repository.clear()
+    get_settings.cache_clear()
     try:
-        at, event_id, _ = _open_demo_dashboard(
-            tmp_path, repository, monkeypatch, page_path="app_pages/analytics_reports.py",
+        auth_service = AuthService(repository.database, get_settings())
+        admin = auth_service.bootstrap_admin(username="admin", password="AdminPassword!123")
+        run_demo(
+            config_path=DEMO_CONFIG,
+            output_dir=tmp_path / "demo",
+            repository=repository,
         )
+        events, total = repository.list_events()
+        assert total == 3
+        event_id = events[0].event_id
+
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at.text_input(key="lumen_auth_username_input").input("admin")
+        at.text_input(key="lumen_auth_password_input").input("AdminPassword!123")
+        at = at.button(key="lumen_auth_sign_in_btn").click().run(timeout=60)
+        at = at.switch_page("app_pages/analytics_reports.py").run(timeout=60)
         repository.review_event(event_id, ReviewStatus.CONFIRMED, note="Correct.")
         _element_with_key(at.button, "analytics_export_training").click().run(timeout=60)
         assert not at.exception
         assert not at.error
         assert any("no training images yet" in item.value for item in at.info)
+        audit_events = auth_service.audit.list_events(
+            action="reviews.export_requested", outcome="success",
+        )
+        assert len(audit_events) == 1
+        assert audit_events[0].actor_user_id == admin.user_id
     finally:
+        clear_auth_context_cache()
+        _open_repository.clear()
         get_settings.cache_clear()
