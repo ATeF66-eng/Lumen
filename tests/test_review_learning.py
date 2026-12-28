@@ -178,21 +178,49 @@ def test_only_a_better_model_can_be_used_and_undone(workspace: Path) -> None:
     assert model_in_use("phone") == configured
 
 
-def test_one_job_runs_at_a_time_and_only_that_job_is_stopped(workspace, monkeypatch) -> None:
+def test_one_job_runs_at_a_time_and_only_that_job_is_stopped(
+    workspace: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import subprocess
     import sys
 
-    real = subprocess.Popen
-    monkeypatch.setattr(
-        model_training.subprocess, "Popen",
-        lambda command, **options: real(
-            [sys.executable, "-c", "import time; time.sleep(60)"], **options
-        ),
+    from lumen.auth import AuthService
+    from lumen.auth.context import AuthContext
+    from lumen.auth.rbac import Role, permissions_for_role
+
+    monkeypatch.setenv("LUMEN_AUTH_SECRET", "test-signing-secret-with-at-least-32-chars")
+    get_settings.cache_clear()
+    auth_service = AuthService(repository.database, get_settings())
+    actor = AuthContext(
+        user_id="admin-1",
+        username="admin",
+        display_name="Admin",
+        role=Role.ADMIN,
+        permissions=permissions_for_role(Role.ADMIN),
+        auth_method="session",
+        actor_label="user:admin",
+        session_id="sess-1",
     )
-    job = start_training("phone")
+
+    real = subprocess.Popen
+
+    def fake_popen(command, **options):
+        job_dir = Path(command[command.index("--job") + 1])
+        model_name = command[command.index("--model") + 1]
+        stub = (
+            "import json, pathlib, time; "
+            f"pathlib.Path({str(job_dir / 'accepted.json')!r}).write_text("
+            f"json.dumps({{'accepted': True, 'model': {model_name!r}, 'actor_user_id': 'admin-1'}}), "
+            "encoding='utf-8'); "
+            "time.sleep(60)"
+        )
+        return real([sys.executable, "-c", stub], **options)
+
+    monkeypatch.setattr(model_training.subprocess, "Popen", fake_popen)
+    job = start_training("phone", actor=actor, auth_service=auth_service)
     assert running_job() == job
     with pytest.raises(ValueError, match="already training"):
-        start_training("ppe")
+        start_training("ppe", actor=actor, auth_service=auth_service)
     (job.folder / "data").mkdir()
     stop_training(job)
     stopped = read_job(job.folder)

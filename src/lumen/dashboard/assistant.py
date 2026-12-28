@@ -238,42 +238,43 @@ class Assistant:
     def _hide_names(self, text: str) -> str:
         """Replace registered names and identifiers so they do not leave this computer."""
         workers = self._repository.workers.list()
-        entries: dict[str, tuple[str, str]] = {}
+        replacements: dict[str, str] = {}
         for worker in workers:
             for value in (
                 worker.worker_id.strip(),
                 (worker.employee_number or "").strip(),
             ):
                 if len(value) >= 2:
-                    entries[value.casefold()] = (value, "[worker-id]")
+                    replacements[value] = "[worker-id]"
         for worker in workers:
             name = worker.name.strip()
             if len(name) >= 2:
-                entries[name.casefold()] = (name, "[worker]")
-        if not entries:
+                replacements[name] = "[worker]"
+        if not replacements:
             return text
-        # Build regex from original tokens (not casefold()) so characters like "İ" and "ß"
-        # match under re.IGNORECASE, and match names + IDs longest-first in one pass.
-        # Add both raw and lowered forms in lookup to prevent KeyError on Unicode case pairs.
-        lookup: dict[str, str] = {}
-        raw_tokens: list[str] = []
-        for folded, (raw, replacement) in entries.items():
-            raw_tokens.append(raw)
-            lookup[folded] = replacement
-            lookup[raw.lower()] = replacement
+        # Build regex from every distinct registered spelling (not casefold()) so
+        # colliding forms like "Groß" and "Gross" are both kept under re.IGNORECASE,
+        # matching names + IDs longest-first in one pass. Secondary lookup maps keep
+        # Unicode case variants from raising KeyError while exact lookup preserves tags.
+        lower_lookup = {token.lower(): tag for token, tag in replacements.items()}
+        fold_lookup = {token.casefold(): tag for token, tag in replacements.items()}
         pattern = re.compile(
             r"(?<!\w)(?:"
-            + "|".join(re.escape(token) for token in sorted(set(raw_tokens), key=len, reverse=True))
+            + "|".join(re.escape(token) for token in sorted(replacements, key=len, reverse=True))
             + r")(?!\w)",
             flags=re.IGNORECASE,
         )
-        return pattern.sub(
-            lambda match: lookup.get(
-                match.group(0).casefold(),
-                lookup.get(match.group(0).lower(), "[worker]"),
-            ),
-            text,
-        )
+
+        def _replace(match: re.Match[str]) -> str:
+            matched = match.group(0)
+            return (
+                replacements.get(matched)
+                or lower_lookup.get(matched.lower())
+                or fold_lookup.get(matched.casefold())
+                or "[worker]"
+            )
+
+        return pattern.sub(_replace, text)
 
     def _run_tool(self, call: dict[str, Any]) -> str:
         try:

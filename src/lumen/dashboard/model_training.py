@@ -6,20 +6,30 @@ run beside live detection. One job runs at a time. Everything stays on this comp
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import hmac
 import json
+import os
+import secrets
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 from time import sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
-from lumen.config import AppConfig, get_settings, load_config
+from lumen.auth.audit import sanitize_audit_text
+from lumen.auth.rbac import Permission
+from lumen.auth.tokens import hash_token
+from lumen.config import AppConfig, Settings, get_settings, load_config
 from lumen.dashboard.pipeline_config import (
     MODEL_REPLACEMENTS,
     WINDOWS_SAFETY_CONFIG,
@@ -29,6 +39,29 @@ from lumen.dashboard.pipeline_config import (
 from lumen.eval.review_learning import RECIPES, learn_from_reviews
 from lumen.schemas import utcnow
 from lumen.storage import Repository
+
+if TYPE_CHECKING:
+    from lumen.auth.context import AuthContext
+    from lumen.auth.service import AuthService
+
+TRAINING_JOB_TOKEN_ENV = "LUMEN_TRAINING_JOB_TOKEN"
+_JOB_AUTH_FILE = ".job_auth.json"
+_JOB_AUTH_CONSUMED_FILE = ".job_auth.consumed"
+_JOB_ACCEPTED_FILE = "accepted.json"
+_JOB_AUTH_VERSION = 1
+_JOB_AUTH_TTL_SECONDS = 60
+_EXPECTED_GRANT_KEYS = frozenset({
+    "version",
+    "token_sha256",
+    "job_dir",
+    "model",
+    "user_id",
+    "session_id",
+    "permission",
+    "issued_at",
+    "expires_at",
+    "sig",
+})
 
 _ROOT = Path(__file__).resolve().parents[3]
 _start_lock = Lock()
@@ -122,12 +155,252 @@ def running_job() -> Job | None:
     return next((job for job in latest_jobs().values() if job.running), None)
 
 
-def start_training(model: str) -> Job:
-    """Start one background job."""
-    if not get_settings().review_export_allowed:
+def _require_job_signing_secret(settings: Settings) -> str:
+    secret = settings.auth_secret
+    if secret is None:
+        raise PermissionError(
+            "LUMEN_AUTH_SECRET must be configured (at least 32 characters) "
+            "for training job authorization."
+        )
+    raw = secret.get_secret_value().strip()
+    if len(raw) < 32:
+        raise PermissionError("LUMEN_AUTH_SECRET must be at least 32 characters.")
+    return raw
+
+
+def _canonical_grant_bytes(claims: dict[str, Any]) -> bytes:
+    return json.dumps(claims, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _sign_job_grant(claims: dict[str, Any], secret: str) -> str:
+    return hmac.new(
+        secret.encode("utf-8"), _canonical_grant_bytes(claims), hashlib.sha256
+    ).hexdigest()
+
+
+def _write_exclusive_private_json(path: Path, payload: dict[str, Any]) -> None:
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _parse_utc_iso(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _require_training_actor(actor: AuthContext) -> None:
+    if (
+        not actor.is_authenticated
+        or actor.auth_method != "session"
+        or not actor.user_id
+        or not actor.session_id
+    ):
+        raise PermissionError("An authenticated named account session is required.")
+    if not actor.can(Permission.MODELS_MANAGE) or not actor.can(Permission.REVIEW_EXPORT):
+        raise PermissionError("Training requires models:manage and review:export permissions.")
+
+
+def issue_job_auth_grant(
+    folder: Path,
+    *,
+    model: str,
+    actor: AuthContext,
+    settings: Settings,
+    ttl_seconds: int = _JOB_AUTH_TTL_SECONDS,
+    now: datetime | None = None,
+) -> str:
+    """Atomically write a signed, single-use, job-bound grant and return its one-time token."""
+    secret = _require_job_signing_secret(settings)
+    _require_training_actor(actor)
+    if ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be positive.")
+    raw_token = secrets.token_urlsafe(32)
+    issued_at = (now or datetime.now(UTC)).astimezone(UTC)
+    expires_at = issued_at + timedelta(seconds=ttl_seconds)
+    claims: dict[str, Any] = {
+        "version": _JOB_AUTH_VERSION,
+        "token_sha256": hash_token(raw_token),
+        "job_dir": str(folder.resolve()),
+        "model": model,
+        "user_id": actor.user_id,
+        "session_id": actor.session_id,
+        "permission": Permission.REVIEW_EXPORT.value,
+        "issued_at": issued_at.isoformat(),
+        "expires_at": expires_at.isoformat(),
+    }
+    record = {**claims, "sig": _sign_job_grant(claims, secret)}
+    _write_exclusive_private_json(folder / _JOB_AUTH_FILE, record)
+    return raw_token
+
+
+def consume_job_auth_grant(
+    folder: Path,
+    *,
+    raw_token: str,
+    model: str,
+    settings: Settings,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Atomically consume and verify a job-bound grant, always removing the grant file."""
+    secret = _require_job_signing_secret(settings)
+    if not raw_token or not raw_token.strip():
+        raise PermissionError("Training job authorization token is empty.")
+    consumed_marker = folder / _JOB_AUTH_CONSUMED_FILE
+    grant_path = folder / _JOB_AUTH_FILE
+    try:
+        fd = os.open(consumed_marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise PermissionError("Training job authorization has already been used.") from exc
+    except OSError as exc:
+        raise PermissionError("Training job authorization folder is not accessible.") from exc
+    else:
+        os.close(fd)
+
+    try:
+        raw_text = grant_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PermissionError("Training job authorization grant is missing.") from exc
+    finally:
+        grant_path.unlink(missing_ok=True)
+
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        raise PermissionError("Training job authorization grant is malformed.") from exc
+    if not isinstance(data, dict) or set(data.keys()) != _EXPECTED_GRANT_KEYS:
+        raise PermissionError("Training job authorization grant is malformed.")
+
+    provided_sig = data.get("sig")
+    if not isinstance(provided_sig, str) or not provided_sig:
+        raise PermissionError("Training job authorization signature is missing.")
+    claims = {key: value for key, value in data.items() if key != "sig"}
+    expected_sig = _sign_job_grant(claims, secret)
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        raise PermissionError("Training job authorization signature is invalid.")
+
+    token_sha256 = claims.get("token_sha256")
+    if not isinstance(token_sha256, str) or not hmac.compare_digest(
+        hash_token(raw_token), token_sha256
+    ):
+        raise PermissionError("Training job authorization token does not match grant.")
+
+    version = claims.get("version")
+    if isinstance(version, bool) or version != _JOB_AUTH_VERSION:
+        raise PermissionError("Unsupported training job authorization version.")
+    if claims.get("permission") != Permission.REVIEW_EXPORT.value:
+        raise PermissionError("Training job authorization lacks required permission.")
+    if claims.get("model") != model:
+        raise PermissionError("Training job authorization does not match requested model.")
+    job_dir_claim = claims.get("job_dir")
+    if not isinstance(job_dir_claim, str) or not job_dir_claim:
+        raise PermissionError("Training job authorization is missing job directory.")
+    if Path(job_dir_claim).resolve() != folder.resolve():
+        raise PermissionError("Training job authorization does not match job directory.")
+
+    user_id = claims.get("user_id")
+    session_id = claims.get("session_id")
+    if (
+        not isinstance(user_id, str)
+        or not user_id
+        or not isinstance(session_id, str)
+        or not session_id
+    ):
+        raise PermissionError("Training job authorization is missing identity claims.")
+
+    issued_at = _parse_utc_iso(claims.get("issued_at"))
+    expires_at = _parse_utc_iso(claims.get("expires_at"))
+    if issued_at is None or expires_at is None or expires_at <= issued_at:
+        raise PermissionError("Training job authorization timestamps are invalid.")
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    if current < issued_at:
+        raise PermissionError("Training job authorization is not yet valid.")
+    if current >= expires_at:
+        raise PermissionError("Training job authorization has expired.")
+    return claims
+
+
+def write_job_accepted(folder: Path, *, model: str, actor: AuthContext) -> None:
+    """Atomically record that the worker verified authorization and accepted the job."""
+    _write_exclusive_private_json(folder / _JOB_ACCEPTED_FILE, {
+        "accepted": True,
+        "model": model,
+        "actor_user_id": actor.user_id,
+        "actor_label": actor.actor_label,
+    })
+
+
+def _accepted_by_worker(folder: Path, *, model: str, actor_user_id: str) -> bool:
+    accepted = _read(folder / _JOB_ACCEPTED_FILE)
+    return (
+        accepted.get("accepted") is True
+        and accepted.get("model") == model
+        and accepted.get("actor_user_id") == actor_user_id
+    )
+
+
+def _sanitized_log_tail(path: Path, *, redact: tuple[str, ...], max_chars: int = 400) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    for value in redact:
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    return sanitize_audit_text(text, max_length=max_chars) or ""
+
+
+def _terminate_popen(process: subprocess.Popen[Any]) -> None:
+    try:
+        parent = psutil.Process(process.pid)
+        family = [*parent.children(recursive=True), parent]
+        for item in family:
+            try:
+                item.kill()
+            except psutil.NoSuchProcess:
+                continue
+        psutil.wait_procs(family, timeout=5)
+    except psutil.Error:
+        try:
+            process.kill()
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def start_training(
+    model: str,
+    *,
+    actor: AuthContext,
+    auth_service: AuthService,
+    accept_timeout_s: float = 15.0,
+) -> Job:
+    """Start one background job bound to the initiating session and wait for acceptance."""
+    settings = get_settings()
+    if not settings.review_export_allowed:
         raise PermissionError("Training from reviews is disabled pending owner approval.")
     if model not in RECIPES:
         raise ValueError(f"unknown model: {model}")
+    _require_training_actor(actor)
+    if auth_service.read_only:
+        raise PermissionError("A writable security audit store is required.")
+    secret = _require_job_signing_secret(settings)
+    if accept_timeout_s <= 0:
+        raise ValueError("accept_timeout_s must be positive.")
+    assert actor.user_id is not None
+
     with _start_lock:
         if running_job() is not None:
             raise ValueError("Another model is already training.")
@@ -136,21 +409,57 @@ def start_training(model: str) -> Job:
         _write(folder / "status.json", {
             "model": model, "state": "running", "step": "Starting", "progress": 0.0,
         })
-        with (folder / "log.txt").open("w", encoding="utf-8") as log:
+        try:
+            raw_token = issue_job_auth_grant(folder, model=model, actor=actor, settings=settings)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        env = os.environ.copy()
+        env.pop("LUMEN_REVIEW_EXPORT_API_KEY", None)
+        env[TRAINING_JOB_TOKEN_ENV] = raw_token
+        log_path = folder / "log.txt"
+        with log_path.open("w", encoding="utf-8") as log:
             try:
                 process = subprocess.Popen(
                     [sys.executable, "-m", "lumen", "train-from-reviews", "--model", model,
                      "--job", str(folder)],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    env=env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except OSError as exc:
+                (folder / _JOB_AUTH_FILE).unlink(missing_ok=True)
                 shutil.rmtree(folder, ignore_errors=True)
                 raise ValueError("Could not start training.") from exc
-        _write(folder / "process.json", {
-            "pid": process.pid, "started": psutil.Process(process.pid).create_time(),
-        })
-        return read_job(folder)
+        with contextlib.suppress(psutil.NoSuchProcess):
+            _write(folder / "process.json", {
+                "pid": process.pid, "started": psutil.Process(process.pid).create_time(),
+            })
+
+        deadline = time.monotonic() + accept_timeout_s
+        while True:
+            if _accepted_by_worker(folder, model=model, actor_user_id=actor.user_id):
+                return read_job(folder)
+            if process.poll() is not None:
+                if _accepted_by_worker(folder, model=model, actor_user_id=actor.user_id):
+                    return read_job(folder)
+                (folder / _JOB_AUTH_FILE).unlink(missing_ok=True)
+                tail = _sanitized_log_tail(log_path, redact=(raw_token, secret))
+                shutil.rmtree(folder, ignore_errors=True)
+                message = (
+                    f"Training worker rejected the job: {tail}"
+                    if tail
+                    else "Training worker exited before accepting the job."
+                )
+                raise PermissionError(message)
+            if time.monotonic() >= deadline:
+                if _accepted_by_worker(folder, model=model, actor_user_id=actor.user_id):
+                    return read_job(folder)
+                _terminate_popen(process)
+                (folder / _JOB_AUTH_FILE).unlink(missing_ok=True)
+                shutil.rmtree(folder, ignore_errors=True)
+                raise RuntimeError("Training worker did not accept the job in time.")
+            sleep(0.05)
 
 
 def stop_training(job: Job) -> None:
@@ -291,6 +600,8 @@ def use_configured_model(model: str) -> None:
 
 
 __all__ = [
-    "Job", "latest_jobs", "model_in_use", "read_job", "run_job", "running_job",
+    "TRAINING_JOB_TOKEN_ENV", "Job", "consume_job_auth_grant", "issue_job_auth_grant",
+    "latest_jobs", "model_in_use", "read_job", "run_job", "running_job",
     "start_training", "stop_training", "use_configured_model", "use_model",
+    "write_job_accepted",
 ]

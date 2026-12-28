@@ -10,10 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lumen.api import create_app
+from lumen.api.app import _REDACTED_RUN_ERROR
 from lumen.auth import AuthService
 from lumen.config import Settings, get_settings
 from lumen.demo import run_demo
-from lumen.schemas import EventType, ReviewStatus, RunStatus
+from lumen.schemas import EventType, ReviewStatus, RunManifest, RunStatus
 from lumen.storage import Database, Repository
 from lumen.storage.models import ClipRow
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
@@ -655,3 +656,112 @@ def test_token_shaped_request_id_is_replaced_before_logging_or_returning(
         assert response.headers["X-Request-ID"] != candidate
         assert sentinel_key not in response.headers["X-Request-ID"]
         assert sentinel_key not in caplog.text
+
+
+@pytest.mark.parametrize("privacy_locked", [False, True])
+def test_list_runs_redacts_historical_manifest_errors_without_mutating_db(
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    privacy_locked: bool,
+) -> None:
+    monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "0" if privacy_locked else "1")
+    secret_user = "legacy-cam-user"
+    secret_password = "legacy-cam-password-sentinel"
+    secret_token = "sig-token-sentinel-987654"
+    secret_url = (
+        f"rtsp://{secret_user}:{secret_password}@cam.internal.example:554/stream1"
+        f"?token={secret_token}"
+    )
+    secret_error = (
+        f"psycopg.OperationalError: connection failed for {secret_url} "
+        "host=db.internal.example user=db_secret_user password=db_password_sentinel"
+    )
+    clean_video_path = "data/raw/clean.mp4"
+    running_error = "sqlite driver sentinel: password=running_err_secret"
+
+    failed_manifest = RunManifest.model_validate(
+        {
+            **make_manifest(
+                run_id="legacy-failed",
+                started_at=UTC_START,
+            ).model_dump(),
+            "status": RunStatus.FAILED,
+            "video_path": secret_url,
+            "error": secret_error,
+        }
+    )
+    running_with_error = RunManifest.model_validate(
+        {
+            **make_manifest(
+                run_id="running-with-error",
+                started_at=UTC_START + timedelta(minutes=1),
+            ).model_dump(),
+            "status": RunStatus.RUNNING,
+            "video_path": clean_video_path,
+            "error": running_error,
+        }
+    )
+    clean_manifest = make_manifest(
+        run_id="clean-completed",
+        started_at=UTC_START + timedelta(minutes=2),
+        status=RunStatus.COMPLETED,
+    ).model_copy(update={"video_path": clean_video_path, "error": None})
+
+    repository.save_run(failed_manifest, tmp_path / "legacy-failed")
+    repository.save_run(running_with_error, tmp_path / "running-with-error")
+    repository.save_run(clean_manifest, tmp_path / "clean-completed")
+
+    settings = Settings(
+        _env_file=None,
+        demo_mode="normal",
+        database_url=repository.database_url,
+        output_dir=tmp_path / "outputs",
+        deployment_profile="local",
+        allow_insecure_local_api=True,
+    )
+    assert settings.privacy_locked is privacy_locked
+    client = TestClient(
+        create_app(settings=settings, repository=repository),
+        client=("127.0.0.1", 50000),
+    )
+
+    response = client.get("/runs")
+    assert response.status_code == 200
+
+    for forbidden in (
+        secret_user,
+        secret_password,
+        secret_token,
+        secret_url,
+        "psycopg.OperationalError",
+        "db.internal.example",
+        "db_secret_user",
+        "db_password_sentinel",
+        "sqlite driver sentinel",
+        "running_err_secret",
+    ):
+        assert forbidden not in response.text
+
+    payload = response.json()
+    validated = {item["run_id"]: RunManifest.model_validate(item) for item in payload}
+    assert set(validated) == {"legacy-failed", "running-with-error", "clean-completed"}
+
+    assert validated["legacy-failed"].video_path == "stream://redacted"
+    assert validated["legacy-failed"].error == _REDACTED_RUN_ERROR
+
+    expected_clean_source = "recording://withheld" if privacy_locked else clean_video_path
+    assert validated["running-with-error"].video_path == expected_clean_source
+    assert validated["running-with-error"].error == _REDACTED_RUN_ERROR
+
+    assert validated["clean-completed"].video_path == expected_clean_source
+    assert validated["clean-completed"].error is None
+
+    stored_failed = repository.get_run("legacy-failed")
+    assert stored_failed is not None
+    assert stored_failed.manifest.video_path == secret_url
+    assert stored_failed.manifest.error == secret_error
+
+    stored_running_err = repository.get_run("running-with-error")
+    assert stored_running_err is not None
+    assert stored_running_err.manifest.error == running_error

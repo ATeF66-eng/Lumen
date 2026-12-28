@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -87,6 +87,15 @@ def _load_settings() -> Settings:
         return get_settings()
     except (ValidationError, ConfigError) as exc:
         _fail(f"Invalid configuration: {exc}")
+
+
+def _require_recorded_eval_allowed() -> Settings:
+    settings = _load_settings()
+    if settings.is_public_demo:
+        _fail("Recorded evaluation is disabled in public demonstration mode.")
+    if settings.privacy_locked:
+        _fail("Recorded evaluation is disabled pending owner approval.")
+    return settings
 
 
 def _repo_root() -> Path | None:
@@ -1213,6 +1222,7 @@ def eval_track_component(
     ] = None,
 ) -> None:
     """Track one component from a box prompt using a local SAM 2 checkpoint."""
+    _require_recorded_eval_allowed()
     try:
         frames = track_component(
             video,
@@ -1251,6 +1261,7 @@ def eval_track_panel(
     ] = False,
 ) -> None:
     """Track one detected panel from a workstation source region without a box prompt."""
+    _require_recorded_eval_allowed()
     try:
         frames = track_detected_panel(
             video,
@@ -1311,6 +1322,7 @@ def eval_work_pauses(
     review_dir: Annotated[Path | None, typer.Option("--review-dir", file_okay=False)] = None,
 ) -> None:
     """Detect and review visible work pauses at one fixed assembly workstation."""
+    _require_recorded_eval_allowed()
     try:
         if review_video is not None and review_video.suffix.lower() != ".mp4":
             raise ValueError("the review video path must end in .mp4")
@@ -1403,7 +1415,7 @@ def train_from_reviews(
     ] = None,
 ) -> None:
     """Train one model from reviewed events and compare it with the current one."""
-    from lumen.dashboard.model_training import run_job
+    from lumen.dashboard.model_training import TRAINING_JOB_TOKEN_ENV, run_job
     from lumen.eval.review_learning import RECIPES
 
     if model not in RECIPES:
@@ -1411,16 +1423,136 @@ def train_from_reviews(
     settings = _load_settings()
     if not settings.review_export_allowed:
         _fail("Training from reviews is disabled pending owner approval.")
-    _authorize_review_export(settings, action="reviews.training_export_requested")
+    if TRAINING_JOB_TOKEN_ENV in os.environ:
+        raw_token = os.environ.pop(TRAINING_JOB_TOKEN_ENV)
+        actor = _authorize_training_job(settings, model=model, job=job, raw_token=raw_token)
+    else:
+        actor = _authorize_review_export(settings, action="reviews.training_export_requested")
     repository = Repository.from_url(settings.effective_database_url)
     try:
         repository.initialize()
-        result = run_job(repository, model, job)
+        result = run_job(repository.scoped_to(actor.camera_scope), model, job)
     except (ConfigError, StorageError, ValueError, OSError, RuntimeError) as exc:
         _fail(str(exc))
     finally:
         repository.dispose()
     typer.echo(result.step)
+
+
+def _parse_session_timestamp(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _authorize_training_job(
+    settings: Settings,
+    *,
+    model: str,
+    job: Path | None,
+    raw_token: str,
+) -> AuthContext:
+    from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from lumen.auth.audit import add_security_audit_in_session
+    from lumen.auth.rbac import Role, permissions_for_role
+    from lumen.dashboard.model_training import consume_job_auth_grant, write_job_accepted
+    from lumen.storage.models import AuthSessionRow, CameraGrantRow, UserRow
+
+    if job is None:
+        _fail("Training job authorization requires --job.")
+    now = datetime.now(UTC)
+    try:
+        claims = consume_job_auth_grant(
+            job, raw_token=raw_token, model=model, settings=settings, now=now,
+        )
+        auth_db = Database(settings.effective_auth_database_url)
+        try:
+            with auth_db.session() as session:
+                user_row = session.get(UserRow, claims["user_id"])
+                if user_row is None or not user_row.is_active:
+                    raise PermissionError("Initiating user account is missing or disabled.")
+                sess_row = session.get(AuthSessionRow, claims["session_id"])
+                if sess_row is None or sess_row.user_id != user_row.user_id:
+                    raise PermissionError("Initiating session was not found.")
+                if sess_row.revoked_at is not None:
+                    raise PermissionError("Initiating session has been revoked.")
+                sess_expires = _parse_session_timestamp(sess_row.expires_at)
+                if sess_expires is None or sess_expires <= now:
+                    raise PermissionError("Initiating session has expired.")
+                last_seen = _parse_session_timestamp(sess_row.last_seen_at)
+                idle_limit = timedelta(seconds=settings.session_idle_timeout_seconds)
+                if last_seen is None or (last_seen + idle_limit) <= now:
+                    raise PermissionError("Initiating session expired due to inactivity.")
+                role = Role(user_row.role)
+                permissions = permissions_for_role(role)
+                if (
+                    Permission.MODELS_MANAGE not in permissions
+                    or Permission.REVIEW_EXPORT not in permissions
+                ):
+                    raise PermissionError(
+                        "Initiating account no longer has training and export permissions."
+                    )
+                camera_grants = (
+                    frozenset(
+                        session.scalars(
+                            select(CameraGrantRow.camera_id).where(
+                                CameraGrantRow.user_id == user_row.user_id
+                            )
+                        )
+                    )
+                    if role in {Role.REVIEWER, Role.RAW_CUSTODIAN}
+                    else frozenset()
+                )
+                actor = AuthContext(
+                    user_id=user_row.user_id,
+                    username=user_row.username,
+                    display_name=user_row.display_name,
+                    role=role,
+                    permissions=permissions,
+                    camera_grants=camera_grants,
+                    auth_method="session",
+                    actor_label=f"user:{user_row.username}",
+                    session_id=sess_row.session_id,
+                )
+            if auth_db.read_only:
+                raise SecurityAuditError("security audit log is read-only")
+            try:
+                with auth_db.session() as audit_session:
+                    for audit_action in (
+                        "reviews.training_export_requested",
+                        "model.training_started",
+                    ):
+                        add_security_audit_in_session(
+                            audit_session,
+                            actor_user_id=actor.user_id,
+                            actor_label=actor.actor_label,
+                            action=audit_action,
+                            outcome="success",
+                            target_type="model",
+                            target_id=model,
+                            request_id=actor.request_id,
+                            source_ip=actor.source_ip,
+                        )
+            except SQLAlchemyError as exc:
+                raise SecurityAuditError(
+                    f"security audit persistence failed ({type(exc).__name__})"
+                ) from None
+            write_job_accepted(job, model=model, actor=actor)
+            return actor
+        finally:
+            auth_db.dispose()
+    except (
+        AuthError, SecurityAuditError, StorageError, PermissionError, ValueError, OSError
+    ) as exc:
+        _fail(str(exc))
 
 
 def _authorize_review_export(settings: Settings, *, action: str) -> AuthContext:

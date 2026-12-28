@@ -49,24 +49,45 @@ def _apply(auth: AuthContext, action: str, model: str, change: Callable[[], Any]
         if action == "model.training_started":
             require_backend_permission(auth, Permission.REVIEW_EXPORT)
             audit = get_dashboard_auth_service()
-            if auth.auth_method != "session" or audit is None or audit.read_only:
+            if (
+                not auth.is_authenticated
+                or auth.auth_method != "session"
+                or not auth.user_id
+                or not auth.session_id
+                or audit is None
+                or audit.read_only
+            ):
                 raise PermissionError("A named account and writable security audit are required.")
-            audit.record_audit_event(
-                actor=auth, action="reviews.training_export_requested", outcome="success",
-                target_type="model", target_id=model, fail_closed=True,
-            )
         change()
-        service = get_dashboard_auth_service() if auth.is_authenticated else None
-        if service is not None and not service.read_only:
-            service.record_audit_event(
-                actor=auth, action=action, outcome="success", target_type="model",
-                target_id=model, fail_closed=False,
-            )
-    except (SecurityAuditError, PermissionError, ValueError, OSError) as exc:
+        # For model.training_started, the worker atomically commits both
+        # reviews.training_export_requested and model.training_started before
+        # accepting the job or processing review data.
+        if action != "model.training_started":
+            service = get_dashboard_auth_service() if auth.is_authenticated else None
+            if service is not None and not service.read_only:
+                service.record_audit_event(
+                    actor=auth, action=action, outcome="success", target_type="model",
+                    target_id=model, fail_closed=False,
+                )
+    except (SecurityAuditError, PermissionError, ValueError, OSError, RuntimeError) as exc:
         st.error(f"Not done: {exc}")
     else:
         st.session_state[_FLASH_KEY] = done
         st.rerun(scope="app")
+
+
+def _launch_training(model: str, auth: AuthContext) -> Job:
+    audit = get_dashboard_auth_service()
+    if (
+        not auth.is_authenticated
+        or auth.auth_method != "session"
+        or not auth.user_id
+        or not auth.session_id
+        or audit is None
+        or audit.read_only
+    ):
+        raise PermissionError("A named account and writable security audit are required.")
+    return start_training(model, actor=auth, auth_service=audit)
 
 
 @st.fragment(run_every=3)
@@ -176,7 +197,8 @@ def render() -> None:
             ):
                 _apply(
                     auth, "model.training_started", model,
-                    lambda model=model: start_training(model), f"{label}: training started.",
+                    lambda model=model: _launch_training(model, auth),
+                    f"{label}: training started.",
                 )
 
     for model, last in latest_jobs().items():

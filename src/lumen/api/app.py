@@ -89,6 +89,7 @@ logger = logging.getLogger(__name__)
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _TOKEN_SHAPED_REQUEST_ID_RE = re.compile(r"(?:lmn1\.|lmn_k_)", re.IGNORECASE)
+_REDACTED_RUN_ERROR = "Diagnostic details withheld."
 
 
 def _safe_request_id(raw_value: str) -> str:
@@ -423,7 +424,8 @@ def create_app(
                 source = "recording://withheld"
             else:
                 source = manifest.video_path
-            manifests.append(manifest.model_copy(update={"video_path": source}))
+            error = _REDACTED_RUN_ERROR if manifest.error is not None else None
+            manifests.append(manifest.model_copy(update={"video_path": source, "error": error}))
         return manifests
 
     @app.post("/runs", response_model=RunManifest, status_code=status.HTTP_201_CREATED)

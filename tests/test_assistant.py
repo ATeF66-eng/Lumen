@@ -188,16 +188,63 @@ def test_hides_short_names_and_worker_identifiers(repository: Repository, tmp_pa
 
 
 def test_hides_unicode_names_without_keyerror(repository: Repository, tmp_path: Path) -> None:
+    import re
+
     repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
     repository.workers.add("Li", actor="test")
     repository.workers.add("İpek", actor="test")
     repository.workers.add("Groß", actor="test")
     service = Service({"content": "No data."})
     assistant(repository, service).ask(
-        "Check İpek, Groß, Li, and Lİ in the line.",
+        "Check İpek, ipek, İPEK, Groß, groß, GROẞ, Li, li, and Lİ on the line list.",
         [],
     )
     sent = json.dumps(service.bodies, ensure_ascii=False)
-    for name in ("İpek", "Groß", "Lİ"):
+    for name in ("İpek", "ipek", "İPEK", "Groß", "groß", "GROẞ", "Lİ"):
         assert name not in sent
-    assert sent.count("[worker]") >= 4
+    assert re.search(r"\bli\b", sent, flags=re.IGNORECASE) is None
+    assert sent.count("[worker]") == 9
+    assert "line list" in sent
+
+
+def test_hides_casefold_colliding_unicode_spellings(repository: Repository, tmp_path: Path) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Groß", actor="test")
+    repository.workers.add("Gross", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Compare Groß, Gross, groß, gross, GROSS, and GROẞ; leave engrossed in the line list.",
+        [{"role": "user", "content": "Earlier notes mentioned Groß, Gross, groß, and gross."}],
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for variant in ("Groß", "Gross", "groß", "gross", "GROSS", "GROẞ"):
+        assert re.search(rf"(?<!\w){re.escape(variant)}(?!\w)", sent) is None
+    assert sent.count("[worker]") == 10
+    assert "engrossed" in sent
+    assert "line list" in sent
+
+
+def test_casefold_collision_preserves_worker_vs_id_tags(
+    repository: Repository, tmp_path: Path
+) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Groß", employee_number="Gross", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Check Groß, groß, GROẞ, Gross, gross, and GROSS; engrossed stays.",
+        [{"role": "user", "content": "History: Groß and Gross"}],
+    )
+    sent_messages = service.bodies[-1]["messages"]
+    assert sent_messages[1]["content"] == "History: [worker] and [worker-id]"
+    assert sent_messages[-1]["content"] == (
+        "Check [worker], [worker], [worker], [worker-id], [worker-id], and [worker-id]; "
+        "engrossed stays."
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for variant in ("Groß", "groß", "GROẞ", "Gross", "gross", "GROSS"):
+        assert re.search(rf"(?<!\w){re.escape(variant)}(?!\w)", sent) is None
+    assert "engrossed" in sent
