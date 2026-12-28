@@ -261,10 +261,14 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     ),
     PermissionSpec(
         permission=Permission.WORKERS_READ,
-        description="See the names behind worker IDs. Other roles see only the ID.",
+        description="See worker IDs, names, tag details, aliases, and worker identity audit history.",
         allowed_roles=_OPERATOR_UP | {Role.REVIEWER},
         api_operations=(),
-        dashboard_actions=("View worker names on Events & Review", "Correct the worker on an event"),
+        dashboard_actions=(
+            "View worker identity details on Events & Review",
+            "View worker identity audit history",
+            "Correct the worker on an event",
+        ),
     ),
     PermissionSpec(
         permission=Permission.WORKERS_WRITE,

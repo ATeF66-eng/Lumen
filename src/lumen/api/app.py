@@ -52,6 +52,7 @@ from lumen.auth.audit import (
 from lumen.auth.context import AuthContext
 from lumen.auth.passwords import PasswordPolicyError
 from lumen.auth.rbac import Permission
+from lumen.auth.redaction import redact_audit_for_context, redact_event_for_context
 from lumen.auth.service import (
     ApiKeyNotFoundError,
     ApiKeyRecord,
@@ -491,6 +492,7 @@ def create_app(
                 offset=offset,
             )
         )
+        items = [redact_event_for_context(item, ctx) for item in items]
         return EventListResponse(items=items, total=total, limit=limit, offset=offset)
 
     @app.get("/events/{event_id}", response_model=Event)
@@ -505,7 +507,7 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"event not found: {event_id}",
             )
-        return event
+        return redact_event_for_context(event, ctx)
 
     @app.get("/events/{event_id}/audit", response_model=list[AuditEntry])
     def list_audit(
@@ -514,12 +516,13 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> list[AuditEntry]:
         try:
-            return request.app.state.repository.scoped_to(ctx.camera_scope).list_audit(event_id)
+            entries = request.app.state.repository.scoped_to(ctx.camera_scope).list_audit(event_id)
         except EventNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=str(exc),
             ) from exc
+        return [redact_audit_for_context(entry, ctx) for entry in entries]
 
     @app.patch("/events/{event_id}/review", response_model=ReviewResponse)
     def review_event(
@@ -575,7 +578,10 @@ def create_app(
                 metadata={"review_status": body.review_status.value},
                 fail_closed=False,
             )
-        return ReviewResponse(event=event, audit=audit)
+        return ReviewResponse(
+            event=redact_event_for_context(event, ctx),
+            audit=redact_audit_for_context(audit, ctx),
+        )
 
     @app.get("/clips/{clip_id}")
     def get_clip(
