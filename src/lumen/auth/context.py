@@ -47,7 +47,7 @@ class AuthContext:
 
     @property
     def camera_scope(self) -> frozenset[str] | None:
-        return self.camera_grants if self.role is Role.REVIEWER else None
+        return self.camera_grants if self.role in {Role.REVIEWER, Role.RAW_CUSTODIAN} else None
 
     def can_access_camera(self, camera_id: str | None) -> bool:
         scope = self.camera_scope

@@ -36,6 +36,15 @@ def score(found: int, false: int, objects: int = 100) -> Score:
     return Score(images=100, objects=objects, found=found, false=false)
 
 
+@pytest.fixture(autouse=True)
+def _local_development_media(monkeypatch):
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.mark.parametrize(
     ("reviews_new", "general_new", "better"),
     [

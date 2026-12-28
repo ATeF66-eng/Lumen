@@ -239,7 +239,7 @@ def _api_key_record(row: ApiKeyRow) -> ApiKeyRecord:
 
 
 def _camera_grants(session: Session, user: UserRow) -> frozenset[str]:
-    if user.role != Role.REVIEWER:
+    if user.role not in {Role.REVIEWER, Role.RAW_CUSTODIAN}:
         return frozenset()
     return frozenset(session.scalars(
         select(CameraGrantRow.camera_id).where(CameraGrantRow.user_id == user.user_id)
@@ -485,7 +485,7 @@ class AuthService:
     def set_camera_grants(
         self, user_id: str, camera_ids: Collection[str], *, actor: AuthContext,
     ) -> frozenset[str]:
-        """Replace the camera entitlements for a reviewer and audit the change."""
+        """Replace camera entitlements for a scoped account and audit the change."""
         actor.require(Permission.USERS_WRITE)
         self._ensure_writable("set_camera_grants")
         cameras = frozenset(camera_ids)
@@ -497,8 +497,8 @@ class AuthService:
             user = session.get(UserRow, user_id)
             if user is None:
                 raise UserNotFoundError("user not found")
-            if user.role != Role.REVIEWER:
-                raise AuthConflictError("camera grants require the reviewer role")
+            if user.role not in {Role.REVIEWER, Role.RAW_CUSTODIAN}:
+                raise AuthConflictError("camera grants require a camera-scoped role")
             previous = _camera_grants(session, user)
             if previous != cameras:
                 session.execute(delete(CameraGrantRow).where(CameraGrantRow.user_id == user_id))

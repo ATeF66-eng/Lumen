@@ -54,7 +54,8 @@ def _worker(request: Request, actor: AuthContext) -> tuple[str, str]:
 
 
 def _root(request: Request, run_id: str) -> Path:
-    if not request.app.state.settings.live_ingestion_enabled:
+    settings = request.app.state.settings
+    if not settings.live_ingestion_enabled or settings.privacy_locked:
         raise HTTPException(404)
     if not _RUN_ID.fullmatch(run_id):
         raise HTTPException(422, "invalid live run ID")

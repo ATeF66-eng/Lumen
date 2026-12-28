@@ -73,7 +73,7 @@ def issue_wall_media(run: StoredRun, session_token: str) -> tuple[str, str] | No
         return None
     settings = get_settings()
     path = _video_path(run, settings.output_dir)
-    if settings.is_public_demo or path is None:
+    if settings.is_public_demo or settings.privacy_locked or path is None or settings.is_raw_upload_path(path):
         return None
     run_id = run.manifest.run_id
     # Keep the same path and cookie across reruns of the same authenticated tile.
@@ -231,7 +231,7 @@ def media_cookie(request: Request, name: str, proof: str) -> Response:
 def serve_wall_media(request: Request) -> Response:
     """Exchange a tile proof for an HTTP-only cookie, or deliver the authorized video."""
     settings = get_settings()
-    if settings.is_public_demo:
+    if settings.is_public_demo or settings.privacy_locked:
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
 
     grant_id = request.path_params["grant_id"]
@@ -252,7 +252,10 @@ def serve_wall_media(request: Request) -> Response:
     )
     if status != 204:
         return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
-    if run is None or _video_path(run, settings.output_dir) != grant.path:
+    if (
+        run is None or _video_path(run, settings.output_dir) != grant.path
+        or settings.is_raw_upload_path(grant.path)
+    ):
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":
         return media_cookie(request, _COOKIE, proof)

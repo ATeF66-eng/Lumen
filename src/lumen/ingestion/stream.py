@@ -7,7 +7,7 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -66,12 +66,16 @@ class StreamReader:
         if fallback_fps <= 0.0:
             raise ValueError("fallback_fps must be positive")
 
+        if get_settings().privacy_locked:
+            raise ConfigError("Stream ingestion is disabled pending raw-media approval")
         self._is_uri = is_stream_uri(source)
         if self._is_uri and get_settings().is_public_demo:
             raise ConfigError(
                 "Stream ingestion is disabled in public demonstration mode. "
                 "Set LUMEN_DEMO_MODE=normal for local or production runs."
             )
+        if self._is_uri and capture_factory is None and not get_settings().external_transfer_allowed:
+            raise ConfigError("Native network decoding is disabled pending owner approval")
         # Credentials can occur anywhere in a signed URL, including the path.
         self.source: str | Path = "stream://redacted" if self._is_uri else Path(source).resolve()
         self._capture_source = str(source).strip() if self._is_uri else str(self.source)
@@ -88,7 +92,14 @@ class StreamReader:
         self.decoded_frames = 0
         self.termination_reason: CoverageTermination = "unknown"
         self._capture = self._open_capture()
-        self._metadata = self._read_metadata()
+        try:
+            self._metadata = self._read_metadata()
+        except Exception:
+            with suppress(Exception):
+                self.close()
+            if self._is_uri:
+                raise VideoError("cannot read network stream metadata") from None
+            raise
 
     def _new_capture(self) -> Any:
         try:
@@ -100,9 +111,15 @@ class StreamReader:
 
     def _open_capture(self) -> Any:
         capture = self._new_capture()
-        if not capture.isOpened():
-            capture.release()
-            raise VideoError(f"cannot open stream: {self.source}")
+        try:
+            if not capture.isOpened():
+                raise VideoError(f"cannot open stream: {self.source}")
+        except Exception:
+            with suppress(Exception):
+                capture.release()
+            if self._is_uri:
+                raise VideoError("cannot open network stream") from None
+            raise
         return capture
 
     def _read_metadata(self) -> VideoMetadata:
@@ -111,7 +128,6 @@ class StreamReader:
         raw_fps = float(self._capture.get(cv2.CAP_PROP_FPS))
         raw_count = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
         if width <= 0 or height <= 0:
-            self._capture.release()
             raise VideoError(f"stream has invalid dimensions: {self.source}")
         fps = _normalize_stream_fps(raw_fps, self._fallback_fps)
         frame_count = max(0, raw_count) if not self._is_uri else 0
@@ -218,8 +234,13 @@ class StreamReader:
     def close(self) -> None:
         """Release the underlying capture."""
         if not self._closed:
-            self._capture.release()
             self._closed = True
+            try:
+                self._capture.release()
+            except Exception:
+                if self._is_uri:
+                    raise VideoError("cannot release network decoder") from None
+                raise
 
     def __enter__(self) -> StreamReader:
         return self
@@ -276,6 +297,7 @@ def run_stream(
     repository: Any = None,
 ) -> StreamRunReport:
     """Run the Lumen pipeline on a live RTSP URI or bounded video stream."""
+    from lumen.pipeline.preflight import validate_media_preflight
     from lumen.pipeline.run import run_ingestion
 
     if get_settings().is_public_demo:
@@ -283,6 +305,7 @@ def run_stream(
             "Stream ingestion is disabled in public demonstration mode. "
             "Set LUMEN_DEMO_MODE=normal for local or production runs."
         )
+    validate_media_preflight(loaded_config.config)
     started = time.perf_counter()
     anchor = (
         None

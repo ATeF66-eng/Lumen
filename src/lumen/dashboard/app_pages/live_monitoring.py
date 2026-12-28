@@ -58,7 +58,7 @@ def render_recorded_playback(repository: Repository) -> None:
     }
     if not runs:
         return
-    with st.expander("Recorded playback"):
+    with st.expander("Annotated recordings"):
         selected = st.selectbox(
             "Recording", list(runs), format_func=lambda run_id: run_label(runs[run_id]),
         )
@@ -118,7 +118,7 @@ def render() -> None:
         scene="camera",
     )
     settings = get_settings()
-    if settings.dashboard_usb_camera and sys.platform == "win32" and not settings.is_public_demo:
+    if not settings.privacy_locked and settings.dashboard_usb_camera and sys.platform == "win32" and not settings.is_public_demo:
         render_usb_panel(context)
     else:
         with panel("Live AI Camera", key="live_monitoring_camera"):
@@ -126,7 +126,7 @@ def render() -> None:
     if context.can(Permission.EVENTS_READ):
         st.page_link("app_pages/events_review.py", label="Review historical analyses")
     if context.is_authenticated and not get_settings().is_public_demo:
-        repository = load_repository()
+        repository = load_repository().scoped_to(context.camera_scope)
         render_live_alerts(repository)
         render_recorded_playback(repository)
 

@@ -303,6 +303,8 @@ class Assistant:
 
     def ask(self, question: str, history: list[dict[str, str]]) -> Answer:
         """Answer one question. ``history`` holds earlier ``role`` and ``content`` pairs."""
+        if not is_configured(self._settings):
+            raise AssistantError("Assistant transfers are disabled pending owner approval.")
         self._pages = []
         earlier = [
             {"role": item["role"], "content": self._hide_names(item["content"])}
@@ -314,7 +316,9 @@ class Assistant:
         ]
         key = self._settings.assistant_api_key
         headers = {} if key is None else {"Authorization": f"Bearer {key.get_secret_value()}"}
-        with httpx.Client(headers=headers, timeout=60.0, transport=self._transport) as client:
+        with httpx.Client(
+            headers=headers, timeout=60.0, transport=self._transport, trust_env=False,
+        ) as client:
             for _ in range(_MAX_ROUNDS):
                 message = self._request(client, messages)
                 calls = message.get("tool_calls")
@@ -340,9 +344,10 @@ def service_host(settings: Settings) -> str:
 
 def is_configured(settings: Settings) -> bool:
     """A key is needed, except for a service on this computer."""
-    return settings.assistant_api_key is not None or service_host(settings) in {
-        "localhost", "127.0.0.1", "::1",
-    }
+    return settings.external_transfer_allowed and (
+        settings.assistant_api_key is not None
+        or service_host(settings) in {"localhost", "127.0.0.1", "::1"}
+    )
 
 
 __all__ = ["Answer", "Assistant", "AssistantError", "is_configured", "service_host"]

@@ -15,3 +15,16 @@ All items are open. Recommendations do not authorize processing. Record a named 
 | D9 Safety and operations | Manual review only or approved escalation channels. Faster alerts can increase false-alarm burden. | Agree rules, thresholds, per-camera performance budgets, staffing, coverage gaps, escalation and stop criteria before the trial. | No live alerts or unsupervised decisions. |
 | D10 Security, procurement and counsel | Offline operation or approved external messaging, AI and hosting. External processing expands access and deletion boundaries. | Keep assistant and Telegram credentials absent. Review payloads, destinations, contracts, residency, logs, egress and revocation before enabling any vendor. | No external transfer or provider selection. |
 | D11 Repository maintainers | Pilot from main or separately assess dashboard-primary. The latter includes health, queue and training changes alongside unrelated UI changes. | Compare overlapping commits and rerun gates on the selected release SHA. | Do not credit unmerged behavior to the baseline. |
+
+## Privacy release gates
+
+The implementation contains the exposure while decisions remain open. Record approvals with a named owner, date, scope and evidence link before changing any release gate.
+
+| Decision | Status and disabled capability | Evidence required | Operational consequence of postponement |
+|---|---|---|---|
+| D1 Purpose and authorization | Open. Factory uploads, RTSP, USB and V4L2 collection remain disabled on the candidate. | Signed purpose, lawful authority, notices and consultation, camera plan and prohibited uses. | Synthetic rehearsal only. |
+| D2 Raw input and sampling | Open. Original persistence and calibration from factory media remain disabled. | Approved source windows and provenance, audio exclusion verified on the accepted container formats, collection boundaries and missing-detection protocol. | No native calibration or representative factory sample. |
+| D3 Custody and exports | Open. No raw delivery for any role and no pilot review export. | Named custodian and export authorizer, camera entitlements, revocation, fail-closed per-access auditing and export ledger. | Historical originals remain restricted. Model improvement cannot use candidate data. |
+| D4 Storage and backups | Open. No pilot raw store, replication or backup destination. | Reviewed encrypted volume, mounted access controls, key custody, restore permissions and a verified replication topology. | No raw storage or recoverable copy may be provisioned for the pilot. |
+| D5 Retention, holds and disposal | Open. No inferred retention clock or automated raw deletion. | Per-class expiry and holds covering originals, spool, derived media, cache, backups and export copies. Rehearse deletion and reapplication after restore. | Collection remains closed. Existing records remain under restricted custody. |
+| D10 External transfers | Open. Assistant, Telegram, upstream network decoding, proxy and callback stay closed for the candidate. | Approved purposes, destinations, credential handling, payload allowlist, residency, vendor terms, egress verification and external-copy disposal. | Keep the pilot offline. No provider, external notification or remote media delivery. |

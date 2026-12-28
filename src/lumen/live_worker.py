@@ -47,6 +47,7 @@ from lumen.perception.factory import (
     build_pose_estimator,
     build_ppe_detector,
 )
+from lumen.pipeline.preflight import validate_media_preflight
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import FrameResult, RunManifest, TimestampSource
 
@@ -127,6 +128,7 @@ def _configuration(
 ) -> LoadedConfig:
     loaded = load_config(path)
     config = loaded.config
+    validate_media_preflight(config)
     perception = config.perception
     if perception.detector.backend != "yolo" or perception.tracker.backend == "fake":
         raise ValueError("live input requires YOLO and a real tracker")
@@ -194,6 +196,7 @@ def main() -> None:
     api_key = os.environ.get("LUMEN_LIVE_WORKER_API_KEY")
     if args.api_url and (
         not args.api_url.startswith("https://") or not api_key or not settings.live_ingestion_enabled
+        or not settings.external_transfer_allowed
     ):
         parser.error("live persistence requires HTTPS, live ingestion opt-in and a dedicated API key")
 

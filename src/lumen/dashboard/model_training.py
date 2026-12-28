@@ -124,6 +124,8 @@ def running_job() -> Job | None:
 
 def start_training(model: str) -> Job:
     """Start one background job."""
+    if not get_settings().review_export_allowed:
+        raise PermissionError("Training from reviews is disabled pending owner approval.")
     if model not in RECIPES:
         raise ValueError(f"unknown model: {model}")
     with _start_lock:
@@ -202,6 +204,8 @@ def _build_engine(config: AppConfig, model: str, checkpoint: Path) -> None:
 
 def run_job(repository: Repository, model: str, folder: Path | None) -> Job:
     """Do the work of one job and record every step. Called by the command line."""
+    if not get_settings().review_export_allowed:
+        raise PermissionError("Training from reviews is disabled pending owner approval.")
     if folder is None:
         folder = _jobs_dir() / f"{utcnow():%Y%m%dT%H%M%S%f}-{model}"
         folder.mkdir(parents=True)

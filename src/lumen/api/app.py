@@ -66,6 +66,7 @@ from lumen.auth.service import (
 )
 from lumen.auth.startup import ensure_auth_startup
 from lumen.config import Settings, get_settings, is_loopback_host
+from lumen.pipeline.manifest import relative_display_path
 from lumen.schemas import (
     AuditEntry,
     Event,
@@ -389,7 +390,17 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.RUNS_READ)),
     ) -> list[RunManifest]:
         runs = request.app.state.repository.scoped_to(ctx.camera_scope).list_runs(limit=limit, offset=offset)
-        return [stored.manifest for stored in runs]
+        manifests = []
+        for stored in runs:
+            manifest = stored.manifest
+            if "://" in manifest.video_path:
+                source = relative_display_path(manifest.video_path)
+            elif request.app.state.settings.privacy_locked:
+                source = "recording://withheld"
+            else:
+                source = manifest.video_path
+            manifests.append(manifest.model_copy(update={"video_path": source}))
+        return manifests
 
     @app.post("/runs", response_model=RunManifest, status_code=status.HTTP_201_CREATED)
     def create_run(
@@ -398,9 +409,14 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.RUNS_WRITE)),
     ) -> RunManifest:
         settings_value: Settings = request.app.state.settings
+        if settings_value.privacy_locked:
+            raise HTTPException(403, "run registration is disabled pending media approval")
         output_root = settings_value.output_dir.resolve()
         target = (output_root / manifest.run_id).resolve()
-        if target == output_root or not target.is_relative_to(output_root):
+        if (
+            target == output_root or not target.is_relative_to(output_root)
+            or settings_value.is_raw_upload_path(target)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="run_id must stay within LUMEN_OUTPUT_DIR",
@@ -541,6 +557,8 @@ def create_app(
         request: Request,
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> FileResponse:
+        if request.app.state.settings.privacy_locked:
+            raise HTTPException(404, "clip unavailable pending provenance review")
         clip = request.app.state.repository.scoped_to(ctx.camera_scope).get_clip(clip_id)
         if clip is None:
             raise HTTPException(
@@ -548,7 +566,7 @@ def create_app(
                 detail=f"clip not found: {clip_id}",
             )
         path = Repository.resolve_clip_path(clip)
-        if path is None or not path.is_file():
+        if path is None or request.app.state.settings.is_raw_upload_path(path) or not path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip file not found: {clip_id}",

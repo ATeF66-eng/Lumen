@@ -286,11 +286,15 @@ class TelegramNotificationBackend:
                 language=message.language,
                 simulated=simulated,
             )
-        if get_settings().is_public_demo:
+        settings = get_settings()
+        if not settings.external_transfer_allowed:
             return DeliveryResult(
                 backend=self.name,
                 status="skipped",
-                detail="Network dispatch is disabled in the public demonstration.",
+                detail=(
+                    "Network dispatch is disabled in the public demonstration."
+                    if settings.is_public_demo else "Network dispatch is disabled pending owner approval."
+                ),
                 dispatched_at=now,
                 event_id=message.event_id,
                 language=message.language,

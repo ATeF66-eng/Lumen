@@ -9,6 +9,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.audit import SecurityAuditError
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
 from lumen.config import get_settings
@@ -69,8 +70,8 @@ def _fmt_pct(value: float | None) -> str:
 def _render_training_export(repository: Repository, auth_ctx: AuthContext) -> None:
     """Let an engineer turn every reviewed event into training images on this computer."""
     if (
-        get_settings().is_public_demo or repository.read_only
-        or not auth_ctx.can(Permission.PIPELINE_RUN)
+        not get_settings().review_export_allowed or repository.read_only
+        or not auth_ctx.can(Permission.REVIEW_EXPORT) or not auth_ctx.is_authenticated
     ):
         return
     with panel(
@@ -85,20 +86,18 @@ def _render_training_export(repository: Repository, auth_ctx: AuthContext) -> No
         if not st.button("Prepare training images", key="analytics_export_training"):
             return
         try:
-            require_backend_permission(auth_ctx, Permission.PIPELINE_RUN)
+            require_backend_permission(auth_ctx, Permission.REVIEW_EXPORT)
+            auth_service = get_dashboard_auth_service()
+            if auth_ctx.auth_method != "session" or auth_service is None or auth_service.read_only:
+                raise PermissionError("A named account and writable security audit are required.")
+            export_dir = new_export_dir(get_settings().effective_output_dir)
+            auth_service.record_audit_event(
+                actor=auth_ctx, action="reviews.export_requested", outcome="success",
+                target_type="review_training", target_id=export_dir.name, fail_closed=True,
+            )
             with st.spinner("Preparing images"):
-                result = export_review_training(
-                    repository, new_export_dir(get_settings().effective_output_dir)
-                )
-            auth_service = get_dashboard_auth_service() if auth_ctx.is_authenticated else None
-            if auth_service is not None and not auth_service.read_only:
-                auth_service.record_audit_event(
-                    actor=auth_ctx, action="reviews.exported", outcome="success",
-                    target_type="review_training",
-                    target_id=result.out_dir.name if result.out_dir else None,
-                    metadata={"images": sum(result.images.values())}, fail_closed=False,
-                )
-        except (StorageError, PermissionError, ValueError, OSError) as exc:
+                result = export_review_training(repository, export_dir)
+        except (StorageError, SecurityAuditError, PermissionError, ValueError, OSError) as exc:
             st.error(f"Not exported: {exc}")
             return
         if result.out_dir is None:

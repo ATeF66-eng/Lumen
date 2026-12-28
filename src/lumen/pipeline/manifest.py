@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -72,9 +73,11 @@ def get_git_state() -> tuple[str | None, bool]:
 
 
 def relative_display_path(path: Path | str) -> str:
-    """Prefer a cwd-relative POSIX path for manifests, preserving stream URIs unchanged."""
+    """Use a relative path for files and a fixed placeholder for network sources."""
     if isinstance(path, str) and "://" in path:
-        return path
+        if re.fullmatch(r"live://camera/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", path):
+            return path
+        return "stream://redacted"
     resolved = Path(path).resolve()
     try:
         return resolved.relative_to(Path.cwd().resolve()).as_posix()

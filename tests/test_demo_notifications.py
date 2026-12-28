@@ -107,6 +107,8 @@ def test_telegram_backend_stays_off_by_default_and_uses_env_when_enabled(
 
         monkeypatch.setenv("LUMEN_TELEGRAM_BOT_TOKEN", "12345:secret-token")
         monkeypatch.setenv("LUMEN_TELEGRAM_CHAT_ID", "-100999")
+        monkeypatch.setenv("LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER", "1")
+        get_settings.cache_clear()
         enabled_with_creds = TelegramNotificationBackend(enabled=True, transport=fake_transport)
         assert enabled_with_creds.configured is True
         res = enabled_with_creds.send(msg, simulated=True)

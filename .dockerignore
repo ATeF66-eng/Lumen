@@ -47,3 +47,5 @@ dist/
 .mypy_cache/
 .coverage
 htmlcov/
+
+*-raw-development/

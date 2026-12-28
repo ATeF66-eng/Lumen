@@ -42,15 +42,16 @@ def test_roles() -> None:
     ]
 
 
-def test_assistant_explains_setup_until_there_is_a_key(page, repository: Repository) -> None:
+def test_assistant_is_disabled_by_default(page, repository: Repository) -> None:
     app = page("assistant")
     assert not app.exception
-    assert "LUMEN_ASSISTANT_API_KEY=your-key" in app.code[0].value
+    assert any("disabled pending owner approval" in item.value for item in app.info)
     assert not app.chat_input
 
 
 def test_assistant_keeps_the_chat_and_clears_it(page, repository, monkeypatch) -> None:
     monkeypatch.setenv("LUMEN_ASSISTANT_API_KEY", "test")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER", "1")
     asked = []
 
     def ask(self, question, history):
@@ -69,7 +70,7 @@ def test_assistant_keeps_the_chat_and_clears_it(page, repository, monkeypatch) -
     assert not app.chat_message
 
 
-def test_training_starts_only_with_enough_reviews(
+def test_training_stays_closed_even_with_enough_reviews(
     page, repository: Repository, tmp_path: Path, monkeypatch
 ) -> None:
     for index in range(4):
@@ -84,17 +85,12 @@ def test_training_starts_only_with_enough_reviews(
             f"evt-{index}", ReviewStatus.DISMISSED, note="x", dismissal_reason=DismissalReason.TABLET
         )
     started = []
+    monkeypatch.setattr("lumen.dashboard.model_training.subprocess.Popen", started.append)
     app = page("train_models")
     assert not app.exception
-    assert not button(app, "train_start_phone").disabled
+    assert button(app, "train_start_phone").disabled
     assert button(app, "train_start_ppe").disabled
-    monkeypatch.setattr(
-        "lumen.dashboard.model_training.subprocess.Popen",
-        lambda command, **_: started.append(command) or (_ for _ in ()).throw(OSError()),
-    )
-    button(app, "train_start_phone").click().run()
-    assert "phone" in started[0]
-    assert "Could not start training" in app.error[0].value
+    assert not started
 
 
 def test_training_result_can_be_used_and_undone(page, repository, tmp_path, monkeypatch) -> None:

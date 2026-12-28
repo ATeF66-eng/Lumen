@@ -22,6 +22,15 @@ from lumen.dashboard.upload_runner import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _local_development_media(monkeypatch):
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_RAW_UPLOAD", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def test_simultaneous_identical_name_and_size_uploads_preserve_both_payloads(
     tmp_path: Path,
 ) -> None:
@@ -96,7 +105,7 @@ def test_exclusive_creation_never_overwrites_existing_file_on_id_collision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     uploads_dir = tmp_path / "uploads"
-    uploads_dir.mkdir(parents=True)
+    uploads_dir.mkdir(mode=0o700, parents=True)
 
     # Force the first generated upload_id to collide with an existing file, then succeed on second.
     ids = iter(["deadbeefdeadbeef" * 2, "cafebabecafebabe" * 2])

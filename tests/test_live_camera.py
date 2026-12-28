@@ -343,6 +343,7 @@ async def test_live_media_proof_default_off_reconnect_and_disconnect(monkeypatch
     assert live_media.issue_live_media("session-token") is None
     settings = settings.model_copy(update={
         "dashboard_live_stream_enabled": True,
+        "development_external_transfer": True,
         "live_stream_upstream_url": "http://worker/video",
         "live_stream_upstream_token": Settings(
             live_stream_upstream_token="test-token",
@@ -423,7 +424,7 @@ async def test_configured_live_media_reports_failed_upstream_with_ingestion_off(
     settings = Settings(
         demo_mode="normal", dashboard_live_stream_enabled=True,
         live_stream_upstream_url="http://worker/video", live_stream_upstream_token="test-token",
-        live_ingestion_enabled=False,
+        live_ingestion_enabled=False, development_external_transfer=True,
     )
     monkeypatch.setattr(live_media, "get_settings", lambda: settings)
     monkeypatch.setattr(live_media, "media_session_status", lambda _, **kw: 204)

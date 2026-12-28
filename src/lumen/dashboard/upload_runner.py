@@ -63,8 +63,8 @@ _OCCLUDED_PERSON_MODEL = "models/person_yolo11s_v2.pt"
 
 
 def default_uploads_dir() -> Path:
-    """Return the configured artifact root's ``uploads`` subdirectory."""
-    return Path(get_settings().output_dir) / "uploads"
+    """Keep development originals outside the ordinary run/evidence root."""
+    return get_settings().development_upload_dir
 
 
 def find_repo_root(start: Path | None = None) -> Path:
@@ -225,11 +225,15 @@ def persist_uploaded_file(
     uploads_dir: Path | None = None,
 ) -> PersistedUpload:
     """Persist uploaded video bytes exclusively with a unique upload ID."""
+    if not get_settings().raw_upload_allowed:
+        raise ConfigError("Raw uploads are disabled pending owner approval")
     target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
     with _uploads_directory(target_dir, create=True) as (dir_fd, unnormalized_dir):
         dir_stat = os.fstat(dir_fd) if dir_fd is not None else unnormalized_dir.lstat()
         if not stat.S_ISDIR(dir_stat.st_mode):
             raise ValueError("uploads path is not a directory")
+        if dir_fd is not None and (dir_stat.st_mode & 0o077 or dir_stat.st_uid != os.geteuid()):
+            raise ValueError("raw upload directory must be private and owned by the service account")
         dir_identity = (dir_stat.st_dev, dir_stat.st_ino)
         resolved_dir = unnormalized_dir.resolve()
         if not resolved_dir.is_dir():
@@ -354,6 +358,8 @@ def commit_validated_upload(
     If decoding/validation fails, the newly created upload file is safely removed
     and the previous valid session-state selection is preserved intact.
     """
+    if not get_settings().raw_upload_allowed:
+        raise ConfigError("Raw uploads are disabled pending owner approval")
     target_dir = uploads_dir if uploads_dir is not None else default_uploads_dir()
     validate_fn = validator or probe_uploaded_video
 
@@ -365,6 +371,7 @@ def commit_validated_upload(
             and not _has_parent_traversal(saved_path)
             and not saved_path.is_symlink()
             and not _has_user_symlink_component(saved_path)
+            and saved_path.parent.resolve() == target_dir.resolve()
             and saved_path.is_file()
         ):
             meta = validate_fn(saved_path)
@@ -400,7 +407,8 @@ def discover_run_configs(repo_root: Path | None = None) -> list[Path]:
         if not folder.is_dir():
             continue
         for path in sorted(folder.glob("*.yaml")):
-            candidates.append(path)
+            if path.name != "pilot_candidate.yaml":
+                candidates.append(path)
 
     priority = {"combined_test.yaml": 0, "default.yaml": 1, "demo.yaml": 2}
     settings = get_settings()
@@ -437,6 +445,8 @@ def discover_zone_catalog(repo_root: Path | None = None) -> list[tuple[Path, Zon
 
 def probe_uploaded_video(video_path: Path) -> VideoMetadata:
     """Read width, height, FPS, frame count, and duration from an uploaded clip."""
+    if not get_settings().raw_upload_allowed:
+        raise ConfigError("Raw uploads are disabled pending owner approval")
     with VideoReader(video_path) as reader:
         return reader.metadata
 

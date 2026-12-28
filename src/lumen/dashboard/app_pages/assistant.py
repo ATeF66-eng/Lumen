@@ -63,6 +63,9 @@ def render() -> None:
     if settings.is_public_demo:
         empty_state("Not available in the public demo", "The assistant needs your own Lumen.")
         return
+    if not settings.external_transfer_allowed:
+        st.info("Assistant transfers are disabled pending owner approval.")
+        return
     if not is_configured(settings):
         _render_setup()
         return

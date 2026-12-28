@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from lumen.config import Settings
+from lumen.config import Settings, get_settings
 from lumen.schemas import EventType, utcnow
 
 if TYPE_CHECKING:
@@ -209,16 +209,22 @@ def format_alert(alert: Alert, language: Language, held: int = 0) -> str:
 class Telegram:
     """The three Telegram calls Lumen needs. Errors never contain the token."""
 
-    def __init__(self, token: str, *, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self, token: str, *, transport: httpx.BaseTransport | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self._settings = settings
         self._token = token
         self._transport = transport
 
     def _call(self, method: str, body: dict[str, Any]) -> Any:
+        if not (self._settings or get_settings()).external_transfer_allowed:
+            raise AlertError("Telegram transfers are disabled pending owner approval.")
         # Imported here, because the live page must also open without the HTTP client.
         import httpx2 as httpx
 
         try:
-            with httpx.Client(timeout=15.0, transport=self._transport) as client:
+            with httpx.Client(timeout=15.0, transport=self._transport, trust_env=False) as client:
                 response = client.post(f"{_API}/bot{self._token}/{method}", json=body)
             data = response.json()
         except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
@@ -266,7 +272,9 @@ class Telegram:
 def telegram(settings: Settings) -> Telegram | None:
     """Return a client when an administrator configured a bot token."""
     token = settings.telegram_bot_token
-    return None if token is None or settings.is_public_demo else Telegram(token.get_secret_value())
+    if token is None or not settings.external_transfer_allowed:
+        return None
+    return Telegram(token.get_secret_value(), settings=settings)
 
 
 def send_test(settings: Settings, rules: AlertRules) -> None:

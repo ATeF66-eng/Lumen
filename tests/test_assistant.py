@@ -26,7 +26,10 @@ KEY = "test-key-for-the-assistant"
 
 
 def settings(**values) -> Settings:
-    return Settings(_env_file=None, assistant_api_key=KEY, **values)
+    return Settings(
+        _env_file=None, demo_mode="normal", development_external_transfer=True,
+        assistant_api_key=KEY, **values,
+    )
 
 
 def user(role: Role = Role.ADMIN, **values) -> AuthContext:
@@ -149,7 +152,10 @@ def test_a_key_must_not_travel_unencrypted() -> None:
     assert is_configured(settings())
     assert not is_configured(Settings(_env_file=None, assistant_api_key=" "))
     assert is_configured(
-        Settings(_env_file=None, assistant_base_url="http://localhost:11434/v1")
+        Settings(
+            _env_file=None, demo_mode="normal", development_external_transfer=True,
+            assistant_base_url="http://localhost:11434/v1",
+        )
     )
     with pytest.raises(ValidationError):
         settings(assistant_base_url="http://example.com/v1")

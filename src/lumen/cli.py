@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -20,7 +21,10 @@ import typer
 from pydantic import ValidationError
 
 from lumen import __version__
-from lumen.auth.service import AuthService
+from lumen.auth.audit import SecurityAuditError
+from lumen.auth.context import AuthContext
+from lumen.auth.rbac import Permission
+from lumen.auth.service import AuthError, AuthService
 from lumen.auth.startup import AuthStartupError, ensure_auth_startup
 from lumen.camera.check import check_video
 from lumen.cli_auth import auth_app, db_app
@@ -422,6 +426,8 @@ def zones_draw(
             "Zone drawing writes YAML files and is disabled in public demonstration mode. "
             "Set LUMEN_DEMO_MODE=normal for local zone authoring."
         )
+    if not settings.recorded_calibration_allowed:
+        _fail("Recorded calibration is disabled pending owner approval.")
     safe_camera = "".join(char if char.isalnum() or char in "-_" else "_" for char in camera_id)
     out_path = out or Path("configs/zones") / f"{safe_camera or 'camera'}.yaml"
     typer.echo(
@@ -484,6 +490,8 @@ def camera_check(
     ] = False,
 ) -> None:
     """Report resolution, FPS, blur, lighting, global motion, and a static/moving verdict."""
+    if _load_settings().privacy_locked:
+        _fail("Raw camera diagnostics are disabled pending owner approval.")
     try:
         result = check_video(
             video,
@@ -1401,8 +1409,9 @@ def train_from_reviews(
     if model not in RECIPES:
         _fail(f"--model must be one of: {', '.join(RECIPES)}")
     settings = _load_settings()
-    if settings.is_public_demo:
-        _fail("Training is disabled in public demonstration mode.")
+    if not settings.review_export_allowed:
+        _fail("Training from reviews is disabled pending owner approval.")
+    _authorize_review_export(settings, action="reviews.training_export_requested")
     repository = Repository.from_url(settings.effective_database_url)
     try:
         repository.initialize()
@@ -1412,6 +1421,27 @@ def train_from_reviews(
     finally:
         repository.dispose()
     typer.echo(result.step)
+
+
+def _authorize_review_export(settings: Settings, *, action: str) -> AuthContext:
+    key = os.environ.get("LUMEN_REVIEW_EXPORT_API_KEY", "")
+    if not key:
+        _fail("A named account's export-scoped API key is required.")
+    try:
+        auth_db = Database(settings.effective_auth_database_url)
+        try:
+            service = AuthService(auth_db, settings)
+            actor = service.authenticate_api_key(key)
+            actor.require(Permission.REVIEW_EXPORT)
+            service.record_audit_event(
+                actor=actor, action=action, outcome="success",
+                target_type="review_training", fail_closed=True,
+            )
+            return actor
+        finally:
+            auth_db.dispose()
+    except (AuthError, SecurityAuditError, StorageError, ValueError, OSError) as exc:
+        _fail(str(exc))
 
 
 @data_app.command("export-reviews")
@@ -1426,15 +1456,15 @@ def data_export_reviews(
 ) -> None:
     """Turn reviewed events into labelled training images on this computer."""
     settings = _load_settings()
-    if settings.is_public_demo:
-        _fail("Review exports are disabled in public demonstration mode.")
+    if not settings.review_export_allowed:
+        _fail("Review exports are disabled pending owner approval.")
+    actor = _authorize_review_export(settings, action="reviews.export_requested")
+    destination = out or new_export_dir(settings.effective_output_dir)
     repository: Repository | None = None
     try:
         repository = Repository.from_url(database_url or settings.effective_database_url)
         repository.initialize()
-        result = export_review_training(
-            repository, out or new_export_dir(settings.effective_output_dir)
-        )
+        result = export_review_training(repository.scoped_to(actor.camera_scope), destination)
     except (StorageError, ValueError, OSError) as exc:
         _fail(str(exc))
     finally:

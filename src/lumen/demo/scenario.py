@@ -14,6 +14,7 @@ from lumen.demo.synthetic import (
 )
 from lumen.ingestion.camera import TimestampAnchor
 from lumen.perception.fake import FakeDetector, FakeTracker
+from lumen.pipeline.preflight import validate_media_preflight
 from lumen.pipeline.run import RunResult, run_ingestion
 from lumen.schemas import TimestampSource
 from lumen.storage import Repository
@@ -51,6 +52,7 @@ def run_demo(
         raise DemoError(f"refusing to use a filesystem root as the demo output: {output_dir}")
     try:
         loaded = load_config(config_path)
+        validate_media_preflight(loaded.config, synthetic_input=True)
     except ConfigError as exc:
         raise DemoError(str(exc)) from exc
     if output_dir.exists() and output_dir.is_file():

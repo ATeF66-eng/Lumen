@@ -29,6 +29,7 @@ from lumen.config import (
     _has_parent_traversal,
     _has_user_symlink_component,
     _unnormalized_absolute,
+    get_settings,
 )
 from lumen.schemas import (
     DISMISSAL_REASONS,
@@ -931,6 +932,8 @@ class Repository:
         self._ensure_writable("correct_event_worker")
         if self.get_event(event_id) is None:
             raise EventNotFoundError(f"event not found: {event_id}")
+        if get_settings().privacy_locked:
+            raise StorageError("Worker identity changes are disabled in privacy-locked mode")
         self.workers.correct_event(event_id, worker_id, note=note, actor=actor)
 
     def review_event(

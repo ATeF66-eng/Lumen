@@ -39,6 +39,16 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_PATH = ROOT / "src" / "lumen" / "dashboard" / "app.py"
 
 
+
+@pytest.fixture(autouse=True)
+def _local_development_media(monkeypatch):
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_RAW_UPLOAD", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def test_tool_pages_registry_and_upload_filename_sanitization() -> None:
     assert validate_demo_pages(TOOL_PAGES) == ()
     assert any(page.slug == "upload-run" for page in TOOL_PAGES)
@@ -101,7 +111,7 @@ def test_upload_artifact_dir_follows_output_setting(
     monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path))
     get_settings.cache_clear()
     try:
-        assert default_uploads_dir() == tmp_path / "uploads"
+        assert default_uploads_dir() == tmp_path.with_name(f"{tmp_path.name}-raw-development")
     finally:
         get_settings.cache_clear()
 

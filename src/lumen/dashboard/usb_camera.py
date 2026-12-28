@@ -47,6 +47,7 @@ from lumen.perception.factory import (
 )
 from lumen.perception.pose import YoloPoseEstimator
 from lumen.perception.tensorrt import InputShape, use_engine
+from lumen.pipeline.preflight import validate_media_preflight
 from lumen.pipeline.run import run_ingestion
 from lumen.schemas import Detection, FrameResult, TimestampSource, utcnow
 
@@ -170,6 +171,7 @@ class CameraRun:
     def _warm(self) -> None:
         try:
             loaded = _live_config()
+            validate_media_preflight(loaded.config)
             self._warm_models.set_result((loaded, self._models(loaded.config)))
         except (ConfigError, VideoError) as exc:
             self.model_status = str(exc)
@@ -274,12 +276,13 @@ class CameraRun:
             ))
 
         try:
+            loaded, models = self._warm_models.result()
+            validate_media_preflight(loaded.config)
+            if self._stop.is_set():
+                self.status = "Camera stopped."
+                return
             with UsbCapture(device, self._stop) as capture:
                 self.status = "Opening camera and preparing protected preview…"
-                loaded, models = self._warm_models.result()
-                if self._stop.is_set():
-                    self.status = "Camera stopped."
-                    return
                 source = f"live://camera/{device.camera_id}"
                 reader = wait_for_live_reader(capture, source, timeout=8)
                 if reader is None:

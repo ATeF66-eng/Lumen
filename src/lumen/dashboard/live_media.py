@@ -67,7 +67,7 @@ def live_delivery_health() -> str | None:
 def live_media_configuration_issue() -> str | None:
     """Describe a configuration problem without disclosing connection details."""
     settings = get_settings()
-    if settings.is_public_demo or not settings.dashboard_live_stream_enabled:
+    if not settings.external_transfer_allowed or not settings.dashboard_live_stream_enabled:
         return "Live AI Camera is disabled in this environment."
     missing = []
     if not settings.live_stream_upstream_url:

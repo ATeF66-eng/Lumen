@@ -248,6 +248,8 @@ def test_dashboard_rbac_page_access_and_actions_by_role(
 ) -> None:
     seed_run(repository, tmp_path / "run-1", [make_event(event_id="ev-rbac")], recorded_ml=True)
     service = _seed_auth_env(repository, tmp_path, monkeypatch)
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_RAW_UPLOAD", "1")
+    get_settings.cache_clear()
 
     # 1. Viewer: denied Upload & Run / Draw Zones even on direct URL navigation; Events & Review is read-only.
     at = AppTest.from_file(str(APP_PATH)).run(timeout=60)

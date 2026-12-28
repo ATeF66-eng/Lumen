@@ -135,6 +135,8 @@ def draw_zones_interactive(
             "Zone drawing is disabled in public demonstration mode. "
             "Set LUMEN_DEMO_MODE=normal for local zone authoring."
         )
+    if not get_settings().recorded_calibration_allowed:
+        raise ZoneError("Recorded calibration is disabled pending owner approval.")
     video_path = Path(video_path)
     out_path = Path(out_path)
     try:

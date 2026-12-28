@@ -288,6 +288,10 @@ def render() -> None:
         st.caption(PUBLIC_DEMO_FOOTNOTE)
         return
 
+    if not get_settings().raw_upload_allowed:
+        st.info("Raw uploads are disabled pending owner approval.")
+        return
+
     repository = load_repository()
     repo_root = find_repo_root()
 

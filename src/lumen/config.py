@@ -581,10 +581,7 @@ class EventsConfig(_ConfigModel):
 
 def head_blur_toggle_allowed() -> bool:
     """Honor the process override and the settings file, locking on unknown values."""
-    flag = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", get_settings().allow_head_blur_disable)
-    return flag.strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    return not get_settings().head_blur_locked
 
 
 class HeadBlurConfig(_ConfigModel):
@@ -697,6 +694,7 @@ class AppConfig(_ConfigModel):
 
     schema_version: SchemaVersion = SCHEMA_VERSION
     seed: int = 42
+    pilot_candidate: bool = False
     camera: CameraMetadata
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
@@ -1339,6 +1337,11 @@ class Settings(BaseSettings):
     dashboard_camera_preview_enabled: bool = False
     dashboard_live_stream_enabled: bool = False
     data_root: Path = Path("data")
+    development_external_transfer: bool = False
+    development_recorded_calibration: bool = False
+    development_raw_upload: bool = False
+    development_review_export: bool = False
+
     allow_head_blur_disable: str = "1"
     dashboard_usb_camera: bool = False
     usb_model_root: Path = Path(".")
@@ -1355,7 +1358,7 @@ class Settings(BaseSettings):
     demo_output_dir: Path = Path("demo_public")
     demo_database_url: str | None = None
     require_dashboard_auth: bool | None = None
-    # The chat assistant is off without a key. See docs/PRIVACY.md for what it sends.
+    # A key cannot enable a transfer without the explicit local development switch.
     assistant_api_key: SecretStr | None = None
     assistant_base_url: str = "https://api.groq.com/openai/v1"
     assistant_model: str = Field(default="openai/gpt-oss-120b", min_length=1)
@@ -1564,6 +1567,52 @@ class Settings(BaseSettings):
                         f"be combined with per-user RBAC in the {profile} profile"
                     )
         return self
+
+    @property
+    def head_blur_locked(self) -> bool:
+        flag = os.environ.get("LUMEN_ALLOW_HEAD_BLUR_DISABLE", self.allow_head_blur_disable)
+        return flag.strip().lower() not in {
+            "1", "true", "yes", "on",
+        }
+
+    @property
+    def privacy_locked(self) -> bool:
+        return self.deployment_profile != "local" or self.head_blur_locked
+
+    @property
+    def raw_upload_allowed(self) -> bool:
+        return not self.is_public_demo and not self.privacy_locked and self.development_raw_upload
+
+    @property
+    def development_upload_dir(self) -> Path:
+        output = self.output_dir.resolve()
+        return output.with_name(f"{output.name}-raw-development")
+
+    def is_raw_upload_path(self, path: Path) -> bool:
+        """Keep both generations of upload storage out of ordinary media serving."""
+        try:
+            resolved = path.resolve()
+            return any(
+                resolved.is_relative_to(root)
+                for root in (
+                    (self.output_dir / "uploads").resolve(),
+                    self.development_upload_dir.resolve(),
+                )
+            )
+        except (OSError, RuntimeError, ValueError):
+            return True
+
+    @property
+    def recorded_calibration_allowed(self) -> bool:
+        return not self.is_public_demo and not self.privacy_locked and self.development_recorded_calibration
+
+    @property
+    def external_transfer_allowed(self) -> bool:
+        return not self.is_public_demo and not self.privacy_locked and self.development_external_transfer
+
+    @property
+    def review_export_allowed(self) -> bool:
+        return not self.is_public_demo and not self.privacy_locked and self.development_review_export
 
     @property
     def has_static_api_keys(self) -> bool:
