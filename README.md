@@ -7,8 +7,28 @@ produces **reviewable candidate events** with short evidence clips. It detects p
 temporary per-camera track IDs, applies configurable zones and workstation profiles, and lets a
 manager confirm, dismiss, or mark an event as uncertain.
 
-Lumen does not identify people, score workers, infer intent, or connect to machine or safety
-systems. Track IDs are temporary and exist only inside one camera run.
+Lumen does not identify people by face or appearance, score workers, infer intent, or connect to
+machine or safety systems. Track IDs are temporary and exist only inside one camera run.
+
+> **Current operational status (commit `cb4ada6`, pending owner decisions `D1`–`D11`):**
+> **Factory collection is on hold.** Privacy-locked execution (`LUMEN_DEPLOYMENT_PROFILE=production`
+> or `container`, or `LUMEN_ALLOW_HEAD_BLUR_DISABLE` locking blur) enforces effective head blur,
+> disables recorded and live capture, raw uploads, USB and recorded calibration, pipeline
+> `WorkerIdStage` / `worker_id` tagging and `correct_event_worker` (after writability and
+> event-existence/scope checks), review exports/training, `POST /runs`, `/live/*`, recorded
+> operational media playback, and external transfers (assistant, Telegram, native network decoding,
+> live-stream proxy, and live HTTP delivery). Authorized worker-management operations
+> (`WorkerRegister`: `add`, `replace_tag`, `set_active`, `erase`) remain possible in non-public
+> writable deployments, subject to the existing permission (`workers:write`) and storage checks;
+> that reflects current code only and does not approve worker-tag issuance or cross-camera identity
+> pending `D3`. Selecting
+> [`configs/pilot_candidate.yaml`](configs/pilot_candidate.yaml) imposes pipeline-level restrictions
+> only; media playback authorization and withholding are controlled independently by
+> deployment/application settings (`Settings.privacy_locked`, `is_public_demo`, `is_raw_upload_path`)
+> and route-level policies. Use synthetic fixtures and `configs/pilot_candidate.yaml` for
+> privacy-locked rehearsals; see
+> [docs/production/PRODUCTION_READINESS_AUDIT.md](docs/production/PRODUCTION_READINESS_AUDIT.md) and
+> [docs/production/DECISIONS_REQUIRED.md](docs/production/DECISIONS_REQUIRED.md).
 
 ## Status
 
@@ -80,9 +100,25 @@ passes, temporal confirmation, and size plausibility for `possible_phone_use`.
 Completed runs are persisted when `output.write_db` is true (the default).
 
 When `LUMEN_DEMO_MODE` is unset, Lumen defaults to `"public"` (read-only synthetic demonstration
-mode) and refuses local pipeline runs, writes, and API startup. For local evaluation, runs, and
-review, set `LUMEN_DEMO_MODE=normal` (on bash/zsh: `export LUMEN_DEMO_MODE=normal`) and optionally
-point `LUMEN_DATABASE_URL` and `LUMEN_OUTPUT_DIR` at an isolated local directory.
+mode) and refuses local pipeline runs, writes, and API startup. For local synthetic evaluation,
+runs, and review, set `LUMEN_DEMO_MODE=normal` (on bash/zsh: `export LUMEN_DEMO_MODE=normal`) and
+optionally point `LUMEN_DATABASE_URL` and `LUMEN_OUTPUT_DIR` at an isolated local directory.
+
+Under `privacy_locked` mode (`LUMEN_DEPLOYMENT_PROFILE=production` or `container`, or `local` with
+`LUMEN_ALLOW_HEAD_BLUR_DISABLE` locking blur), non-synthetic ingestion, raw uploads, calibration,
+exports, pipeline `WorkerIdStage` tagging, `correct_event_worker` (after writability and
+event-existence/scope checks), and external transfers are disabled pending owner decisions `D1`–`D5`
+and `D10` (authorized worker-management operations remain possible in non-public writable
+deployments, subject to the existing permission and storage checks; see
+[docs/PRIVACY.md](docs/PRIVACY.md) and `D3`). In `privacy_locked` or
+`pilot_candidate` mode, `run_ingestion` requires locally staged
+model files for enabled stages with a configured `model` path whose resolved backend is `yolo` and
+that do not receive an explicit backend override object (no automatic weight download; `fake`/non-YOLO
+backends, disabled stages, `model: null`, and explicit override objects bypass that check). The
+four isolated synthetic-development switches (`LUMEN_DEVELOPMENT_RAW_UPLOAD`,
+`LUMEN_DEVELOPMENT_RECORDED_CALIBRATION`, `LUMEN_DEVELOPMENT_REVIEW_EXPORT`,
+`LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER`) default to off and have no effect under `public`,
+`production`, `container`, or blur-locked hosts.
 
 Try the demo first. It needs no weights, network, GPU, or real footage:
 
@@ -119,7 +155,9 @@ choose Confirm, Dismiss, or Uncertain. Dashboard, API, and repository reviews re
 of 1–2000 characters after trimming. Each accepted decision records the rationale and actor in the
 append-only audit history. Events start as `pending` and require a human decision.
 
-Run a real recording with zones:
+Run a recorded video with zones (**historical/isolated local development workflow only** —
+factory recordings are not approved pending `D1`–`D5`, and non-synthetic `lumen run` and
+`lumen camera check` are blocked when `privacy_locked`):
 
 ```powershell
 lumen camera check --video data/raw/pilot.mp4
@@ -136,7 +174,12 @@ lumen run `
 
 Zones are camera-specific native-pixel polygons. Draw them on the first video frame (the interactive
 window automatically scales oversized frames to fit your display while saving coordinates in true
-native pixels) and save a YAML file, then reference it from the run config:
+native pixels) and save a YAML file, then reference it from the run config.
+**Current enforced behavior:** CLI `lumen zones draw` is disabled in `public` mode and unless
+`LUMEN_DEVELOPMENT_RECORDED_CALIBRATION=1` in unlocked `local` `normal` mode (synthetic lab clips
+only; not approved for factory calibration pending `D1`–`D2`). The dashboard **Draw Zones** page is
+stricter: recorded calibration there additionally requires `LUMEN_DEVELOPMENT_RAW_UPLOAD=1` and
+unauthenticated `local_open` mode (`auth_method == "local_open"`):
 
 ```powershell
 lumen zones draw --video data/raw/pilot.mp4 --camera-id cam01 --out configs/zones/cam01.yaml
@@ -292,8 +335,16 @@ fragmentation before and after stitching. `configs/presets/fast.yaml` selects By
 
 ### Phone detection passes
 
-On Windows, Live Monitoring and Upload & Run's **Final config** both use
-`configs/final_config.yaml`, one four-model profile for people, pose, phones, and PPE.
+**Historical local Windows development profile (not approved for factory use):** On Windows,
+Live Monitoring and Upload & Run's **Final config** option used `configs/final_config.yaml`, one
+four-model profile for people, pose, phones, and PPE (`head_blur` off, `worker_id` on,
+`training_frames: 3`, `write_db: true`). **Current enforced behavior:** `privacy_locked` rejects
+`configs/final_config.yaml` and disables USB capture and unapproved collection. The synthetic-only
+candidate profile pending owner approval is [`configs/pilot_candidate.yaml`](configs/pilot_candidate.yaml)
+(`pilot_candidate: true`, `head_blur.enabled: true` with `kernel: 31`, `worker_id.enabled: false`,
+`training_frames: 0`, `write_db: false` — pipeline-level restrictions only; media playback
+authorization and withholding are controlled independently by deployment settings and route-level
+policies).
 **Phone candidates** counts unconfirmed phone detections on the current frame without drawing extra
 boxes. A wrist-confirmed phone is outlined in orange and adds **Phone** to a person's label. A
 person turns red with a filled label only while a rule event is open, such as **PHONE USE**. See the [Windows camera setup](docs/DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform).
@@ -624,8 +675,10 @@ $env:DATABASE_URL = "postgresql+psycopg://lumen:secret@localhost:5432/lumen"
 lumen run --video data/raw/pilot.mp4 --camera-id cam01 --config configs/default.yaml
 ```
 
-The `LUMEN_DATABASE_URL` spelling takes precedence when both are set. Tables are created on
-startup; there is no migration tool in Phase 1. Back up the database before changing versions.
+The `LUMEN_DATABASE_URL` spelling takes precedence when both are set. Schema versions are tracked in
+`schema_migrations` (`0001_core_tables` through `0005_worker_identity`); inspect or run upgrades
+with `lumen db status` and `lumen db migrate` (historically early Phase 1 had no migration tool).
+Back up the database before changing versions.
 
 ### Review API
 
@@ -636,7 +689,21 @@ lumen serve --host 127.0.0.1 --port 8000
 
 Interactive documentation is at `http://127.0.0.1:8000/docs`. Endpoints:
 
-- `POST /runs` - register an externally produced run manifest (returns `409` for a duplicate).
+- `GET /runs` - list persisted run manifests (`video_path` is redacted to `stream://redacted` for
+  network URIs except valid `live://camera/<id>` identifiers matching
+  `live://camera/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`, which are preserved, and to
+  `recording://withheld` for local files when `privacy_locked`).
+- `POST /runs` - register an externally produced run manifest. Request bodies failing `RunManifest`
+  schema validation (`src/lumen/schemas.py`, `LumenModel` with `extra="forbid"` to reject unknown
+  fields) can return HTTP `422` before
+  handler-level checks run. For a valid manifest, authentication and authorization
+  (`require_permission(Permission.RUNS_WRITE)`, rejecting mapped live-worker keys) return `401` when
+  unauthenticated or `403` when unauthorized. Inside the handler, `privacy_locked` returns `403`
+  (`run registration is disabled pending media approval`); path validation then returns `400`
+  (`run_id must stay within LUMEN_OUTPUT_DIR`) if the resolved target equals `LUMEN_OUTPUT_DIR`,
+  escapes it, or falls inside a prohibited raw-upload root (`<output_dir>/uploads` or
+  `*-raw-development`); and a duplicate `run_id` returns `409`. Not every invalid request follows
+  the same status-code path.
 - `GET /events` - filter by `date` (UTC), `camera_id`, `zone_id`, `event_type`, `review_status`,
   `run_id`, with `limit` and `offset`.
 - `GET /events/{event_id}` - full candidate event with evidence references.
@@ -644,12 +711,22 @@ Interactive documentation is at `http://127.0.0.1:8000/docs`. Endpoints:
   required string `note` of 1–2000 characters after trimming. An invalid note returns HTTP `422`.
   Each accepted decision appends an audit row with the trimmed note and actor.
 - `GET /events/{event_id}/audit` - append-only review history for one event.
-- `GET /clips/{clip_id}` - evidence clip. Only files under the registered run output directory
-  are served; traversal and absolute paths are rejected.
-- `GET /health` - liveness plus a database ping.
+- `GET /clips/{clip_id}` - evidence clip. Auth (`events:read`, rejecting mapped live-worker keys)
+  runs first (`401` unauthenticated, `403` unauthorized). Next, `privacy_locked` returns HTTP `404`
+  (`clip unavailable pending provenance review`). Otherwise only files under the registered run
+  output directory (and outside raw upload roots) are served with
+  `Cache-Control: private, no-store`; missing clips, traversal, absolute paths, and raw upload roots
+  return `404`.
+- `GET /health` - liveness plus a database ping (returns generic `503` `database unavailable: [REDACTED]` on failure).
 
 The API requires authentication by default: per-user bearer tokens (`LUMEN_AUTH_ENABLED=1` with
-`LUMEN_AUTH_SECRET`) or static keys such as `LUMEN_API_KEY`. There is no implicit unauthenticated
+`LUMEN_AUTH_SECRET`) or static keys such as `LUMEN_API_KEY`. Mapped live-worker keys
+(`LUMEN_LIVE_WORKER_CAMERA_KEYS`) are restricted to `/live/*` endpoints. When
+`LUMEN_LIVE_INGESTION_ENABLED` is off at startup, the `/live` router is not mounted (`404` before
+auth runs). When `/live` is mounted, authentication and worker-key checks run before route privacy
+checks: unauthenticated calls return `401`, non-`runs:write` or unmapped/non-dedicated callers
+return `403`, and valid mapped worker-key requests subsequently receive `404` when `privacy_locked`
+or live ingestion is disabled. There is no implicit unauthenticated
 ADMIN fallback. For loopback-only local development without credentials, opt in explicitly with
 `LUMEN_ALLOW_INSECURE_LOCAL_API=1`; it is disabled by default and rejected in production/container
 profiles, on non-loopback hosts or binds, and when proxy headers are trusted. `lumen serve` refuses a
@@ -664,7 +741,10 @@ lumen dashboard --port 8501
 ```
 
 Open `http://127.0.0.1:8501`. The dashboard reads the same SQLite or PostgreSQL database directly
-(D-007); no API key is needed because it binds to loopback only. It provides:
+(D-007); loopback-only local development without credentials requires no API key when auth is not
+enabled, whereas per-user RBAC is mandatory in `production`/`container` profiles (and whenever auth
+is enabled or users exist). Under `privacy_locked`, recorded media playback is withheld pending
+provenance review. It provides:
 
 - a run selector and filters for event type, review status, and zone;
 - a paginated candidate event queue and a detail view with the rule explanation, effective parameters,
@@ -694,7 +774,11 @@ hosted deployments use per-user RBAC: set `LUMEN_AUTH_ENABLED=1` with a strong `
 and provision the first administrator via `LUMEN_BOOTSTRAP_ADMIN_USERNAME` plus a password/password
 file (first start only) or `lumen auth bootstrap-admin`. The legacy shared
 `LUMEN_DASHBOARD_PASSWORD` remains only for local compatibility. Durable runs and authored zones
-also need a persistent volume for `/data`. The public demo accepts no uploads, reviews, or zone
+also need a persistent volume for `/data`. Container and production deployments enforce
+`privacy_locked` (`LUMEN_DEPLOYMENT_PROFILE=container`/`production`, and
+`LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` in `Dockerfile`), keeping raw uploads, calibration, exports,
+live/recorded factory collection, external transfers, and recorded operational media disabled
+pending owner approvals (`D1`–`D5`, `D10`). The public demo accepts no uploads, reviews, or zone
 writes. See [docs/AUTH.md](docs/AUTH.md) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ### Evaluation
@@ -759,17 +843,18 @@ video remain available. Run file-based evaluations before expiring their inputs.
 | Command | Purpose |
 | --- | --- |
 | `lumen demo --output-dir outputs/demo --force` | Generate a synthetic clip and run the full pipeline |
-| `lumen run --video ... --camera-id ... --config ...` | Process one recorded video |
+| `lumen run --video ... --camera-id ... --config ...` | Process one recorded video (blocked for non-synthetic input when `privacy_locked`) |
 | `lumen run ... --preset balanced` | Apply a named tuning preset to the base config |
-| `lumen stream --source ... --camera-id ...` | Process a bounded live RTSP/HTTP stream or multi-frame source |
-| `lumen camera check --video ...` | Report camera quality, global motion, and recommendations |
+| `lumen stream --source ... --camera-id ...` | Process a bounded live RTSP/HTTP stream or multi-frame source (blocked when `privacy_locked`; native network decoding also requires `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1`) |
+| `lumen camera check --video ...` | Report camera quality, global motion, and recommendations (blocked when `privacy_locked`) |
 | `lumen bench --video ... --presets fast,balanced,accurate` | Compare presets and write `reports/bench.md` |
-| `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons |
+| `lumen zones draw --video ... --camera-id ... --out ...` | Draw native-pixel zone polygons (requires `LUMEN_DEVELOPMENT_RECORDED_CALIBRATION=1` in unlocked `local` mode) |
 | `lumen validate-config configs/default.yaml` | Validate YAML and print the config hash |
 | `lumen validate-config configs/default.yaml --preset balanced` | Validate a base config with a preset |
 | `lumen export-schemas` | Write `schemas/*.json` |
-| `lumen data export-reviews` | Turn reviewed events into labelled training images |
-| `lumen train-from-reviews` | Train one model from reviews and compare it with the current one |
+| `lumen data export-reviews` | Turn reviewed events into labelled training images (requires `LUMEN_DEVELOPMENT_REVIEW_EXPORT=1` in unlocked `local` mode, `LUMEN_REVIEW_EXPORT_API_KEY` with `reviews:export`, and audit logging) |
+| `lumen train-from-reviews` | Train one model from reviews and compare it with the current one (same export gate as `data export-reviews`) |
+| `lumen db status` / `lumen db migrate` | Inspect or apply schema migrations (`0001`–`0005`) |
 | `lumen serve --host 127.0.0.1 --port 8000` | Start the review API |
 | `lumen dashboard --port 8501` | Start the Streamlit review dashboard |
 | `lumen eval report --run-dir ...` | Write a Markdown evaluation report |
@@ -797,9 +882,13 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 - Inactivity is disabled by default, excludes stationary tasks and allowed waits, and still needs
   review when enabled.
 - Track IDs are temporary and per-camera; ID switches can split or merge evidence intervals.
-- Head blur reduces identifiability but is not anonymization. Evidence is sensitive workplace data.
-- SQLite is the default repository and Phase 1 has no migration tool. Retention is manual; there is
-  no scheduler.
+- Head blur reduces identifiability but is not anonymization; detector misses or occlusion can leave
+  heads unblurred. Evidence is sensitive workplace data.
+- SQLite is the default repository. Schema migrations `0001`–`0005` are managed via `lumen db migrate`
+  (historically early Phase 1 had no migration tool). Retention is manual; there is no scheduler and
+  no approved retention period (`D5` open).
+- Factory collection, raw media access, USB/recorded calibration, exports, and external transfers
+  are not currently approved and remain blocked under `privacy_locked` pending `D1`–`D11`.
 - Runtime and accuracy depend on hardware, codecs, model files, camera geometry, and thresholds.
 - Camera-check blur, brightness, contrast, and motion are heuristic measurements, not calibrated
   quality scores. Stabilization only corrects small global motion and cannot recover motion blur or
@@ -811,19 +900,36 @@ accepts COCO detection JSON, MOT `gt.txt`, and Lumen event annotations, and writ
 
 ## Privacy and safety
 
-- Alerts are candidates, never conclusions. Event names use words such as
-  `possible_phone_use` and `inactivity_candidate`.
-- No face recognition, no appearance-based re-identification, and no audio.
-- Registered workers are identified only by a printed tag, and anyone else shows as a temporary `Person 1`. Names
-  are stored in the database for safety follow-up, with restricted access and an erase function. See
-  [Worker identity](docs/WORKER_IDENTITY.md).
-- The MVP business plan no longer requires head blur. The local Windows pilot leaves it off for
-  live preview, new recordings, and evidence. Local uploads leave it off by default and offer an
-  opt-in. The standard CLI profile enables it, and hosted dashboard deployments enforce it.
+- Alerts are **pending candidates**, never confirmed violations or conclusions. Event names use
+  words such as `possible_phone_use` and `inactivity_candidate`, and every candidate requires human
+  review.
+- No face recognition, no appearance-based cross-camera re-identification, and no audio.
+- **Worker identity (historical/development feature vs current containment):** In unlocked local
+  development (`configs/final_config.yaml`), registered workers could be identified by a printed tag
+  (with names in the database and an erase function; see [Worker identity](docs/WORKER_IDENTITY.md)).
+  **Current enforced behavior:** `privacy_locked` and `configs/pilot_candidate.yaml` disable
+  `WorkerIdStage` and strip `worker_id` values from tracked detections; `correct_event_worker`
+  checks repository writability (`ReadOnlyError`) and event existence/scope (`EventNotFoundError`)
+  before rejecting with `StorageError` when `privacy_locked`. Authorized worker-management
+  operations (`WorkerRegister`: `add`, `replace_tag`, `set_active`, `erase`) and the Workers page
+  (`app_pages/workers.py`) do not check `privacy_locked`, so they remain possible in non-public
+  writable deployments, subject to the existing permission (`workers:write`) and storage checks.
+  This reflects current code only — it does not approve future worker-tag issuance or cross-camera
+  identity while `D1`/`D3` remain open.
+- **Head blur (historical/development behavior vs current containment):** Historically, the local
+  Windows pilot profile (`configs/final_config.yaml`) left head blur off for live preview, new
+  recordings, and evidence, and local uploads offered an opt-in. **Current enforced behavior:**
+  `privacy_locked` (`production`/`container` profiles or `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`) and
+  `configs/pilot_candidate.yaml` require effective head blur (odd `kernel >= 3`) on both annotated
+  video and evidence clips and fail closed on blur errors. Separately from the pipeline profile,
+  application/deployment settings (`Settings.privacy_locked`, `is_public_demo`, `is_raw_upload_path`)
+  and route-level authorization govern whether dashboard and API media playback paths serve or
+  withhold recorded media; selecting `pilot_candidate.yaml` alone does not disable every playback
+  path.
 - Movement features are aggregate observations about temporary tracks, never worker scores or
   productivity measures.
-- Standing still is not treated as not working. Inactivity is disabled by default and requires a
-  workstation profile with explicit exceptions.
+- Standing still is not treated as not working. Inactivity is disabled by default in
+  `configs/default.yaml` and requires a workstation profile with explicit exceptions.
 - No integration with machine control or safety systems.
 
 See [docs/PRIVACY.md](docs/PRIVACY.md) for the data-flow, retention, head-blur, and access
@@ -858,9 +964,14 @@ docs/          contracts, rules, privacy, annotation guidance, extension guide
 - [docs/CONTRACTS.md](docs/CONTRACTS.md) - module input/output contracts
 - [docs/RULES.md](docs/RULES.md) - event rules, lifecycle, and workstation profiles
 - [docs/PRIVACY.md](docs/PRIVACY.md) - privacy, retention, access, and safety limits
+- [docs/AUTH.md](docs/AUTH.md) - authentication, RBAC, sessions, API keys, and security audit
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding rules, profiles, and perception backends
 - [docs/ANNOTATION_GUIDELINES.md](docs/ANNOTATION_GUIDELINES.md) - evaluation labels and matching
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) - free public demo and container deployment on Render/Fly/Railway
+- [docs/DEPLOYMENT_COMPOSE.md](docs/DEPLOYMENT_COMPOSE.md) - single-host Docker Compose deployment
+- [docs/LIVE_MONITORING.md](docs/LIVE_MONITORING.md) - live worker setup notes and December 2026 lab trials
+- [docs/production/PRODUCTION_READINESS_AUDIT.md](docs/production/PRODUCTION_READINESS_AUDIT.md) - production readiness audit and risk register
+- [docs/production/DECISIONS_REQUIRED.md](docs/production/DECISIONS_REQUIRED.md) - open owner decisions (`D1`–`D11`) and privacy release gates
 - [reports/eval_report.md](reports/eval_report.md) - committed synthetic evaluation sample
 
 ### Offline assembly experiments

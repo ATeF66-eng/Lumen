@@ -5,12 +5,39 @@ Streamlit assets and WebSocket upgrades and FastAPI's `/docs` and
 `/openapi.json` routes. Streamlit accesses storage directly. Both applications
 read and write the same operational and identity database on the host.
 
+> **Current enforced containment (commit `cb4ada6`):** `compose.yaml` pins
+> `LUMEN_DEPLOYMENT_PROFILE=production` (and the image sets `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`),
+> so both services run in `Settings.privacy_locked` mode. Factory collection, raw uploads
+> (`RetiredEvidenceVideoMiddleware` on Streamlit's `st.App` returns `404` for `/_stcore/upload_file/`
+> when `not raw_upload_allowed`, and `401` for `/media/*` when
+> `(settings.privacy_locked or path.endswith(".mp4")) and not settings.is_public_demo` — blocking
+> `/media/*.mp4` even when `privacy_locked` is false in non-public mode; in Compose,
+> `privacy_locked` is engaged, so all `/media/*` requests return `401`), USB/recorded calibration,
+> review exports/training, pipeline `WorkerIdStage` tagging, `correct_event_worker` (after
+> writability and event-existence/scope checks — authorized worker-management operations via
+> `WorkerRegister`: `add`, `replace_tag`, `set_active`, and `erase` remain possible in non-public
+> writable deployments, subject to the existing permission (`workers:write`) and storage checks;
+> that reflects current code only and does not approve tag issuance or cross-camera identity
+> pending `D3`), `POST /runs` (schema-invalid bodies can return `422`
+> before handler checks; for valid manifests, `401`/`403` auth, then `403` privacy lock, then `400`
+> when the target equals `LUMEN_OUTPUT_DIR`, escapes it, or enters a raw upload root; `409`
+> duplicate), `/live/*` (`404` before auth when unmounted; when mounted, `401`/`403` auth and
+> worker-key validation before `404` privacy check),
+> recorded operational media delivery (`GET /clips/{clip_id}` checks `401`/`403` auth before `404`
+> privacy lock; `evidence_media` and `camera_wall_media` withhold media), and external transfers
+> (assistant, Telegram, native network decoding, and live-stream proxy) are **disabled** pending
+> owner decisions `D1`–`D11`. Enabled YOLO stages without an explicit caller-supplied backend
+> override object require locally staged model files (no automatic weight download).
+
 Use Docker Engine 28 or newer with the Docker Compose plugin on a Linux host
 with local disk storage. Older engines have a known limitation for
 [loopback port publishing](https://docs.docker.com/engine/network/port-publishing/).
 The CPU image installs FFmpeg and Torch and downloads detector
 weights during a normal build. Allow disk space and network access to build it.
-The dashboard also has outbound access for camera sources and model downloads.
+Although `compose.yaml` attaches the dashboard to the `dashboard-egress` Docker network
+(historically intended for camera sources and model downloads), application-level `privacy_locked`
+containment currently blocks camera sources, automatic model downloads, and external transfers
+pending `D1`–`D5` and `D10`.
 
 ## Local startup
 
@@ -110,9 +137,12 @@ checks for an active administrator before launching Streamlit. Its health URL
 then checks that Streamlit is serving. The API runs
 `lumen serve --host 0.0.0.0 --port 8000` under one Uvicorn worker with the
 guarded FastAPI factory. After startup its health URL pings the database and
-returns a generic 503 if the ping fails. These checks cover service availability,
+returns a generic `503` (`database unavailable: [REDACTED]`) if the ping fails. These checks cover service availability,
 with application authentication still required for protected routes. They do
 not verify cameras, inference, machine telemetry, or industrial readiness.
+Setting `LUMEN_LIVE_INGESTION_ENABLED=true` or `LUMEN_DASHBOARD_LIVE_STREAM_ENABLED=true` in
+`.env` does **not** bypass `privacy_locked` containment (or the `external_transfer_allowed` gate
+on the dashboard proxy) pending `D1`–`D5` and `D10`.
 Caddy waits for both containers to pass their Compose probes before starting
 and checks each upstream periodically after that.
 
@@ -150,5 +180,8 @@ Copying a live SQLite database file alone can omit data still in its WAL.
 For filesystem-level backups, stop all writers and capture the full application
 volume including SQLite sidecars and artifacts. Use SQLite-aware tooling for
 online database backups. Backup automation and recovery validation are future
-work. Lumen remains a demonstration and development platform without field
-validation.
+work (pending `D4`, `D5`, and `D7`). Any historical files in an existing
+`lumen-data` volume (including legacy `outputs/uploads/` roots) are excluded from
+derived media serving and should be treated as restricted pending provenance review.
+Lumen remains a demonstration and development platform without field validation
+or factory approval (`D1`–`D11` open).
