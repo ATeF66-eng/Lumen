@@ -38,7 +38,7 @@ def test_live_run_saves_intervals_until_it_ends(monkeypatch, ending):
     monkeypatch.setattr(usb_camera.CameraRun, "_warm", lambda self: None)
     run = usb_camera.CameraRun(lambda: None)
     run._warm_models = Future()
-    run._warm_models.set_result((object(), models))
+    run._warm_models.set_result((load_config(usb_camera._CONFIGS / WINDOWS_SAFETY_CONFIG), models))
     calls = []
 
     def next_reader(*_, **__):
@@ -76,7 +76,7 @@ def test_live_events_send_an_alert_with_the_camera_name(monkeypatch):
     monkeypatch.setattr(usb_camera.CameraRun, "_warm", lambda self: None)
     run = usb_camera.CameraRun(lambda: None)
     run._warm_models = Future()
-    run._warm_models.set_result((object(), models))
+    run._warm_models.set_result((load_config(usb_camera._CONFIGS / WINDOWS_SAFETY_CONFIG), models))
     alerts, flushed = [], []
     run._alerts = type("Sender", (), {
         "__call__": lambda self, alert: alerts.append(alert),
@@ -153,7 +153,7 @@ def test_engine_belongs_to_one_checkpoint_and_failures_keep_pytorch(tmp_path):
 
 def test_camera_stream_requires_a_current_authorized_session(monkeypatch):
     settings = SimpleNamespace(
-        is_public_demo=False, dashboard_usb_camera=True, session_ttl_seconds=60
+        is_public_demo=False, dashboard_usb_camera=True, session_ttl_seconds=60, privacy_locked=False
     )
     status = {"value": 204}
     monkeypatch.setattr(usb_media, "get_settings", lambda: settings)

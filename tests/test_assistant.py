@@ -26,7 +26,10 @@ KEY = "test-key-for-the-assistant"
 
 
 def settings(**values) -> Settings:
-    return Settings(_env_file=None, assistant_api_key=KEY, **values)
+    return Settings(
+        _env_file=None, demo_mode="normal", development_external_transfer=True,
+        assistant_api_key=KEY, **values,
+    )
 
 
 def user(role: Role = Role.ADMIN, **values) -> AuthContext:
@@ -149,7 +152,10 @@ def test_a_key_must_not_travel_unencrypted() -> None:
     assert is_configured(settings())
     assert not is_configured(Settings(_env_file=None, assistant_api_key=" "))
     assert is_configured(
-        Settings(_env_file=None, assistant_base_url="http://localhost:11434/v1")
+        Settings(
+            _env_file=None, demo_mode="normal", development_external_transfer=True,
+            assistant_base_url="http://localhost:11434/v1",
+        )
     )
     with pytest.raises(ValidationError):
         settings(assistant_base_url="http://example.com/v1")
@@ -158,3 +164,87 @@ def test_a_key_must_not_travel_unencrypted() -> None:
 def test_the_guide_has_text_for_every_topic() -> None:
     assert {"live", "review", "training", "privacy"} <= set(help_topics())
     assert all(len(text) > 80 for text in help_topics().values())
+
+
+def test_hides_short_names_and_worker_identifiers(repository: Repository, tmp_path: Path) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    worker = repository.workers.add("Li", employee_number="LI-78265", actor="test")
+    assert worker.worker_id == "W-001"
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Did Li or W-001 or LI-78265 visit the line list?",
+        [{"role": "user", "content": "Check li and w-001 and li-78265"}],
+    )
+    sent = json.dumps(service.bodies)
+    assert re.search(r"\bli\b", sent, flags=re.IGNORECASE) is None
+    assert "w-001" not in sent.lower()
+    assert "li-78265" not in sent.lower()
+    assert "78265" not in sent
+    assert "[worker]" in sent
+    assert "[worker-id]" in sent
+    assert "line list" in sent
+
+
+def test_hides_unicode_names_without_keyerror(repository: Repository, tmp_path: Path) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Li", actor="test")
+    repository.workers.add("İpek", actor="test")
+    repository.workers.add("Groß", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Check İpek, ipek, İPEK, Groß, groß, GROẞ, Li, li, and Lİ on the line list.",
+        [],
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for name in ("İpek", "ipek", "İPEK", "Groß", "groß", "GROẞ", "Lİ"):
+        assert name not in sent
+    assert re.search(r"\bli\b", sent, flags=re.IGNORECASE) is None
+    assert sent.count("[worker]") == 9
+    assert "line list" in sent
+
+
+def test_hides_casefold_colliding_unicode_spellings(repository: Repository, tmp_path: Path) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Groß", actor="test")
+    repository.workers.add("Gross", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Compare Groß, Gross, groß, gross, GROSS, and GROẞ; leave engrossed in the line list.",
+        [{"role": "user", "content": "Earlier notes mentioned Groß, Gross, groß, and gross."}],
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for variant in ("Groß", "Gross", "groß", "gross", "GROSS", "GROẞ"):
+        assert re.search(rf"(?<!\w){re.escape(variant)}(?!\w)", sent) is None
+    assert sent.count("[worker]") == 10
+    assert "engrossed" in sent
+    assert "line list" in sent
+
+
+def test_casefold_collision_preserves_worker_vs_id_tags(
+    repository: Repository, tmp_path: Path
+) -> None:
+    import re
+
+    repository.save_run(make_manifest(), tmp_path, events=[make_event(event_id="e1")])
+    repository.workers.add("Groß", employee_number="Gross", actor="test")
+    service = Service({"content": "No data."})
+    assistant(repository, service).ask(
+        "Check Groß, groß, GROẞ, Gross, gross, and GROSS; engrossed stays.",
+        [{"role": "user", "content": "History: Groß and Gross"}],
+    )
+    sent_messages = service.bodies[-1]["messages"]
+    assert sent_messages[1]["content"] == "History: [worker] and [worker-id]"
+    assert sent_messages[-1]["content"] == (
+        "Check [worker], [worker], [worker], [worker-id], [worker-id], and [worker-id]; "
+        "engrossed stays."
+    )
+    sent = json.dumps(service.bodies, ensure_ascii=False)
+    for variant in ("Groß", "groß", "GROẞ", "Gross", "gross", "GROSS"):
+        assert re.search(rf"(?<!\w){re.escape(variant)}(?!\w)", sent) is None
+    assert "engrossed" in sent

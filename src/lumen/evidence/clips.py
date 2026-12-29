@@ -177,8 +177,15 @@ class EvidenceManager:
 
     def close(self) -> None:
         """Close any open encoders. Safe to call after :meth:`finalize`."""
+        first_error: Exception | None = None
         for recorder in list(self._recorders.values()):
-            self._finalize_recorder(recorder)
+            try:
+                self._finalize_recorder(recorder)
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
 
     def _start_recorder(self, event: OpenedEvent) -> None:
         clip_rel = Path("clips") / f"{event.event_id}.mp4"

@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
+from lumen.config import ConfigError, get_settings
 from lumen.context.zones import ZoneError, validate_zones_file
 from lumen.dashboard.upload_runner import (
     DEFAULT_UPLOADS_DIR,
     find_repo_root,
     sanitize_upload_filename,
 )
-from lumen.ingestion.usb_camera import CameraDevice
 from lumen.ingestion.video import VideoReader
 from lumen.schemas import Zone, ZoneKind, ZonesFile
 
@@ -32,18 +31,10 @@ _KIND_BGR_COLORS: dict[ZoneKind, tuple[int, int, int]] = {
 _VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".webm")
 
 
-@dataclass(frozen=True)
-class CameraSnapshot:
-    """Keep the same snapshot type when Streamlit re-executes a drawing page."""
-
-    device: CameraDevice
-    user_id: str | None
-    capture_id: str
-    image: tuple[str, int, int]
-
-
 def extract_first_frame_png_b64(video_path: Path) -> tuple[str, int, int]:
     """Read frame 0 from ``video_path`` and return ``(png_base64, width, height)``."""
+    if not get_settings().recorded_calibration_allowed:
+        raise ConfigError("Recorded calibration is disabled pending owner approval")
     with VideoReader(video_path) as reader:
         sample = next(reader.iter_sampled(target_fps=reader.metadata.fps, max_inference_width=0, max_frames=1))
         return encode_zone_frame(sample.original)
@@ -151,6 +142,8 @@ def build_zones_file_from_raw(
 
 def render_zones_preview_rgb(video_path: Path, zones: Sequence[Zone]) -> np.ndarray:
     """Render saved polygons over frame 0 and return an RGB array for ``st.image``."""
+    if not get_settings().recorded_calibration_allowed:
+        raise ConfigError("Recorded calibration is disabled pending owner approval")
     with VideoReader(video_path) as reader:
         sample = next(reader.iter_sampled(target_fps=reader.metadata.fps, max_inference_width=0, max_frames=1))
         bgr = sample.original.copy()

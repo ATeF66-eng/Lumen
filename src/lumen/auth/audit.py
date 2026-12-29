@@ -267,9 +267,14 @@ class SecurityAuditLogger:
                 session.refresh(row)
                 return _row_to_entry(row)
         except SQLAlchemyError as exc:
-            logger.exception("failed to write security audit event action=%s", action)
+            logger.error(
+                "failed to write security audit event action=%s error_type=%s",
+                action, type(exc).__name__,
+            )
             if fail_closed:
-                raise SecurityAuditError(f"failed to record security audit event {action}: {exc}") from exc
+                raise SecurityAuditError(
+                    f"failed to record security audit event {action} ({type(exc).__name__})"
+                ) from None
             return None
 
     def list_events(

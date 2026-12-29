@@ -291,3 +291,40 @@ def test_completed_recorder_releases_images_and_can_be_drained(tmp_path):
     assert manager.take_ready()["evt-1"].frame_count == 1
     assert manager.take_ready() == {}
     assert manager.finalize() == {}
+
+
+def test_close_continues_after_first_recorder_raises(tmp_path: Path) -> None:
+    from lumen.evidence.clips import _Recorder
+
+    closed: list[str] = []
+
+    class FakeWriter:
+        def __init__(self, event_id: str, *, fail: bool = False) -> None:
+            self._event_id = event_id
+            self._fail = fail
+
+        def close(self) -> None:
+            closed.append(self._event_id)
+            if self._fail:
+                raise RuntimeError("first writer close failed")
+
+    manager = EvidenceManager(
+        output_dir=tmp_path, size=(320, 240), fps=5.0, pre_roll_s=0.0, post_roll_s=0.0,
+        keyframes=False, render=render,
+    )
+    manager._recorders["evt-1"] = _Recorder(
+        event_id="evt-1", event_type=EventType.ZONE_ENTRY, track_id=1, event_start_s=0.0,
+        bbox=BBOX, clip_rel_path="clips/evt-1.mp4",
+        writer=FakeWriter("evt-1", fail=True),  # type: ignore[arg-type]
+    )
+    manager._recorders["evt-2"] = _Recorder(
+        event_id="evt-2", event_type=EventType.ZONE_ENTRY, track_id=2, event_start_s=0.0,
+        bbox=BBOX, clip_rel_path="clips/evt-2.mp4",
+        writer=FakeWriter("evt-2"),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(RuntimeError, match="first writer close failed"):
+        manager.close()
+
+    assert closed == ["evt-1", "evt-2"]
+    assert manager._recorders == {}

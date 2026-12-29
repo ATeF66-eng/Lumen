@@ -47,7 +47,7 @@ _grants: dict[str, _Grant] = {}
 def issue_usb_media(session_token: str, camera: CameraSession) -> tuple[str, str] | None:
     """Return a stable URL and separate proof for one signed-in dashboard session."""
     settings = get_settings()
-    if not _enabled or settings.is_public_demo or not settings.dashboard_usb_camera:
+    if not _enabled or settings.is_public_demo or settings.privacy_locked or not settings.dashboard_usb_camera:
         return None
     proof = hmac.digest(_PROOF_KEY, session_token.encode(), "sha256").hex()
     grant_id = hash_token(proof)
@@ -119,7 +119,7 @@ class _CameraResponse(StreamingResponse):
 async def serve_usb_media(request: Request) -> Response:
     """Exchange the proof for an HTTP-only cookie, or stream the active camera."""
     settings = get_settings()
-    if settings.is_public_demo or not settings.dashboard_usb_camera:
+    if settings.is_public_demo or settings.privacy_locked or not settings.dashboard_usb_camera:
         return Response(status_code=404, headers=MEDIA_HEADERS)
     proof = read_media_proof(request, _COOKIE)
     if proof is None:

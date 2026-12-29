@@ -26,8 +26,10 @@ services:
         value: "0"
       # Prompted when the blueprint is created; never commit real secrets.
       # LUMEN_AUTH_SECRET must be at least 32 random characters. The bootstrap
-      # administrator is provisioned once on first start, then the bootstrap
-      # password variable should be removed from the service.
+      # administrator is provisioned once on first start; after confirming
+      # durable/persistent identity storage (not ephemeral disk), remove ALL
+      # bootstrap variables (username and password) together from the service.
+      # Leaving only the username fails subsequent startups.
       - key: LUMEN_AUTH_SECRET
         sync: false
       - key: LUMEN_BOOTSTRAP_ADMIN_USERNAME

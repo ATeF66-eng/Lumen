@@ -2,11 +2,30 @@
 
 from __future__ import annotations
 
-from lumen.config import AppConfig
+from lumen.config import AppConfig, ConfigError, get_settings
 from lumen.events.coverage import RuleCapabilities
 from lumen.perception.base import Detector, PhoneDetector, PoseEstimator, Tracker
 from lumen.perception.filters import PERSON_CLASS
 from lumen.perception.phone import WRIST_KEYPOINT_NAMES, resolve_phone_mode
+
+
+def validate_media_preflight(config: AppConfig, *, synthetic_input: bool = False) -> None:
+    """Check privacy before opening inputs, creating writers, or publishing callbacks."""
+    locked = get_settings().privacy_locked or config.pilot_candidate
+    if not locked:
+        return
+    blur = config.evidence.head_blur
+    if not (
+        blur.enabled and blur.apply_to_annotated_video and blur.apply_to_evidence
+        and type(blur.kernel) is int and blur.kernel >= 3 and blur.kernel % 2 == 1
+    ):
+        raise ConfigError("Deployment requires effective head blur for video and evidence")
+    if config.pilot_candidate and (
+        config.perception.worker_id.enabled or config.evidence.training_frames or config.output.write_db
+    ):
+        raise ConfigError("The pilot candidate requires no worker identity, clean frames, or database writes")
+    if not synthetic_input:
+        raise ConfigError("Recorded and live collection is disabled pending raw-media approval")
 
 
 def configured_capabilities(

@@ -8,7 +8,8 @@ import uuid
 from datetime import date as date_type
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from lumen import __version__
@@ -51,6 +52,7 @@ from lumen.auth.audit import (
 from lumen.auth.context import AuthContext
 from lumen.auth.passwords import PasswordPolicyError
 from lumen.auth.rbac import Permission
+from lumen.auth.redaction import redact_audit_for_context, redact_event_for_context
 from lumen.auth.service import (
     ApiKeyNotFoundError,
     ApiKeyRecord,
@@ -66,6 +68,7 @@ from lumen.auth.service import (
 )
 from lumen.auth.startup import ensure_auth_startup
 from lumen.config import Settings, get_settings, is_loopback_host
+from lumen.pipeline.manifest import relative_display_path
 from lumen.schemas import (
     AuditEntry,
     Event,
@@ -82,10 +85,30 @@ from lumen.storage import (
     Repository,
 )
 from lumen.storage.db import Database
+from lumen.storage.secure_files import (
+    API_PRIVATE_MEDIA_HEADERS,
+    PrivateMediaResponse,
+    UnsafeEvidencePathError,
+    open_confined_regular_file,
+    validate_relative_evidence_path,
+    validate_unnormalized_root,
+)
 
 logger = logging.getLogger(__name__)
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_TOKEN_SHAPED_REQUEST_ID_RE = re.compile(r"(?:lmn1\.|lmn_k_)", re.IGNORECASE)
+_REDACTED_RUN_ERROR = "Diagnostic details withheld."
+
+
+def _safe_request_id(raw_value: str) -> str:
+    candidate = raw_value.strip()
+    if (
+        _SAFE_REQUEST_ID_RE.fullmatch(candidate)
+        and not _TOKEN_SHAPED_REQUEST_ID_RE.search(candidate)
+    ):
+        return candidate
+    return uuid.uuid4().hex[:16]
 
 
 def _to_user_response(user: UserRecord) -> UserResponse:
@@ -228,12 +251,24 @@ def create_app(
 
     @app.middleware("http")
     async def _request_id_middleware(request: Request, call_next: object) -> Response:
-        raw_id = request.headers.get("X-Request-ID", "").strip()
-        req_id = raw_id if _SAFE_REQUEST_ID_RE.fullmatch(raw_id) else uuid.uuid4().hex[:16]
+        req_id = _safe_request_id(request.headers.get("X-Request-ID", ""))
         request.state.request_id = req_id
-        response: Response = await call_next(request)  # type: ignore[operator]
+        try:
+            response: Response = await call_next(request)  # type: ignore[operator]
+        except Exception as exc:
+            logger.error("request failed request_id=%s error_type=%s", req_id, type(exc).__name__)
+            response = JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
         response.headers["X-Request-ID"] = req_id
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # A missing field can put the entire request body, including passwords, in input.
+        errors = [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": errors})
 
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
@@ -389,7 +424,18 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.RUNS_READ)),
     ) -> list[RunManifest]:
         runs = request.app.state.repository.scoped_to(ctx.camera_scope).list_runs(limit=limit, offset=offset)
-        return [stored.manifest for stored in runs]
+        manifests = []
+        for stored in runs:
+            manifest = stored.manifest
+            if "://" in manifest.video_path:
+                source = relative_display_path(manifest.video_path)
+            elif request.app.state.settings.privacy_locked:
+                source = "recording://withheld"
+            else:
+                source = manifest.video_path
+            error = _REDACTED_RUN_ERROR if manifest.error is not None else None
+            manifests.append(manifest.model_copy(update={"video_path": source, "error": error}))
+        return manifests
 
     @app.post("/runs", response_model=RunManifest, status_code=status.HTTP_201_CREATED)
     def create_run(
@@ -398,9 +444,14 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.RUNS_WRITE)),
     ) -> RunManifest:
         settings_value: Settings = request.app.state.settings
+        if settings_value.privacy_locked:
+            raise HTTPException(403, "run registration is disabled pending media approval")
         output_root = settings_value.output_dir.resolve()
         target = (output_root / manifest.run_id).resolve()
-        if target == output_root or not target.is_relative_to(output_root):
+        if (
+            target == output_root or not target.is_relative_to(output_root)
+            or settings_value.is_raw_upload_path(target)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="run_id must stay within LUMEN_OUTPUT_DIR",
@@ -449,6 +500,7 @@ def create_app(
                 offset=offset,
             )
         )
+        items = [redact_event_for_context(item, ctx) for item in items]
         return EventListResponse(items=items, total=total, limit=limit, offset=offset)
 
     @app.get("/events/{event_id}", response_model=Event)
@@ -463,7 +515,7 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"event not found: {event_id}",
             )
-        return event
+        return redact_event_for_context(event, ctx)
 
     @app.get("/events/{event_id}/audit", response_model=list[AuditEntry])
     def list_audit(
@@ -472,12 +524,13 @@ def create_app(
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
     ) -> list[AuditEntry]:
         try:
-            return request.app.state.repository.scoped_to(ctx.camera_scope).list_audit(event_id)
+            entries = request.app.state.repository.scoped_to(ctx.camera_scope).list_audit(event_id)
         except EventNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=str(exc),
             ) from exc
+        return [redact_audit_for_context(entry, ctx) for entry in entries]
 
     @app.patch("/events/{event_id}/review", response_model=ReviewResponse)
     def review_event(
@@ -533,27 +586,46 @@ def create_app(
                 metadata={"review_status": body.review_status.value},
                 fail_closed=False,
             )
-        return ReviewResponse(event=event, audit=audit)
+        return ReviewResponse(
+            event=redact_event_for_context(event, ctx),
+            audit=redact_audit_for_context(audit, ctx),
+        )
 
     @app.get("/clips/{clip_id}")
     def get_clip(
         clip_id: str,
         request: Request,
         ctx: AuthContext = Depends(require_permission(Permission.EVENTS_READ)),
-    ) -> FileResponse:
+    ) -> Response:
+        if request.app.state.settings.privacy_locked:
+            raise HTTPException(404, "clip unavailable pending provenance review")
         clip = request.app.state.repository.scoped_to(ctx.camera_scope).get_clip(clip_id)
         if clip is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip not found: {clip_id}",
             )
-        path = Repository.resolve_clip_path(clip)
-        if path is None or not path.is_file():
+        try:
+            raw_root = validate_unnormalized_root(clip.output_dir)
+            parts = validate_relative_evidence_path(clip.path)
+            candidate = raw_root.joinpath(*parts)
+            if request.app.state.settings.is_raw_upload_path(candidate):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"clip file not found: {clip_id}",
+                )
+            fd, info = open_confined_regular_file(raw_root, parts, reject_empty=True)
+        except (OSError, UnsafeEvidencePathError):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"clip file not found: {clip_id}",
-            )
-        return FileResponse(path, media_type="video/mp4")
+            ) from None
+        return PrivateMediaResponse.from_fd(
+            fd,
+            info,
+            "video/mp4",
+            headers=API_PRIVATE_MEDIA_HEADERS,
+        )
 
     @app.post("/retention/purge", response_model=PurgeResponse)
     def purge_retention(
@@ -563,12 +635,13 @@ def create_app(
     ) -> PurgeResponse:
         repo: Repository = request.app.state.repository
         auth_service: AuthService = request.app.state.auth_service
-        shared_db = (
-            ctx.is_authenticated
-            and not body.dry_run
-            and auth_service._database is repo.database
-        )
-        if ctx.is_authenticated and not body.dry_run and auth_service.read_only:
+        audit_required = ctx.is_authenticated and not body.dry_run
+        if audit_required and auth_service._database is not repo.database:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="retention purge requires shared operational and security-audit database",
+            )
+        if audit_required and auth_service.read_only:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="security audit log is read-only; refusing retention purge",
@@ -593,27 +666,13 @@ def create_app(
                 body.older_than_days,
                 dry_run=body.dry_run,
                 actor=ctx.actor_label,
-                session_hook=_audit_hook if shared_db else None,
+                session_hook=_audit_hook if audit_required else None,
             )
         except SecurityAuditError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
             ) from exc
-        if ctx.is_authenticated and not body.dry_run and not shared_db:
-            auth_service.record_audit_event(
-                actor=ctx,
-                action="admin.retention_purge",
-                outcome="success",
-                target_type="repository",
-                target_id="events",
-                metadata={
-                    "older_than_days": body.older_than_days,
-                    "events_purged": result.events,
-                    "clips_purged": result.clips,
-                },
-                fail_closed=True,
-            )
         return PurgeResponse(
             dry_run=result.dry_run,
             older_than_days=body.older_than_days,

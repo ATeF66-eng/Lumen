@@ -71,7 +71,11 @@ from lumen.pipeline.manifest import (
     staged_manifest,
     write_manifest,
 )
-from lumen.pipeline.preflight import configured_capabilities, loaded_capabilities
+from lumen.pipeline.preflight import (
+    configured_capabilities,
+    loaded_capabilities,
+    validate_media_preflight,
+)
 from lumen.pipeline.timings import RunProfiler
 from lumen.pipeline.writers import JsonlWriter
 from lumen.schemas import (
@@ -340,6 +344,29 @@ def run_ingestion(
         write_db=config.output.write_db,
         repository=repository,
     )
+    validate_media_preflight(
+        config, synthetic_input=synthetic_input and reader is None and "://" not in str(video_path),
+    )
+    identity_free = config.pilot_candidate or get_settings().privacy_locked
+    if identity_free:
+        perception = config.perception
+        stages = (
+            (perception.detector, detector),
+            (perception.pose if perception.pose.enabled else None, pose_estimator),
+            (perception.phone_detection, phone_detector),
+            (perception.ppe if perception.ppe.enabled else None, ppe_detector),
+            (
+                perception.person_check if perception.person_check.enabled else None,
+                person_checker,
+            ),
+        )
+        for stage, override in stages:
+            if stage is None or override is not None or stage.model is None:
+                continue
+            if (stage.backend or perception.detector.backend) == "yolo" and not Path(
+                stage.model
+            ).is_file():
+                raise ConfigError("Privacy-locked inference requires locally staged model files")
     if camera_id != config.camera.id:
         raise ConfigError(
             f"--camera-id {camera_id!r} does not match config camera id {config.camera.id!r}"
@@ -483,7 +510,7 @@ def run_ingestion(
         pending_live_events: dict[str, Event] = {}
         delivered_counts = {"evidence_clips": 0, "keyframes": 0}
         worker_stage: WorkerIdStage | None = None
-        if config.perception.worker_id.enabled:
+        if config.perception.worker_id.enabled and not identity_free:
             if worker_tags is None and config.output.write_db:
                 worker_tags = _registered_tags(repository)
             if worker_tags:
@@ -936,6 +963,12 @@ def run_ingestion(
 
                 for stage_name, milliseconds in stage_timings_ms.items():
                     profiler.record_stage(stage_name, milliseconds)
+                if identity_free:
+                    tracked = [
+                        detection.model_copy(update={"worker_id": None})
+                        if detection.worker_id is not None else detection
+                        for detection in tracked
+                    ]
                 frame_result = FrameResult(
                     run_id=run_id,
                     camera_id=camera_id,
@@ -1287,8 +1320,14 @@ def run_ingestion(
                         reported_source_frames=reader.metadata.frame_count or None,
                         source_verified=reader_stop == "end_of_input",
                     )
+                    if isinstance(exc, KeyboardInterrupt):
+                        safe_error = "cancelled"
+                    elif isinstance(exc, (SQLAlchemyError, StorageError)):
+                        safe_error = f"persistence failed ({type(exc).__name__})"
+                    else:
+                        safe_error = type(exc).__name__
                     failed = manifest.model_copy(update={
-                        "status": RunStatus.FAILED, "error": str(exc) or type(exc).__name__,
+                        "status": RunStatus.FAILED, "error": safe_error,
                         "rule_coverage": failed_coverage,
                     })
                     write_manifest(manifest_path, failed)
@@ -1299,7 +1338,6 @@ def run_ingestion(
                     extra={
                         "context": {
                             "run_id": run_id,
-                            "database_url": storage.database_url,
                             "events": len(closed_events),
                         }
                     },

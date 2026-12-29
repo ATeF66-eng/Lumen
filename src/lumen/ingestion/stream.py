@@ -7,8 +7,8 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
-from dataclasses import dataclass
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -66,13 +66,19 @@ class StreamReader:
         if fallback_fps <= 0.0:
             raise ValueError("fallback_fps must be positive")
 
+        if get_settings().privacy_locked:
+            raise ConfigError("Stream ingestion is disabled pending raw-media approval")
         self._is_uri = is_stream_uri(source)
         if self._is_uri and get_settings().is_public_demo:
             raise ConfigError(
                 "Stream ingestion is disabled in public demonstration mode. "
                 "Set LUMEN_DEMO_MODE=normal for local or production runs."
             )
-        self.source: str | Path = str(source).strip() if self._is_uri else Path(source).resolve()
+        if self._is_uri and capture_factory is None and not get_settings().external_transfer_allowed:
+            raise ConfigError("Native network decoding is disabled pending owner approval")
+        # Credentials can occur anywhere in a signed URL, including the path.
+        self.source: str | Path = "stream://redacted" if self._is_uri else Path(source).resolve()
+        self._capture_source = str(source).strip() if self._is_uri else str(self.source)
         if not self._is_uri and not Path(self.source).exists():
             raise VideoError(f"stream source file does not exist: {self.source}")
 
@@ -86,13 +92,34 @@ class StreamReader:
         self.decoded_frames = 0
         self.termination_reason: CoverageTermination = "unknown"
         self._capture = self._open_capture()
-        self._metadata = self._read_metadata()
+        try:
+            self._metadata = self._read_metadata()
+        except Exception:
+            with suppress(Exception):
+                self.close()
+            if self._is_uri:
+                raise VideoError("cannot read network stream metadata") from None
+            raise
+
+    def _new_capture(self) -> Any:
+        try:
+            return self._capture_factory(self._capture_source)
+        except Exception:
+            if self._is_uri:
+                raise VideoError("cannot open network stream") from None
+            raise
 
     def _open_capture(self) -> Any:
-        capture = self._capture_factory(str(self.source))
-        if not capture.isOpened():
-            capture.release()
-            raise VideoError(f"cannot open stream: {self.source}")
+        capture = self._new_capture()
+        try:
+            if not capture.isOpened():
+                raise VideoError(f"cannot open stream: {self.source}")
+        except Exception:
+            with suppress(Exception):
+                capture.release()
+            if self._is_uri:
+                raise VideoError("cannot open network stream") from None
+            raise
         return capture
 
     def _read_metadata(self) -> VideoMetadata:
@@ -101,7 +128,6 @@ class StreamReader:
         raw_fps = float(self._capture.get(cv2.CAP_PROP_FPS))
         raw_count = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
         if width <= 0 or height <= 0:
-            self._capture.release()
             raise VideoError(f"stream has invalid dimensions: {self.source}")
         fps = _normalize_stream_fps(raw_fps, self._fallback_fps)
         frame_count = max(0, raw_count) if not self._is_uri else 0
@@ -129,7 +155,7 @@ class StreamReader:
             self._capture.release()
             if self._reconnect_backoff_s > 0.0:
                 time.sleep(self._reconnect_backoff_s)
-            candidate = self._capture_factory(str(self.source))
+            candidate = self._new_capture()
             if candidate.isOpened():
                 self._capture = candidate
                 return True
@@ -165,6 +191,8 @@ class StreamReader:
                     ok, frame = self._capture.read()
             except Exception:
                 self.termination_reason = "decode_exception"
+                if self._is_uri:
+                    raise VideoError("network stream decode failed") from None
                 raise
             if not ok or frame is None or frame.size == 0:
                 if self._is_uri or 0 < frame_index < self.metadata.frame_count:
@@ -206,8 +234,13 @@ class StreamReader:
     def close(self) -> None:
         """Release the underlying capture."""
         if not self._closed:
-            self._capture.release()
             self._closed = True
+            try:
+                self._capture.release()
+            except Exception:
+                if self._is_uri:
+                    raise VideoError("cannot release network decoder") from None
+                raise
 
     def __enter__(self) -> StreamReader:
         return self
@@ -220,7 +253,7 @@ class StreamReader:
 class StreamRunSpec:
     """One camera stream assignment for :func:`run_multi_stream`."""
 
-    source: str | Path
+    source: str | Path = field(repr=False)
     camera_id: str
     loaded_config: LoadedConfig
     output_dir: Path | None = None
@@ -264,6 +297,7 @@ def run_stream(
     repository: Any = None,
 ) -> StreamRunReport:
     """Run the Lumen pipeline on a live RTSP URI or bounded video stream."""
+    from lumen.pipeline.preflight import validate_media_preflight
     from lumen.pipeline.run import run_ingestion
 
     if get_settings().is_public_demo:
@@ -271,6 +305,7 @@ def run_stream(
             "Stream ingestion is disabled in public demonstration mode. "
             "Set LUMEN_DEMO_MODE=normal for local or production runs."
         )
+    validate_media_preflight(loaded_config.config)
     started = time.perf_counter()
     anchor = (
         None
@@ -304,7 +339,7 @@ def run_stream(
     fps = result.processed_frames / elapsed_s
     return StreamRunReport(
         camera_id=camera_id,
-        source=str(source),
+        source=str(reader.source) if is_stream_uri(source) else str(source),
         result=result,
         elapsed_s=elapsed_s,
         processing_fps=fps,

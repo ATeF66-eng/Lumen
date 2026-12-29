@@ -6,24 +6,19 @@ import json
 import logging
 import subprocess
 import sys
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from threading import Event, Lock, Thread, Timer
-from time import sleep
-
-import numpy as np
+from threading import Lock, Thread, Timer
 
 from lumen.auth.context import AuthContext
-from lumen.auth.rbac import Role
+from lumen.auth.rbac import Permission, Role
+from lumen.config import get_settings
 from lumen.dashboard.model_training import running_job
 from lumen.dashboard.usb_camera import LiveDetection
 from lumen.ingestion.latest_frame import LatestFrameBuffer
-from lumen.ingestion.usb_camera import CameraDevice, UsbCapture
-from lumen.ingestion.video import VideoError
+from lumen.ingestion.usb_camera import CameraDevice
 
 logger = logging.getLogger(__name__)
 _WARM_IDLE_SECONDS = 90
-_CALIBRATION_COUNTDOWN_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -56,33 +51,24 @@ class CameraSession:
                 except ValueError as exc:
                     self.preview = Preview(model_status=str(exc))
 
-    def capture_calibration_frame(
-        self,
-        account: AuthContext,
-        device: CameraDevice,
-        *,
-        on_countdown: Callable[[int], None] | None = None,
-    ) -> np.ndarray:
-        """Open the camera, wait for warm-up, then read a fresh native-size frame."""
-        if not account.is_authenticated or account.role is not Role.ADMIN:
-            raise PermissionError("Camera controls are available to Admin.")
-        with self._lock:
-            if self.running:
-                raise VideoError("Stop live detection before taking a calibration frame.")
-            with UsbCapture(device, Event()) as capture:
-                for seconds_left in range(_CALIBRATION_COUNTDOWN_SECONDS, -1, -1):
-                    if on_countdown is not None:
-                        on_countdown(seconds_left)
-                    if seconds_left:
-                        sleep(1)
-                buffered = capture.frames.wait(0, timeout=0)
-                cursor = buffered[0] if buffered is not None else 0
-                captured = capture.frames.wait(cursor, timeout=6)
-                if captured is None:
-                    raise VideoError("No frame arrived from the selected camera.")
-                return captured[1].image
+    def capture_calibration_frame(self, account: AuthContext, device: CameraDevice) -> None:
+        """Check the raw authorization boundary without opening the camera."""
+        from lumen.dashboard.auth import get_dashboard_auth_service
+
+        service = get_dashboard_auth_service() if account.is_authenticated else None
+        if service is not None and not service.read_only:
+            service.record_audit_event(
+                actor=account, action="raw.calibration", outcome="denied",
+                target_type="camera", target_id=device.camera_id, fail_closed=False,
+            )
+        account.require(Permission.RAW_MEDIA_READ)
+        if not account.can_access_camera(device.camera_id):
+            raise PermissionError("Camera access denied.")
+        raise PermissionError("Raw calibration is disabled pending owner approval.")
 
     def _launch(self) -> subprocess.Popen[str]:
+        if get_settings().privacy_locked:
+            raise ValueError("Live camera capture is disabled pending owner approval.")
         try:
             worker = subprocess.Popen(
                 [sys.executable, "-m", "lumen.dashboard.usb_worker"],
@@ -113,6 +99,8 @@ class CameraSession:
                 worker.stdin.close()
 
     def start(self, account: AuthContext, device: CameraDevice) -> None:
+        if get_settings().privacy_locked:
+            raise ValueError("Live camera capture is disabled pending owner approval.")
         if not account.is_authenticated or account.role is not Role.ADMIN:
             raise PermissionError("Camera controls are available to Admin.")
         with self._lock:

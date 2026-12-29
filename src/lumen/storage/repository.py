@@ -17,7 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from lumen.storage.secure_files import PublishedEvidence
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -29,6 +32,7 @@ from lumen.config import (
     _has_parent_traversal,
     _has_user_symlink_component,
     _unnormalized_absolute,
+    get_settings,
 )
 from lumen.schemas import (
     DISMISSAL_REASONS,
@@ -579,7 +583,12 @@ class Repository:
             raise ValueError("every event must belong to the run being saved")
         if any(event.camera_id != manifest.camera_id for event in event_list):
             raise ValueError("every event camera must match the run camera")
-        output_dir = Path(output_dir).resolve()
+        if live_key_id is not None:
+            from lumen.storage.secure_files import validate_unnormalized_root
+
+            output_dir = validate_unnormalized_root(output_dir)
+        else:
+            output_dir = Path(output_dir).resolve()
         try:
             with self._database.write_session() as session:
                 existing = session.get(RunRow, manifest.run_id)
@@ -655,7 +664,9 @@ class Repository:
         except (DuplicateRunError, StorageError):
             raise
         except SQLAlchemyError as exc:
-            raise StorageError(f"cannot persist run {manifest.run_id}: {exc}") from exc
+            raise StorageError(
+                f"cannot persist run {manifest.run_id} ({type(exc).__name__})"
+            ) from None
 
     def live_run_key(self, run_id: str) -> str | None:
         with self._database.session() as session:
@@ -665,11 +676,20 @@ class Repository:
     def finish_live_run(self, manifest: RunManifest, output_dir: Path, key_id: str) -> bool:
         """Finalize a live run in place, preserving its events, clips, and reviews."""
         self._ensure_writable("finish_live_run")
+        from lumen.storage.secure_files import (
+            UnsafeEvidencePathError,
+            normalize_live_output_path,
+        )
+
+        try:
+            expected_output_dir = normalize_live_output_path(output_dir).as_posix()
+        except UnsafeEvidencePathError:
+            return False
         with self._database.write_session() as session:
             row = session.get(RunRow, manifest.run_id)
             live = session.get(LiveRunRow, manifest.run_id)
             if (row is None or live is None or live.key_id != key_id
-                    or row.output_dir != output_dir.as_posix()):
+                    or row.output_dir != expected_output_dir):
                 return False
             previous = RunManifest.model_validate_json(row.manifest_json)
             if previous.status != RunStatus.RUNNING:
@@ -693,11 +713,22 @@ class Repository:
 
     def append_live_event(
         self, event: Event, output_dir: Path, key_id: str, digest: str,
-        publish_evidence: Callable[[], Callable[[], None] | None],
+        publish_evidence: Callable[[PublishedEvidence], PublishedEvidence | None],
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
-        rollback_media = None
+        from lumen.storage.secure_files import (
+            PublishedEvidence,
+            UnsafeEvidencePathError,
+            normalize_live_output_path,
+        )
+
+        try:
+            expected_output_dir = normalize_live_output_path(output_dir).as_posix()
+        except UnsafeEvidencePathError:
+            return False
+        publication: PublishedEvidence | None = None
+        callback_failed = False
         try:
             with self._database.write_session() as session:
                 run = session.get(RunRow, event.run_id)
@@ -705,7 +736,7 @@ class Repository:
                 if (run is None or live is None or live.key_id != key_id
                         or run.camera_id != event.camera_id):
                     return False
-                if run.output_dir != output_dir.as_posix():
+                if run.output_dir != expected_output_dir:
                     return False
                 manifest = RunManifest.model_validate_json(run.manifest_json)
                 if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:
@@ -729,17 +760,52 @@ class Repository:
                     event_id=event.event_id, run_id=event.run_id, digest=digest,
                 ))
                 session.flush()
-                rollback_media = publish_evidence()
-        except Exception:
-            if rollback_media is not None:
-                # A lost commit response can be ambiguous. Confirm rollback before cleanup.
+                # Register the owning handle before calling publish_evidence.
+                # If the callback itself raises before commit is attempted, roll
+                # back immediately while still holding the serialized write lock
+                # without depending on database availability.
+                publication = PublishedEvidence([], [])
                 try:
-                    with self._database.session() as check:
-                        if check.get(LiveEventReceiptRow, event.event_id) is None:
-                            rollback_media()
-                except (OSError, SQLAlchemyError):
+                    publish_evidence(publication)
+                except BaseException:
+                    callback_failed = True
+                    try:
+                        publication.rollback()
+                    except OSError:
+                        logger.exception(
+                            "could not roll back evidence for %s", event.event_id
+                        )
+                    raise
+        except BaseException:
+            if publication is not None and not callback_failed:
+                # Commit was attempted (e.g. lost COMMIT ack / DB failure).
+                # Reconcile with a fresh READ COMMITTED serialized write_session
+                # so PostgreSQL/SQLite checks wait for any ambiguous COMMIT to
+                # settle before deciding whether to roll back published evidence.
+                try:
+                    with self._database.write_session(read_committed=True) as check:
+                        receipt = check.get(LiveEventReceiptRow, event.event_id)
+                        if receipt is None:
+                            # Roll back while still holding the serialized write
+                            # lock so a concurrent retry cannot borrow and commit
+                            # this file between lookup and unlink.
+                            try:
+                                publication.rollback()
+                            except OSError:
+                                logger.exception(
+                                    "could not roll back evidence for %s", event.event_id
+                                )
+                        elif receipt.run_id != event.run_id or receipt.digest != digest:
+                            logger.warning(
+                                "preserving evidence for %s due to conflicting receipt metadata",
+                                event.event_id,
+                            )
+                except (OSError, SQLAlchemyError, StorageError):
                     logger.exception("could not reconcile evidence for %s", event.event_id)
             raise
+        finally:
+            if publication is not None:
+                publication.close()
         return True
 
     def scoped_to(self, cameras: frozenset[str] | None) -> Repository:
@@ -931,6 +997,8 @@ class Repository:
         self._ensure_writable("correct_event_worker")
         if self.get_event(event_id) is None:
             raise EventNotFoundError(f"event not found: {event_id}")
+        if get_settings().privacy_locked:
+            raise StorageError("Worker identity changes are disabled in privacy-locked mode")
         self.workers.correct_event(event_id, worker_id, note=note, actor=actor)
 
     def review_event(

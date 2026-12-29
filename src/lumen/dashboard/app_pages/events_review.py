@@ -9,6 +9,12 @@ import streamlit as st
 
 from lumen.auth.audit import add_security_audit_in_session
 from lumen.auth.rbac import Permission, Role
+from lumen.auth.redaction import (
+    RESTRICTED_WORKER_IDENTITY_MESSAGE,
+    WORKER_AUDIT_ACTIONS,
+    is_worker_audit_entry,
+    redact_audit_for_context,
+)
 from lumen.config import get_settings
 from lumen.dashboard.auth import (
     current_auth_context,
@@ -337,8 +343,10 @@ def _render_review(repository: Repository, event: Event) -> bool:
     return False
 
 
-def _audit_value(value: dict | None) -> str:
-    """Show the review status or, for identity corrections, the worker."""
+def _audit_value(value: dict | None, *, restricted: bool = False) -> str:
+    """Show the review status, worker ID, or a restricted notice when unauthorized."""
+    if restricted:
+        return RESTRICTED_WORKER_IDENTITY_MESSAGE
     if value is not None and "worker_id" in value:
         return value["worker_id"] or "Unknown"
     return (value or {}).get("review_status", "n/a")
@@ -347,11 +355,14 @@ def _audit_value(value: dict | None) -> str:
 def _render_worker(repository: Repository, event: Event) -> bool:
     """Show who the event concerns and let a reviewer correct it. Returns true after a change."""
     auth_ctx = current_auth_context()
+    if not auth_ctx.can(Permission.WORKERS_READ):
+        with panel("Worker", eyebrow="Identity", key="worker-card"):
+            st.caption(RESTRICTED_WORKER_IDENTITY_MESSAGE)
+        return False
     workers = repository.workers.list()
     linked = repository.get_event_worker(event.event_id)
     if event.track_id is None or not (workers or linked or event.worker):
         return False
-    can_name = auth_ctx.can(Permission.WORKERS_READ)
     with panel("Worker", eyebrow="Identity", key="worker-card"):
         if linked is None:
             st.write(
@@ -359,14 +370,18 @@ def _render_worker(repository: Repository, event: Event) -> bool:
                 "No tag was read with certainty for the whole event."
             )
         else:
-            st.write(f"**{linked.worker_id}**" + (f" · {linked.name}" if can_name else ""))
+            st.write(f"**{linked.worker_id}** · {linked.name}")
             reads = event.worker.tag_reads if event.worker is not None else 0
             st.caption(
                 f"Confirmed by {reads} readings of the printed tag"
                 if linked.source == "tag"
                 else f"Set by reviewer {linked.updated_by}"
             )
-        if not can_name or not auth_ctx.can(Permission.EVENTS_REVIEW) or repository.read_only:
+        if (
+            not auth_ctx.can(Permission.EVENTS_REVIEW)
+            or repository.read_only
+            or get_settings().privacy_locked
+        ):
             return False
         with st.expander("Correct the worker"):
             names = {worker.worker_id: worker.name for worker in workers}
@@ -402,18 +417,27 @@ def _render_audit(repository: Repository, event: Event, *, can_review: bool) -> 
         description="Chronological record of human review actions for this candidate.",
         key="audit-card",
     ):
+        auth_ctx = current_auth_context()
+        can_view_worker = auth_ctx.can(Permission.WORKERS_READ)
         entries = repository.list_audit(event.event_id)
-        rows = [
-            {
-                "When": entry.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "Action": entry.action,
-                "Actor": entry.actor,
-                "Previous": _audit_value(entry.previous_value),
-                "New": _audit_value(entry.new_value),
-                "Note": entry.note or "",
-            }
-            for entry in entries
-        ]
+        rows = []
+        for raw_entry in entries:
+            is_restricted = not can_view_worker and is_worker_audit_entry(raw_entry)
+            entry = redact_audit_for_context(raw_entry, auth_ctx)
+            rows.append(
+                {
+                    "When": entry.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                    "Action": entry.action,
+                    "Actor": entry.actor,
+                    "Previous": _audit_value(entry.previous_value, restricted=is_restricted),
+                    "New": _audit_value(entry.new_value, restricted=is_restricted),
+                    "Note": (
+                        RESTRICTED_WORKER_IDENTITY_MESSAGE
+                        if is_restricted and raw_entry.action in WORKER_AUDIT_ACTIONS
+                        else (entry.note or "")
+                    ),
+                }
+            )
         frame = pd.DataFrame(rows) if rows else None
         data_table(
             frame,
@@ -459,7 +483,9 @@ def _render_event_detail(
             st.write(f"Observed at {timestamp}")
         else:
             st.caption("Wall-clock timestamp unavailable.")
-        if binding := repository.get_worker_alias(event.event_id):
+        if current_auth_context().can(Permission.WORKERS_READ) and (
+            binding := repository.get_worker_alias(event.event_id)
+        ):
             st.write("Manual alias", binding.alias)
         duration = event.end_video_time_s - event.start_video_time_s
         st.caption(

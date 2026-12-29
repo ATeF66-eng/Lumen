@@ -8,6 +8,12 @@ import streamlit as st
 from lumen.auth.context import AuthContext
 from lumen.auth.passwords import PasswordPolicyError
 from lumen.auth.rbac import PERMISSION_REGISTRY, Permission, Role
+from lumen.auth.redaction import (
+    RESTRICTED_WORKER_IDENTITY_MESSAGE,
+    WORKER_AUDIT_ACTIONS,
+    is_worker_audit_entry,
+    redact_audit_for_context,
+)
 from lumen.auth.service import (
     ApiKeyNotFoundError,
     AuthConflictError,
@@ -516,28 +522,45 @@ def render() -> None:
             key="settings_audit_action_filter",
         )
         selected_action = None if action_filter in (None, "all") else str(action_filter)
+        can_view_worker = auth_ctx.can(Permission.WORKERS_READ)
         entries = repository.list_recent_audit(limit=200, action=selected_action)
-        audit_rows = [
-            {
-                "Audit id": entry.audit_id,
-                "When": entry.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "Action": entry.action,
-                "Event id": entry.event_id or "n/a",
-                "Run id": entry.run_id or "n/a",
-                "Actor": entry.actor,
-                "Previous": (entry.previous_value or {}).get("review_status", "n/a"),
-                "New": (
-                    (entry.new_value or {}).get("review_status")
-                    or (
-                        f"purged {entry.new_value.get('events')} event(s)"
-                        if entry.action == "purge" and entry.new_value
-                        else "n/a"
-                    )
-                ),
-                "Note": entry.note or "",
-            }
-            for entry in entries
-        ]
+        audit_rows = []
+        for raw_entry in entries:
+            is_restricted = not can_view_worker and is_worker_audit_entry(raw_entry)
+            entry = redact_audit_for_context(raw_entry, auth_ctx)
+            is_worker_action = raw_entry.action in WORKER_AUDIT_ACTIONS
+            audit_rows.append(
+                {
+                    "Audit id": entry.audit_id,
+                    "When": entry.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                    "Action": entry.action,
+                    "Event id": entry.event_id or "n/a",
+                    "Run id": entry.run_id or "n/a",
+                    "Actor": entry.actor,
+                    "Previous": (
+                        RESTRICTED_WORKER_IDENTITY_MESSAGE
+                        if is_restricted
+                        else (entry.previous_value or {}).get("review_status", "n/a")
+                    ),
+                    "New": (
+                        RESTRICTED_WORKER_IDENTITY_MESSAGE
+                        if is_restricted
+                        else (
+                            (entry.new_value or {}).get("review_status")
+                            or (
+                                f"purged {entry.new_value.get('events')} event(s)"
+                                if entry.action == "purge" and entry.new_value
+                                else "n/a"
+                            )
+                        )
+                    ),
+                    "Note": (
+                        RESTRICTED_WORKER_IDENTITY_MESSAGE
+                        if is_restricted and is_worker_action
+                        else (entry.note or "")
+                    ),
+                }
+            )
         data_table(
             pd.DataFrame(audit_rows) if audit_rows else None,
             key="settings_audit_table",
@@ -584,7 +607,19 @@ def render() -> None:
                     "Value": (
                         "Configured (secrets hidden)"
                         if settings.has_auth_configured
-                        else "Not set (loopback-only local mode)"
+                        else (
+                            "Not set (loopback-only local mode enabled)"
+                            if settings.allow_insecure_local_api
+                            else "Not set (API fails closed until configured)"
+                        )
+                    ),
+                },
+                {
+                    "Setting": "Privacy lock",
+                    "Value": (
+                        "Enabled (pilot containment)"
+                        if settings.privacy_locked
+                        else "Disabled"
                     ),
                 },
                 {
@@ -697,15 +732,26 @@ def render() -> None:
     with panel(
         "RBAC permission matrix",
         eyebrow="Centralized authorization policy",
-        description="Effective capabilities mapped to Viewer, Operator, Engineer, and Admin roles.",
+        description=(
+            "Effective capabilities mapped to Viewer, Operator, Reviewer (camera-scoped), "
+            "Raw Custodian (camera-scoped), Engineer, and Admin roles."
+        ),
         key="settings_rbac_matrix_panel",
     ):
+        matrix_roles = (
+            Role.VIEWER,
+            Role.OPERATOR,
+            Role.REVIEWER,
+            Role.RAW_CUSTODIAN,
+            Role.ENGINEER,
+            Role.ADMIN,
+        )
         matrix_rows = [
             {
                 "Permission": spec.permission.value,
                 "Roles": ", ".join(
                     role.value
-                    for role in (Role.VIEWER, Role.OPERATOR, Role.ENGINEER, Role.ADMIN)
+                    for role in matrix_roles
                     if role in spec.allowed_roles
                 ),
                 "Description": spec.description,

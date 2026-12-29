@@ -72,6 +72,16 @@ def sender(settings: Settings, service: Service, clock=lambda: 0.0, waits=None) 
     )
 
 
+
+@pytest.fixture(autouse=True)
+def _local_development_media(monkeypatch):
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def test_repeats_are_held_and_counted_in_the_next_message(settings: Settings) -> None:
     service, now = Service(), [0.0]
     send = sender(settings, service, clock=lambda: now[0])

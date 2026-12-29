@@ -14,6 +14,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
+from lumen.config import get_settings
 from lumen.ingestion.latest_frame import LatestFrameBuffer
 from lumen.ingestion.live import CapturedFrame
 from lumen.ingestion.video import VideoError
@@ -122,6 +123,8 @@ class UsbCapture:
         ]
 
     def __enter__(self) -> UsbCapture:
+        if get_settings().privacy_locked:
+            raise VideoError("Live camera capture is disabled pending owner approval.")
         try:
             self._process = subprocess.Popen(
                 self._command(),

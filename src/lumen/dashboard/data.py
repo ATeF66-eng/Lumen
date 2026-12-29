@@ -15,14 +15,14 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 from pydantic import ValidationError
 
-from lumen.config import AppConfig
+from lumen.config import AppConfig, get_settings
 from lumen.context.zones import ZoneError, read_zones_file
 from lumen.eval.runtime import RuntimeEvaluation, evaluate_runtime
+from lumen.pipeline.manifest import relative_display_path
 from lumen.schemas import (
     DetectionRecord,
     Event,
@@ -35,6 +35,7 @@ from lumen.schemas import (
     ZonesFile,
 )
 from lumen.storage import EventFilter, Repository, StoredRun
+from lumen.storage.db import redact_database_url as redact_database_url
 
 REVIEW_STATUS_TONES: dict[ReviewStatus, str] = {
     ReviewStatus.PENDING: "warning",
@@ -306,11 +307,11 @@ def run_label(run: StoredRun) -> str:
     """Compact label for the run selector."""
     manifest = run.manifest
     source = run_source(run)
-    filename = (
-        f" · {Path(manifest.video_path).name}"
-        if source in {RunSource.RECORDED_ML, RunSource.RECORDED_REHEARSAL}
-        else ""
-    )
+    filename = ""
+    if source in {RunSource.RECORDED_ML, RunSource.RECORDED_REHEARSAL} and not get_settings().privacy_locked:
+        video_path = manifest.video_path
+        display = relative_display_path(video_path) if "://" in video_path else Path(video_path).name
+        filename = f" · {display}" if display else ""
     return (
         f"{source}{filename} · {manifest.camera_id} · {format_wall_clock(manifest.started_at)}"
         + (f" · {manifest.status.value.title()}" if manifest.status is not RunStatus.COMPLETED else "")
@@ -722,20 +723,3 @@ def discover_workstation_configs(
             continue
         loaded.append((source_label, profile))
     return loaded, errors
-
-
-def redact_database_url(database_url: str) -> str:
-    """Return a display-safe database URL without embedded credentials."""
-    parsed = urlsplit(database_url)
-    if parsed.scheme.startswith("sqlite"):
-        return database_url
-    if not parsed.netloc:
-        return f"{parsed.scheme}://(configured)" if parsed.scheme else "(configured)"
-    host_part = parsed.hostname or ""
-    if parsed.port is not None:
-        host_part = f"{host_part}:{parsed.port}"
-    if parsed.username:
-        netloc = f"{parsed.username}:***@{host_part}" if parsed.password else f"{parsed.username}@{host_part}"
-    else:
-        netloc = host_part
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))

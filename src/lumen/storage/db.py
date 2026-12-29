@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -27,6 +30,47 @@ class StorageError(RuntimeError):
 
 class ReadOnlyError(StorageError):
     """Raised when a write is attempted through a read-only repository."""
+
+
+class _DatabaseConfigurationError(StorageError):
+    """A database configuration error with a safe application-defined message."""
+
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def redact_database_url(database_url: object) -> str:
+    """Return a diagnostic URL without user information, parameters, queries, or fragments."""
+    invalid = "<invalid database URL>"
+    if not isinstance(database_url, str) or _CONTROL_CHARS_RE.search(database_url):
+        return invalid
+    try:
+        url = make_url(database_url)
+        parts = urlsplit(database_url)
+        # Reject ambiguous URLs that place credentials in different fields across parsers.
+        if (
+            parts.scheme != url.drivername
+            # An unescaped slash in a password can move the real @ into the path.
+            or ("@" in parts.netloc and database_url.count("@") > 1)
+            or (parts.username is None) != (url.username is None)
+            or (parts.password is None) != (url.password is None)
+            or parts.hostname != (url.host.lower() if url.host is not None else None)
+            or parts.port != url.port
+        ):
+            return invalid
+    except (ArgumentError, ValueError):
+        return invalid
+    host_and_port = parts.netloc.rsplit("@", 1)[-1]
+    decoded_host = unquote(host_and_port)
+    if re.search(r"[;@/?#\s]", decoded_host) or _CONTROL_CHARS_RE.search(decoded_host):
+        return invalid
+    path = parts.path.split(";", 1)[0]
+    unquoted_path = unquote(path)
+    if ";" in unquoted_path or _CONTROL_CHARS_RE.search(unquoted_path):
+        return invalid
+    if url.get_backend_name() != "sqlite" and "@" in unquoted_path:
+        return invalid
+    return f"{parts.scheme}://{host_and_port}{path}"
 
 
 _SQLITE_READ_ONLY_DENIED_FUNCTIONS: frozenset[str] = frozenset(
@@ -170,16 +214,18 @@ def _create_engine(
 ) -> Engine:
     url = make_url(database_url)
     backend = url.get_backend_name()
-    kwargs: dict[str, object] = {"pool_pre_ping": True}
+    kwargs: dict[str, object] = {"pool_pre_ping": True, "hide_parameters": True}
     is_memory = False
     if backend == "sqlite":
         database = url.database or ""
         is_memory = database in {"", ":memory:"}
         if is_memory:
             if read_only:
-                raise StorageError("an in-memory SQLite database cannot be read-only")
+                raise _DatabaseConfigurationError("an in-memory SQLite database cannot be read-only")
             if sqlite_creator is not None:
-                raise StorageError("sqlite_creator is not supported for in-memory SQLite databases")
+                raise _DatabaseConfigurationError(
+                    "sqlite_creator is not supported for in-memory SQLite databases"
+                )
             kwargs["poolclass"] = StaticPool
         elif sqlite_creator is not None:
             if disposed_check is not None:
@@ -196,7 +242,7 @@ def _create_engine(
         elif read_only:
             path = _sqlite_path(database)
             if path is not None and not path.is_file():
-                raise StorageError("read-only SQLite database does not exist")
+                raise _DatabaseConfigurationError("read-only SQLite database does not exist")
         else:
             path = _sqlite_path(database)
             if path is not None:
@@ -204,7 +250,7 @@ def _create_engine(
         if sqlite_creator is None:
             kwargs["connect_args"] = {"check_same_thread": False}
     elif sqlite_creator is not None:
-        raise StorageError("sqlite_creator is only supported for SQLite databases")
+        raise _DatabaseConfigurationError("sqlite_creator is only supported for SQLite databases")
     engine = create_engine(database_url, **kwargs)
 
     if disposed_check is not None:
@@ -307,12 +353,19 @@ class Database:
                 sqlite_journal_mode=sqlite_journal_mode,
                 disposed_check=lambda: self._disposed,
             )
-        except StorageError:
+        except _DatabaseConfigurationError:
             raise
         except Exception as exc:
-            raise StorageError(f"cannot open database {database_url}: {exc}") from exc
-        self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
-        self._memory_write_lock = threading.Lock() if isinstance(self.engine.pool, StaticPool) else None
+            error_type = type(exc).__name__
+        else:
+            self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+            self._memory_write_lock = (
+                threading.Lock() if isinstance(self.engine.pool, StaticPool) else None
+            )
+            return
+        raise StorageError(
+            f"cannot open database {redact_database_url(database_url)} ({error_type})"
+        ) from None
 
     @property
     def is_disposed(self) -> bool:
@@ -328,8 +381,16 @@ class Database:
         self._ensure_active()
         if self.read_only:
             raise ReadOnlyError("cannot initialize a read-only database")
-        apply_migrations(self.engine)
-        Base.metadata.create_all(self.engine)
+        try:
+            apply_migrations(self.engine)
+            Base.metadata.create_all(self.engine)
+        except Exception as exc:
+            error_type = type(exc).__name__
+        else:
+            return
+        raise StorageError(
+            f"cannot initialize database {redact_database_url(self.database_url)} ({error_type})"
+        ) from None
 
     @contextmanager
     def session(self) -> Iterator[Session]:
@@ -346,8 +407,14 @@ class Database:
             session.close()
 
     @contextmanager
-    def write_session(self) -> Iterator[Session]:
-        """Yield a serialized write transaction (``BEGIN IMMEDIATE`` on SQLite, advisory lock on PostgreSQL)."""
+    def write_session(self, *, read_committed: bool = False) -> Iterator[Session]:
+        """Yield a serialized write transaction (``BEGIN IMMEDIATE`` on SQLite, advisory lock on PostgreSQL).
+
+        When ``read_committed=True``, PostgreSQL sets ``READ COMMITTED`` before
+        acquiring the advisory lock so a caller reconciling an ambiguous commit
+        does not snapshot under ``REPEATABLE READ``/``SERIALIZABLE`` before
+        waiting on the lock.
+        """
         self._ensure_active()
         if self.read_only:
             raise ReadOnlyError("cannot open a write transaction on a read-only database")
@@ -361,6 +428,8 @@ class Database:
                 if self.engine.dialect.name == "sqlite":
                     session.execute(text("BEGIN IMMEDIATE"))
                 elif self.engine.dialect.name in {"postgresql", "postgres"}:
+                    if read_committed:
+                        session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
                     session.execute(text("SELECT pg_advisory_xact_lock(76128492)"))
                 yield session
                 session.commit()

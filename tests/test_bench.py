@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from lumen.cli import app
-from lumen.config import get_settings
+from lumen.config import TrackerConfig, get_settings
 from lumen.eval.annotations import CocoBox, CocoGroundTruth
 from lumen.eval.bench import (
     _hardware_note,
@@ -20,6 +20,8 @@ from lumen.eval.bench import (
     _track_fragmentation,
 )
 from lumen.eval.phone import evaluate_phones, phone_bucket
+from lumen.perception.fake import FakeTracker
+from lumen.perception.stitching import TrackStitcher
 from lumen.schemas import DetectionRecord, ModelInfo, TimestampSource
 
 runner = CliRunner()
@@ -233,11 +235,31 @@ def _write_phone_coco(path: Path) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _stub_tracker_backend(
+    monkeypatch: pytest.MonkeyPatch, expected_backend: str
+) -> list[str]:
+    """Use FakeTracker in place of optional Ultralytics trackers while recording preset backend."""
+    observed: list[str] = []
+
+    def _build(config: TrackerConfig):
+        assert config.backend == expected_backend
+        observed.append(config.backend)
+        tracker = FakeTracker()
+        if config.stitching.enabled:
+            return TrackStitcher(tracker, config.stitching)
+        return tracker
+
+    monkeypatch.setattr("lumen.pipeline.run.build_tracker", _build)
+    return observed
+
+
 def test_bench_reports_person_and_mot_metrics(
     synthetic_video: Path,
     config_path: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    observed = _stub_tracker_backend(monkeypatch, "bytetrack")
     coco_gt = tmp_path / "person.json"
     mot_gt = tmp_path / "gt.txt"
     report = tmp_path / "reports" / "bench.md"
@@ -266,6 +288,7 @@ def test_bench_reports_person_and_mot_metrics(
     )
 
     assert result.exit_code == 0, result.output
+    assert observed == ["bytetrack"]
     assert "fast:" in result.output
     assert "Report:" in result.output
     text = report.read_text(encoding="utf-8")
@@ -288,7 +311,9 @@ def test_bench_loads_phone_ground_truth(
     synthetic_video: Path,
     config_path: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    observed = _stub_tracker_backend(monkeypatch, "bytetrack")
     phone_gt = tmp_path / "phone.json"
     report = tmp_path / "reports" / "bench.md"
     _write_phone_coco(phone_gt)
@@ -313,6 +338,7 @@ def test_bench_loads_phone_ground_truth(
     )
 
     assert result.exit_code == 0, result.output
+    assert observed == ["bytetrack"]
     text = report.read_text(encoding="utf-8")
     assert "| fast | <24 | 1 | 0 | 0 | 1 | n/a | 0.0% |" in text
     assert "Phone metrics are not evaluated" not in text
@@ -323,7 +349,9 @@ def test_bench_reports_cpu_hardware_and_device_override(
     synthetic_video: Path,
     config_path: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    observed = _stub_tracker_backend(monkeypatch, "bytetrack")
     report = tmp_path / "reports" / "bench.md"
 
     result = runner.invoke(
@@ -346,6 +374,7 @@ def test_bench_reports_cpu_hardware_and_device_override(
     )
 
     assert result.exit_code == 0, result.output
+    assert observed == ["bytetrack"]
     assert "fast@cpu:" in result.output
     text = report.read_text(encoding="utf-8")
     assert "## Hardware" in text

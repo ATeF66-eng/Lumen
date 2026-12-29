@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from lumen.auth.audit import SecurityAuditError
 from lumen.auth.context import AuthContext
 from lumen.auth.rbac import Permission
 from lumen.config import ConfigError, get_settings
@@ -45,18 +46,48 @@ def _apply(auth: AuthContext, action: str, model: str, change: Callable[[], Any]
     """Run one change, record it, and show the result after the page reloads."""
     try:
         require_backend_permission(auth, Permission.MODELS_MANAGE)
+        if action == "model.training_started":
+            require_backend_permission(auth, Permission.REVIEW_EXPORT)
+            audit = get_dashboard_auth_service()
+            if (
+                not auth.is_authenticated
+                or auth.auth_method != "session"
+                or not auth.user_id
+                or not auth.session_id
+                or audit is None
+                or audit.read_only
+            ):
+                raise PermissionError("A named account and writable security audit are required.")
         change()
-        service = get_dashboard_auth_service() if auth.is_authenticated else None
-        if service is not None and not service.read_only:
-            service.record_audit_event(
-                actor=auth, action=action, outcome="success", target_type="model",
-                target_id=model, fail_closed=False,
-            )
-    except (PermissionError, ValueError, OSError) as exc:
+        # For model.training_started, the worker atomically commits both
+        # reviews.training_export_requested and model.training_started before
+        # accepting the job or processing review data.
+        if action != "model.training_started":
+            service = get_dashboard_auth_service() if auth.is_authenticated else None
+            if service is not None and not service.read_only:
+                service.record_audit_event(
+                    actor=auth, action=action, outcome="success", target_type="model",
+                    target_id=model, fail_closed=False,
+                )
+    except (SecurityAuditError, PermissionError, ValueError, OSError, RuntimeError) as exc:
         st.error(f"Not done: {exc}")
     else:
         st.session_state[_FLASH_KEY] = done
         st.rerun(scope="app")
+
+
+def _launch_training(model: str, auth: AuthContext) -> Job:
+    audit = get_dashboard_auth_service()
+    if (
+        not auth.is_authenticated
+        or auth.auth_method != "session"
+        or not auth.user_id
+        or not auth.session_id
+        or audit is None
+        or audit.read_only
+    ):
+        raise PermissionError("A named account and writable security audit are required.")
+    return start_training(model, actor=auth, auth_service=audit)
 
 
 @st.fragment(run_every=3)
@@ -157,12 +188,17 @@ def render() -> None:
             text.markdown(f"**{label}** · {images} images from {recordings} recordings")
             if action.button(
                 "Train", key=f"train_start_{model}", width="stretch",
-                disabled=not enough or live or job is not None,
+                disabled=(
+                    not enough or live or job is not None
+                    or not get_settings().review_export_allowed
+                    or not auth.can(Permission.REVIEW_EXPORT)
+                ),
                 help=None if enough else "Review more events first.",
             ):
                 _apply(
                     auth, "model.training_started", model,
-                    lambda model=model: start_training(model), f"{label}: training started.",
+                    lambda model=model: _launch_training(model, auth),
+                    f"{label}: training started.",
                 )
 
     for model, last in latest_jobs().items():

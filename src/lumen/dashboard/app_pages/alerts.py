@@ -206,6 +206,10 @@ def render() -> None:
         return
     if flash := st.session_state.pop(_FLASH_KEY, None):
         st.success(flash)
+    if not settings.external_transfer_allowed:
+        st.info("Telegram transfers are disabled pending owner approval.")
+        _render_log()
+        return
     client = telegram(settings)
     rules = load_rules(settings)
     if client is None:

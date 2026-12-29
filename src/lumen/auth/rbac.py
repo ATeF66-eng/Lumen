@@ -11,6 +11,7 @@ class Role(StrEnum):
 
     VIEWER = "viewer"
     REVIEWER = "reviewer"
+    RAW_CUSTODIAN = "raw_custodian"
     OPERATOR = "operator"
     ENGINEER = "engineer"
     ADMIN = "admin"
@@ -23,6 +24,8 @@ class Permission(StrEnum):
     RUNS_WRITE = "runs:write"
     EVENTS_READ = "events:read"
     EVENTS_REVIEW = "events:review"
+    RAW_MEDIA_READ = "raw_media:read"
+    REVIEW_EXPORT = "reviews:export"
     NOTIFICATIONS_DISPATCH = "notifications:dispatch"
     ALERTS_MANAGE = "alerts:manage"
     PIPELINE_RUN = "pipeline:run"
@@ -61,6 +64,20 @@ _ENGINEER_UP = frozenset({Role.ENGINEER, Role.ADMIN})
 _ADMIN_ONLY = frozenset({Role.ADMIN})
 
 PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
+    PermissionSpec(
+        permission=Permission.RAW_MEDIA_READ,
+        description="Reserved for scoped raw custody. Raw delivery remains disabled.",
+        allowed_roles=frozenset({Role.RAW_CUSTODIAN}),
+        api_operations=(),
+        dashboard_actions=(),
+    ),
+    PermissionSpec(
+        permission=Permission.REVIEW_EXPORT,
+        description="Authorize and audit review exports in an isolated development environment.",
+        allowed_roles=_ADMIN_ONLY,
+        api_operations=(),
+        dashboard_actions=("Prepare training images on Analytics & Reports",),
+    ),
     PermissionSpec(
         permission=Permission.RUNS_READ,
         description="Read persisted pipeline runs, detections, features, analytics, and health.",
@@ -132,7 +149,6 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
         dashboard_actions=(
             "Access Upload & Run page",
             "Upload video and run pipeline",
-            "Prepare training images on Analytics & Reports",
         ),
     ),
     PermissionSpec(
@@ -245,10 +261,14 @@ PERMISSION_REGISTRY: tuple[PermissionSpec, ...] = (
     ),
     PermissionSpec(
         permission=Permission.WORKERS_READ,
-        description="See the names behind worker IDs. Other roles see only the ID.",
+        description="See worker IDs, names, tag details, aliases, and worker identity audit history.",
         allowed_roles=_OPERATOR_UP | {Role.REVIEWER},
         api_operations=(),
-        dashboard_actions=("View worker names on Events & Review", "Correct the worker on an event"),
+        dashboard_actions=(
+            "View worker identity details on Events & Review",
+            "View worker identity audit history",
+            "Correct the worker on an event",
+        ),
     ),
     PermissionSpec(
         permission=Permission.WORKERS_WRITE,

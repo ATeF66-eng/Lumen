@@ -215,11 +215,11 @@ def test_run_ingestion_command(
 
 
 @pytest.mark.parametrize(
-    ("preset", "model", "imgsz", "target_fps"),
+    ("preset", "model", "imgsz", "target_fps", "tracker_backend"),
     [
-        ("fast", "yolo11n.pt", "640", "5.0"),
-        ("balanced", "yolo11s.pt", "960", "10.0"),
-        ("accurate", "yolo11m.pt", "1280", "10.0"),
+        ("fast", "yolo11n.pt", "640", "5.0", "bytetrack"),
+        ("balanced", "yolo11s.pt", "960", "10.0", "botsort"),
+        ("accurate", "yolo11m.pt", "1280", "10.0", "botsort"),
     ],
 )
 def test_run_with_preset_writes_effective_config(
@@ -231,7 +231,21 @@ def test_run_with_preset_writes_effective_config(
     model: str,
     imgsz: str,
     target_fps: str,
+    tracker_backend: str,
 ) -> None:
+    from lumen.perception.fake import FakeTracker
+    from lumen.perception.stitching import TrackStitcher
+
+    observed_trackers: list[str] = []
+
+    def _fake_build_tracker(tracker_config: Any) -> Any:
+        observed_trackers.append(tracker_config.backend)
+        tracker = FakeTracker()
+        if tracker_config.stitching.enabled:
+            return TrackStitcher(tracker, tracker_config.stitching)
+        return tracker
+
+    monkeypatch.setattr("lumen.pipeline.run.build_tracker", _fake_build_tracker)
     monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
     get_settings.cache_clear()
     output_dir = tmp_path / f"preset-run-{preset}"
@@ -257,10 +271,12 @@ def test_run_with_preset_writes_effective_config(
     finally:
         get_settings.cache_clear()
     assert result.exit_code == 0, result.output
+    assert observed_trackers == [tracker_backend]
     effective = (output_dir / "config.yaml").read_text(encoding="utf-8")
     assert f"model: {model}" in effective
     assert f"imgsz: {imgsz}" in effective
     assert f"target_fps: {target_fps}" in effective
+    assert f"backend: {tracker_backend}" in effective
     assert "backend: fake" in effective
     assert "Effective Lumen configuration" in effective
 
@@ -1026,3 +1042,317 @@ def test_stream_run_and_demo_check_settings_before_loading_operational_configs(
         else:
             assert "Invalid configuration" in res.output
         assert "Config file not found" not in res.output
+
+
+def _seed_recorded_eval_inputs(tmp_path: Path) -> dict[str, Path]:
+    video = tmp_path / "clip.mp4"
+    weights = tmp_path / "sam2.pt"
+    pose_weights = tmp_path / "pose.pt"
+    config = tmp_path / "work_pauses.json"
+    labels = tmp_path / "labels.json"
+    for path in (video, weights, pose_weights):
+        path.write_bytes(b"synthetic")
+    # Deliberately malformed JSON so locked mode proves it never reads or validates them.
+    config.write_text("{not-valid-json", encoding="utf-8")
+    labels.write_text("{not-valid-json", encoding="utf-8")
+    return {
+        "video": video,
+        "weights": weights,
+        "pose_weights": pose_weights,
+        "config": config,
+        "labels": labels,
+    }
+
+
+@pytest.mark.parametrize(
+    ("demo_mode", "profile", "allow_disable", "expected_message"),
+    [
+        ("normal", "local", "0", "pending owner approval"),
+        ("normal", "local", "false", "pending owner approval"),
+        ("normal", "production", "1", "pending owner approval"),
+        ("public", "local", "1", "public demonstration mode"),
+    ],
+)
+def test_recorded_eval_commands_fail_closed_when_locked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    demo_mode: str,
+    profile: str,
+    allow_disable: str | None,
+    expected_message: str,
+) -> None:
+    inputs = _seed_recorded_eval_inputs(tmp_path)
+    report_path = tmp_path / "out" / "report.json"
+    review_video = tmp_path / "out" / "replay.mp4"
+    review_dir = tmp_path / "out" / "review"
+
+    def fail_called(name: str):
+        def _boom(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"{name} must not be called in locked mode")
+        return _boom
+
+    monkeypatch.setattr("lumen.cli.track_component", fail_called("track_component"))
+    monkeypatch.setattr("lumen.cli.track_detected_panel", fail_called("track_detected_panel"))
+    monkeypatch.setattr("lumen.cli.replay_bench_pauses", fail_called("replay_bench_pauses"))
+    monkeypatch.setattr("lumen.cli.render_work_pause_replay", fail_called("render_work_pause_replay"))
+    monkeypatch.setattr("lumen.cli.save_work_pause_review", fail_called("save_work_pause_review"))
+    monkeypatch.setattr("lumen.ingestion.video.VideoReader", fail_called("VideoReader"))
+    monkeypatch.setattr(
+        "lumen.eval.component_tracking.sampled_component_clip",
+        fail_called("sampled_component_clip"),
+    )
+    monkeypatch.setattr("lumen.eval.component_tracking.read_wrists", fail_called("read_wrists"))
+    monkeypatch.setattr(
+        "lumen.eval.work_pauses.BenchPauseConfig.model_validate_json",
+        fail_called("BenchPauseConfig.model_validate_json"),
+    )
+
+    monkeypatch.setenv("LUMEN_DEMO_MODE", demo_mode)
+    monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", profile)
+    if profile != "local":
+        monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+        monkeypatch.setenv("LUMEN_AUTH_SECRET", "synthetic-production-secret-32-chars-min")
+    if allow_disable is None:
+        monkeypatch.delenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", raising=False)
+    else:
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", allow_disable)
+    get_settings.cache_clear()
+    try:
+        comp_res = runner.invoke(
+            app,
+            [
+                "eval", "track-component",
+                "--video", str(inputs["video"]),
+                "--weights", str(inputs["weights"]),
+                "--bbox", "10", "20", "30", "40",
+                "--start", "0", "--end", "1",
+            ],
+        )
+        panel_res = runner.invoke(
+            app,
+            [
+                "eval", "track-panel",
+                "--video", str(inputs["video"]),
+                "--weights", str(inputs["weights"]),
+                "--pose-weights", str(inputs["pose_weights"]),
+                "--source", "10", "20", "30", "40",
+                "--start", "0", "--end", "1",
+            ],
+        )
+        pause_res = runner.invoke(
+            app,
+            [
+                "eval", "work-pauses",
+                "--video", str(inputs["video"]),
+                "--config", str(inputs["config"]),
+                "--pose-weights", str(inputs["pose_weights"]),
+                "--labels", str(inputs["labels"]),
+                "--start", "0", "--end", "1",
+                "--report", str(report_path),
+                "--review-video", str(review_video),
+                "--review-dir", str(review_dir),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
+
+    for res in (comp_res, panel_res, pause_res):
+        assert res.exit_code == 1, res.output
+        assert expected_message in plain(res.output)
+    assert not report_path.exists()
+    assert not review_video.exists()
+    assert not review_dir.exists()
+    assert not (tmp_path / "out").exists()
+
+
+def test_recorded_eval_commands_run_when_explicitly_unlocked_locally(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inputs = _seed_recorded_eval_inputs(tmp_path)
+    inputs["config"].write_text(
+        json.dumps({
+            "camera_id": "cam01",
+            "station_zone": [[0, 0], [100, 0], [100, 100], [0, 100]],
+        }),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "out" / "report.json"
+    review_video = tmp_path / "out" / "replay.mp4"
+    review_dir = tmp_path / "out" / "review"
+
+    calls: list[str] = []
+
+    def fake_track_component(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append("track_component")
+        return [{"frame": 0, "mask_area": 42}]
+
+    def fake_track_panel(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append("track_detected_panel")
+        return [{"frame": 0, "score": 0.9}]
+
+    def fake_replay_pauses(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append("replay_bench_pauses")
+        return {"pauses": [], "samples": [{"t": 0.0}]}
+
+    def fake_render_replay(*args: Any, **kwargs: Any) -> None:
+        calls.append("render_work_pause_replay")
+
+    def fake_save_review(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append("save_work_pause_review")
+        return {"saved": True}
+
+    monkeypatch.setattr("lumen.cli.track_component", fake_track_component)
+    monkeypatch.setattr("lumen.cli.track_detected_panel", fake_track_panel)
+    monkeypatch.setattr("lumen.cli.replay_bench_pauses", fake_replay_pauses)
+    monkeypatch.setattr("lumen.cli.render_work_pause_replay", fake_render_replay)
+    monkeypatch.setattr("lumen.cli.save_work_pause_review", fake_save_review)
+    monkeypatch.setattr(
+        "lumen.cli.BenchPauseConfig.model_validate_json",
+        lambda raw: {"synthetic": True},
+    )
+
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "local")
+    monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1")
+    get_settings.cache_clear()
+    try:
+        comp_res = runner.invoke(
+            app,
+            [
+                "eval", "track-component",
+                "--video", str(inputs["video"]),
+                "--weights", str(inputs["weights"]),
+                "--bbox", "10", "20", "30", "40",
+                "--start", "0", "--end", "1",
+            ],
+        )
+        panel_res = runner.invoke(
+            app,
+            [
+                "eval", "track-panel",
+                "--video", str(inputs["video"]),
+                "--weights", str(inputs["weights"]),
+                "--pose-weights", str(inputs["pose_weights"]),
+                "--source", "10", "20", "30", "40",
+                "--start", "0", "--end", "1",
+            ],
+        )
+        pause_res = runner.invoke(
+            app,
+            [
+                "eval", "work-pauses",
+                "--video", str(inputs["video"]),
+                "--config", str(inputs["config"]),
+                "--pose-weights", str(inputs["pose_weights"]),
+                "--start", "0", "--end", "1",
+                "--report", str(report_path),
+                "--review-video", str(review_video),
+                "--review-dir", str(review_dir),
+            ],
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert comp_res.exit_code == 0, comp_res.output
+    assert json.loads(comp_res.output) == [{"frame": 0, "mask_area": 42}]
+    assert panel_res.exit_code == 0, panel_res.output
+    assert json.loads(panel_res.output) == [{"frame": 0, "score": 0.9}]
+    assert pause_res.exit_code == 0, pause_res.output
+    pause_payload = json.loads(pause_res.output)
+    assert pause_payload == {"pauses": [], "review": {"saved": True}}
+    assert report_path.is_file()
+    assert calls == [
+        "track_component",
+        "track_detected_panel",
+        "replay_bench_pauses",
+        "render_work_pause_replay",
+        "save_work_pause_review",
+    ]
+
+
+def test_train_from_reviews_direct_cli_requires_export_api_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lumen.auth.context import AuthContext
+    from lumen.auth.rbac import Permission, Role, permissions_for_role
+    from lumen.auth.service import AuthService
+    from lumen.storage.db import Database
+
+    db_url = f"sqlite:///{(tmp_path / 'train-auth.db').as_posix()}"
+    secret = "synthetic-training-secret-must-be-32-plus-chars"
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "local")
+    monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", "1")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", db_url)
+    monkeypatch.setenv("LUMEN_AUTH_SECRET", secret)
+    monkeypatch.delenv("LUMEN_TRAINING_JOB_TOKEN", raising=False)
+    monkeypatch.delenv("LUMEN_REVIEW_EXPORT_API_KEY", raising=False)
+    get_settings.cache_clear()
+
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    run_calls: list[str] = []
+
+    def fake_run_job(repository: Any, model: str, folder: Path | None) -> Any:
+        run_calls.append(model)
+        return type("Result", (), {"step": "done"})()
+
+    monkeypatch.setattr("lumen.dashboard.model_training.run_job", fake_run_job)
+
+    db = Database(db_url)
+    db.create_all()
+    try:
+        settings = get_settings()
+        service = AuthService(db, settings)
+        bootstrap = AuthContext(
+            user_id=None, username="bootstrap", display_name="Bootstrap",
+            role=Role.ADMIN, permissions=permissions_for_role(Role.ADMIN),
+            auth_method="session", actor_label="bootstrap",
+        )
+        admin = service.create_user(
+            username="exporter", display_name="Exporter",
+            password="Synthetic-password-123!", role=Role.ADMIN, actor=bootstrap,
+        )
+        admin_actor = AuthContext(
+            user_id=admin.user_id, username=admin.username, display_name=admin.display_name,
+            role=Role.ADMIN, permissions=permissions_for_role(Role.ADMIN),
+            auth_method="session", actor_label=f"user:{admin.username}",
+        )
+        _, read_key = service.create_api_key(
+            user_id=admin.user_id, name="read-only", actor=admin_actor,
+            scopes=[Permission.RUNS_READ],
+        )
+        _, export_key = service.create_api_key(
+            user_id=admin.user_id, name="export", actor=admin_actor,
+            scopes=[Permission.REVIEW_EXPORT],
+        )
+
+        # Missing key fails even when --job is provided.
+        missing = runner.invoke(
+            app, ["train-from-reviews", "--model", "phone", "--job", str(job_dir)]
+        )
+        assert missing.exit_code == 1
+        assert not run_calls
+
+        # Wrong scope fails closed.
+        monkeypatch.setenv("LUMEN_REVIEW_EXPORT_API_KEY", read_key)
+        wrong_scope = runner.invoke(
+            app, ["train-from-reviews", "--model", "phone", "--job", str(job_dir)]
+        )
+        assert wrong_scope.exit_code == 1
+        assert not run_calls
+
+        # Valid export-scoped key succeeds.
+        monkeypatch.setenv("LUMEN_REVIEW_EXPORT_API_KEY", export_key)
+        ok = runner.invoke(app, ["train-from-reviews", "--model", "phone"])
+        assert ok.exit_code == 0, ok.output
+        assert run_calls == ["phone"]
+        audits = service.audit.list_events(action="reviews.training_export_requested")
+        assert len(audits) == 1
+        assert audits[0].actor_user_id == admin.user_id
+    finally:
+        db.dispose()
+        get_settings.cache_clear()

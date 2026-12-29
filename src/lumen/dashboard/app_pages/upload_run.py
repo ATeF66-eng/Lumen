@@ -288,6 +288,10 @@ def render() -> None:
         st.caption(PUBLIC_DEMO_FOOTNOTE)
         return
 
+    if not get_settings().raw_upload_allowed:
+        st.info("Raw uploads are disabled pending owner approval.")
+        return
+
     repository = load_repository()
     repo_root = find_repo_root()
 
@@ -313,8 +317,9 @@ def render() -> None:
         "1. Upload video clip",
         eyebrow="Source media",
         description=(
-            "Files stay local under the configured output directory "
-            "(`outputs/uploads/` by default) and are never sent externally."
+            "Uploads are disabled when privacy lock is enabled. In unlocked local "
+            "development, originals are stored outside run artifacts under "
+            "`<output_dir.name>-raw-development/` and are never sent externally."
         ),
         key="upload_video_panel",
     ):

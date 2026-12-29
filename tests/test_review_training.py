@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from lumen.config import get_settings
 from lumen.eval import export_review_training
 from lumen.events import EventKey, OpenedEvent
 from lumen.evidence import EvidenceManager
@@ -82,6 +83,15 @@ def review(tmp_path: Path, repository: Repository):
 
 
 PHONE_FRAME = [detection("person", PERSON, track=1), detection("phone", PHONE, owner=1)]
+
+
+@pytest.fixture(autouse=True)
+def _local_development_media(monkeypatch):
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", "1")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.mark.parametrize(

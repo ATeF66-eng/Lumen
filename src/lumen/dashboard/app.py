@@ -123,9 +123,15 @@ def _render_public_demo_banner() -> None:
 
 def _render_footer() -> None:
     """Render the governance notice and Brand Kit footer."""
-    public_demo = get_settings().is_public_demo
+    settings = get_settings()
+    public_demo = settings.is_public_demo
+    worker_notice = (
+        "Worker identification is disabled while privacy lock is enabled."
+        if settings.privacy_locked
+        else "Workers are recognized only by a printed tag."
+    )
     st.caption(
-        "Candidate observations only. Workers are recognized only by a printed tag. No face "
+        f"Candidate observations only. {worker_notice} No face "
         "recognition, audio, or per-person productivity metric is stored or displayed."
     )
     st.html(

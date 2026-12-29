@@ -236,14 +236,45 @@ class Assistant:
         )
 
     def _hide_names(self, text: str) -> str:
-        """Replace registered names, so a typed name does not leave this computer."""
-        for worker in self._repository.workers.list():
-            if len(worker.name.strip()) > 2:
-                text = re.sub(
-                    rf"(?<!\w){re.escape(worker.name.strip())}(?!\w)", "[worker]", text,
-                    flags=re.IGNORECASE,
-                )
-        return text
+        """Replace registered names and identifiers so they do not leave this computer."""
+        workers = self._repository.workers.list()
+        replacements: dict[str, str] = {}
+        for worker in workers:
+            for value in (
+                worker.worker_id.strip(),
+                (worker.employee_number or "").strip(),
+            ):
+                if len(value) >= 2:
+                    replacements[value] = "[worker-id]"
+        for worker in workers:
+            name = worker.name.strip()
+            if len(name) >= 2:
+                replacements[name] = "[worker]"
+        if not replacements:
+            return text
+        # Build regex from every distinct registered spelling (not casefold()) so
+        # colliding forms like "Groß" and "Gross" are both kept under re.IGNORECASE,
+        # matching names + IDs longest-first in one pass. Secondary lookup maps keep
+        # Unicode case variants from raising KeyError while exact lookup preserves tags.
+        lower_lookup = {token.lower(): tag for token, tag in replacements.items()}
+        fold_lookup = {token.casefold(): tag for token, tag in replacements.items()}
+        pattern = re.compile(
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(token) for token in sorted(replacements, key=len, reverse=True))
+            + r")(?!\w)",
+            flags=re.IGNORECASE,
+        )
+
+        def _replace(match: re.Match[str]) -> str:
+            matched = match.group(0)
+            return (
+                replacements.get(matched)
+                or lower_lookup.get(matched.lower())
+                or fold_lookup.get(matched.casefold())
+                or "[worker]"
+            )
+
+        return pattern.sub(_replace, text)
 
     def _run_tool(self, call: dict[str, Any]) -> str:
         try:
@@ -303,6 +334,8 @@ class Assistant:
 
     def ask(self, question: str, history: list[dict[str, str]]) -> Answer:
         """Answer one question. ``history`` holds earlier ``role`` and ``content`` pairs."""
+        if not is_configured(self._settings):
+            raise AssistantError("Assistant transfers are disabled pending owner approval.")
         self._pages = []
         earlier = [
             {"role": item["role"], "content": self._hide_names(item["content"])}
@@ -314,7 +347,9 @@ class Assistant:
         ]
         key = self._settings.assistant_api_key
         headers = {} if key is None else {"Authorization": f"Bearer {key.get_secret_value()}"}
-        with httpx.Client(headers=headers, timeout=60.0, transport=self._transport) as client:
+        with httpx.Client(
+            headers=headers, timeout=60.0, transport=self._transport, trust_env=False,
+        ) as client:
             for _ in range(_MAX_ROUNDS):
                 message = self._request(client, messages)
                 calls = message.get("tool_calls")
@@ -340,9 +375,10 @@ def service_host(settings: Settings) -> str:
 
 def is_configured(settings: Settings) -> bool:
     """A key is needed, except for a service on this computer."""
-    return settings.assistant_api_key is not None or service_host(settings) in {
-        "localhost", "127.0.0.1", "::1",
-    }
+    return settings.external_transfer_allowed and (
+        settings.assistant_api_key is not None
+        or service_host(settings) in {"localhost", "127.0.0.1", "::1"}
+    )
 
 
 __all__ = ["Answer", "Assistant", "AssistantError", "is_configured", "service_host"]

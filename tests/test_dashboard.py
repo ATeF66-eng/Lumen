@@ -11,7 +11,9 @@ import pytest
 import yaml
 from streamlit.testing.v1 import AppTest
 
+from lumen.auth import AuthService
 from lumen.config import get_settings
+from lumen.dashboard.auth import clear_auth_context_cache
 from lumen.dashboard.data import (
     OVERVIEW_REVIEW_TARGET_KEY,
     RunLocationNames,
@@ -28,13 +30,14 @@ from lumen.dashboard.data import (
     load_movement_features,
     redact_database_url,
     review_counts,
+    run_label,
     run_location_names,
     run_processing_fps,
     safe_artifact,
 )
 from lumen.dashboard.registry import EXPECTED_PAGE_COUNT, PAGES, validate_pages
 from lumen.demo import DemoResult, run_demo
-from lumen.schemas import DismissalReason, EventType, ReviewStatus
+from lumen.schemas import DismissalReason, EventType, ModelInfo, ReviewStatus, TimestampSource
 from lumen.storage import Repository, StoredRun
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
@@ -211,9 +214,60 @@ def test_registry_defines_eight_valid_pages_and_modules() -> None:
 def test_redact_database_url_hides_credentials() -> None:
     assert redact_database_url("sqlite:///./lumen.db") == "sqlite:///./lumen.db"
     redacted = redact_database_url("postgresql+psycopg://lumen:super-secret@db.internal:5432/lumen")
+    assert redacted == "postgresql+psycopg://db.internal:5432/lumen"
     assert "super-secret" not in redacted
-    assert "lumen:***@" in redacted
-    assert "db.internal:5432/lumen" in redacted
+    assert "lumen:@" not in redacted
+    assert "lumen:***@" not in redacted
+    assert redact_database_url("sqlite:///lumen.db?token=sentinel") == "sqlite:///lumen.db"
+    semi = redact_database_url("postgresql://user:pass@localhost/lumen;PWD=secret")
+    assert semi == "postgresql://localhost/lumen"
+    assert all(secret not in semi for secret in ("user", "pass", "PWD", "secret"))
+
+
+def test_run_label_redacts_network_urls_and_respects_privacy_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_model = ModelInfo(name="yolo11n.pt", version=None, backend="ultralytics", device="cpu")
+    rtsp_manifest = make_manifest().model_copy(
+        update={
+            "video_path": "rtsp://user:pass@cam/stream?token=sentinel",
+            "models": [real_model],
+            "timestamp_source": TimestampSource.CLI,
+        }
+    )
+    rtsp_run = StoredRun(manifest=rtsp_manifest, output_dir=tmp_path)
+    file_manifest = make_manifest().model_copy(
+        update={
+            "video_path": "/recordings/shift_secret.mp4",
+            "models": [real_model],
+            "timestamp_source": TimestampSource.CLI,
+        }
+    )
+    file_run = StoredRun(manifest=file_manifest, output_dir=tmp_path)
+
+    monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "1")
+    monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "local")
+    get_settings.cache_clear()
+    try:
+        unlocked_rtsp = run_label(rtsp_run)
+        assert "sentinel" not in unlocked_rtsp
+        assert "user" not in unlocked_rtsp
+        assert "pass" not in unlocked_rtsp
+        assert "stream?token" not in unlocked_rtsp
+        assert "stream://redacted" in unlocked_rtsp
+        assert "shift_secret.mp4" in run_label(file_run)
+
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "0")
+        get_settings.cache_clear()
+        locked_rtsp = run_label(rtsp_run)
+        assert "sentinel" not in locked_rtsp
+        assert "stream://redacted" not in locked_rtsp
+        assert "Recorded ML analysis" in locked_rtsp
+        locked_file = run_label(file_run)
+        assert "shift_secret.mp4" not in locked_file
+        assert "Recorded ML analysis" in locked_file
+    finally:
+        get_settings.cache_clear()
 
 
 def test_load_detections_and_features_skip_invalid_lines(tmp_path: Path) -> None:
@@ -920,14 +974,120 @@ def test_dashboard_modules_have_no_kai_mock_or_plotly_and_use_navigation() -> No
 def test_analytics_exports_training_images_or_says_why_not(
     tmp_path: Path, repository: Repository, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", "1")
+    monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+    monkeypatch.setenv(
+        "LUMEN_AUTH_SECRET",
+        "dashboard-analytics-export-test-secret-at-least-32-chars",
+    )
+    clear_auth_context_cache()
+    from lumen.dashboard.runtime import _open_repository
+
+    _open_repository.clear()
+    get_settings.cache_clear()
     try:
-        at, event_id, _ = _open_demo_dashboard(
-            tmp_path, repository, monkeypatch, page_path="app_pages/analytics_reports.py",
+        auth_service = AuthService(repository.database, get_settings())
+        admin = auth_service.bootstrap_admin(username="admin", password="AdminPassword!123")
+        run_demo(
+            config_path=DEMO_CONFIG,
+            output_dir=tmp_path / "demo",
+            repository=repository,
         )
+        events, total = repository.list_events()
+        assert total == 3
+        event_id = events[0].event_id
+
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at.text_input(key="lumen_auth_username_input").input("admin")
+        at.text_input(key="lumen_auth_password_input").input("AdminPassword!123")
+        at = at.button(key="lumen_auth_sign_in_btn").click().run(timeout=60)
+        at = at.switch_page("app_pages/analytics_reports.py").run(timeout=60)
         repository.review_event(event_id, ReviewStatus.CONFIRMED, note="Correct.")
         _element_with_key(at.button, "analytics_export_training").click().run(timeout=60)
         assert not at.exception
         assert not at.error
         assert any("no training images yet" in item.value for item in at.info)
+        audit_events = auth_service.audit.list_events(
+            action="reviews.export_requested", outcome="success",
+        )
+        assert len(audit_events) == 1
+        assert audit_events[0].actor_user_id == admin.user_id
     finally:
+        clear_auth_context_cache()
+        _open_repository.clear()
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("role_name", "flag"),
+    [
+        ("engineer", "1"),
+        ("admin", "0"),
+    ],
+)
+def test_analytics_review_export_hidden_for_non_admin_and_when_disabled(
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    role_name: str,
+    flag: str,
+) -> None:
+    from lumen.auth.rbac import Role
+
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", repository.database_url)
+    monkeypatch.setenv("LUMEN_OUTPUT_DIR", str(tmp_path / "outputs"))
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_REVIEW_EXPORT", flag)
+    monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+    monkeypatch.setenv(
+        "LUMEN_AUTH_SECRET",
+        "dashboard-analytics-export-test-secret-at-least-32-chars",
+    )
+    clear_auth_context_cache()
+    from lumen.dashboard.runtime import _open_repository
+
+    _open_repository.clear()
+    get_settings.cache_clear()
+    try:
+        auth_service = AuthService(repository.database, get_settings())
+        admin = auth_service.bootstrap_admin(username="admin", password="AdminPassword!123")
+        username, password = "admin", "AdminPassword!123"
+        if role_name != "admin":
+            from lumen.auth.context import AuthContext
+            from lumen.auth.rbac import permissions_for_role
+
+            actor = AuthContext(
+                user_id=admin.user_id,
+                username=admin.username,
+                display_name=admin.display_name,
+                role=Role.ADMIN,
+                permissions=permissions_for_role(Role.ADMIN),
+                auth_method="session",
+                actor_label="admin",
+            )
+            auth_service.create_user(
+                username="engineer",
+                password="EngineerPassword!123",
+                display_name="Engineer",
+                role=Role.ENGINEER,
+                actor=actor,
+            )
+            username, password = "engineer", "EngineerPassword!123"
+        run_demo(config_path=DEMO_CONFIG, output_dir=tmp_path / "demo", repository=repository)
+
+        at = AppTest.from_file(str(APP_PATH)).run(timeout=60)
+        at.text_input(key="lumen_auth_username_input").input(username)
+        at.text_input(key="lumen_auth_password_input").input(password)
+        at = at.button(key="lumen_auth_sign_in_btn").click().run(timeout=60)
+        at = at.switch_page("app_pages/analytics_reports.py").run(timeout=60)
+        assert not at.exception
+        assert not any(
+            getattr(button, "key", None) == "analytics_export_training" for button in at.button
+        )
+    finally:
+        clear_auth_context_cache()
+        _open_repository.clear()
         get_settings.cache_clear()

@@ -61,7 +61,11 @@ _grants: dict[str, _Grant] = {}
 
 
 def _issue_asset(asset: _Asset, session_token: str) -> tuple[str, str, str] | None:
-    if not _enabled or not asset.path.is_absolute() or ".." in asset.path.parts:
+    settings = get_settings()
+    if (
+        settings.privacy_locked or settings.is_raw_upload_path(asset.path)
+        or not _enabled or not asset.path.is_absolute() or ".." in asset.path.parts
+    ):
         return None
     proof = hmac.digest(_PROOF_KEY, session_token.encode(), "sha256").hex()
     grant_id = hash_token(proof)
@@ -90,7 +94,8 @@ def _issue_asset(asset: _Asset, session_token: str) -> tuple[str, str, str] | No
 
 
 def _serve_evidence(request: Request) -> Response:
-    if get_settings().is_public_demo:
+    settings = get_settings()
+    if settings.is_public_demo or settings.privacy_locked:
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
     proof = read_media_proof(request, _COOKIE)
     if proof is None:
@@ -115,7 +120,7 @@ def _serve_evidence(request: Request) -> Response:
         return Response(status_code=status, headers=PRIVATE_MEDIA_HEADERS)
     if request.method == "POST":
         return media_cookie(request, _COOKIE, proof)
-    if asset is None:
+    if asset is None or settings.is_raw_upload_path(asset.path):
         return Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)
     return PrivateMediaResponse(asset.path, asset.media_type)
 
@@ -129,10 +134,14 @@ class RetiredEvidenceVideoMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             path = scope["path"].removeprefix(scope.get("root_path", ""))
+            settings = get_settings()
+            if path.startswith("/_stcore/upload_file/") and not settings.raw_upload_allowed:
+                await Response(status_code=404, headers=PRIVATE_MEDIA_HEADERS)(scope, receive, send)
+                return
             if (
                 path.startswith("/media/")
-                and path.endswith(".mp4")
-                and not get_settings().is_public_demo
+                and (settings.privacy_locked or path.endswith(".mp4"))
+                and not settings.is_public_demo
             ):
                 await Response(status_code=401, headers=PRIVATE_MEDIA_HEADERS)(scope, receive, send)
                 return
@@ -170,6 +179,9 @@ def render_evidence_media(
                 st.image(str(path), alt=alt)
         return
 
+    if settings.privacy_locked:
+        st.caption("Recorded media is withheld pending provenance review.")
+        return
     session_token = current_dashboard_session_token()
     grant = (
         _issue_asset(_Asset(path, media_type, permission, camera_id), session_token)

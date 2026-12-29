@@ -14,6 +14,7 @@ from typing import Protocol
 import cv2
 import numpy as np
 
+from lumen.config import get_settings
 from lumen.ingestion.latest_frame import LatestFrameBuffer as LatestFrameBuffer
 from lumen.ingestion.video import FrameSample, VideoError, VideoMetadata, resize_for_inference
 from lumen.live_metrics import LiveMetrics
@@ -66,6 +67,8 @@ class CameraCapture:
         self._lock_path = lock_dir / f"{device.name}.lock"
 
     def __enter__(self) -> CameraCapture:
+        if get_settings().privacy_locked:
+            raise VideoError("Live camera capture is disabled pending owner approval.")
         try:
             import fcntl
         except ImportError as exc:

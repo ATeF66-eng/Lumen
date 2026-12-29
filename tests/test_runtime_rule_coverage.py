@@ -757,20 +757,25 @@ def test_dashboard_blocked_upload_replaces_stale_success_display(
             getvalue=synthetic_video.read_bytes,
         ),
     )
+    monkeypatch.setenv("LUMEN_DEVELOPMENT_RAW_UPLOAD", "1")
     monkeypatch.delenv("LUMEN_DASHBOARD_PASSWORD", raising=False)
-    app = AppTest.from_file(str(APP)).run(timeout=60)
-    app.session_state["run_selector_selection"] = prior_id
-    app.session_state["upload_run_last_run_id"] = prior_id
-    app = app.switch_page("app_pages/upload_run.py").run(timeout=60)
-    app = app.button(key="upload_run_submit_btn").click().run(timeout=60)
+    get_settings.cache_clear()
+    try:
+        app = AppTest.from_file(str(APP)).run(timeout=60)
+        app.session_state["run_selector_selection"] = prior_id
+        app.session_state["upload_run_last_run_id"] = prior_id
+        app = app.switch_page("app_pages/upload_run.py").run(timeout=60)
+        app = app.button(key="upload_run_submit_btn").click().run(timeout=60)
 
-    assert not app.exception
-    assert any("blocked by safety preflight" in error.value for error in app.error)
-    assert not app.success
-    assert app.session_state["run_selector_selection"] == prior_id
-    blocked = repository.get_run(app.session_state["upload_run_last_run_id"])
-    assert blocked is not None and blocked.manifest.rule_coverage.outcome == "blocked"
-    assert blocked.manifest.run_id != prior_id
-    assert repository.get_run(prior_id).manifest.status is RunStatus.COMPLETED
-    app.run(timeout=60)
-    assert any("blocked by safety preflight" in error.value for error in app.error)
+        assert not app.exception
+        assert any("blocked by safety preflight" in error.value for error in app.error)
+        assert not app.success
+        assert app.session_state["run_selector_selection"] == prior_id
+        blocked = repository.get_run(app.session_state["upload_run_last_run_id"])
+        assert blocked is not None and blocked.manifest.rule_coverage.outcome == "blocked"
+        assert blocked.manifest.run_id != prior_id
+        assert repository.get_run(prior_id).manifest.status is RunStatus.COMPLETED
+        app.run(timeout=60)
+        assert any("blocked by safety preflight" in error.value for error in app.error)
+    finally:
+        get_settings.cache_clear()

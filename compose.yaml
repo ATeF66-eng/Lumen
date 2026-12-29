@@ -33,7 +33,8 @@ services:
       LUMEN_LIVE_STREAM_CAMERA_ID: "${LUMEN_LIVE_STREAM_CAMERA_ID:-}"
       LUMEN_LIVE_STREAM_UPSTREAM_URL: "${LUMEN_LIVE_STREAM_UPSTREAM_URL:-}"
       LUMEN_LIVE_STREAM_UPSTREAM_TOKEN: "${LUMEN_LIVE_STREAM_UPSTREAM_TOKEN:-}"
-    # The dashboard can fetch models and connect to configured camera sources.
+    # Runtime model downloads are blocked under privacy_locked; enabled YOLO
+    # stages require locally staged weights. Egress is only for explicitly enabled camera sources.
     networks: [backend, dashboard-egress]
     healthcheck:
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]

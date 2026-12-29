@@ -74,8 +74,32 @@ The rest of this guide deploys the full review dashboard in a container.
   public read-only synthetic demo deployment, authentication and administrator
   bootstrap are not required (and bootstrap variables are rejected) because
   write routes and operational storage are disabled.
-- Locks privacy head blur on (`LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`), so the upload
-  page cannot disable it.
+- Locks privacy head blur on (`LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`) and therefore engages
+  `Settings.privacy_locked` (also enforced by `LUMEN_DEPLOYMENT_PROFILE=container`), which:
+  - requires effective head blur (odd `kernel >= 3`) on annotated video and evidence;
+  - rejects non-synthetic pipeline/stream/camera inputs and requires locally staged model files for
+    enabled YOLO stages without an explicit caller-supplied backend override object;
+  - disables raw uploads (`RetiredEvidenceVideoMiddleware` on Streamlit's `st.App` returns `404` for
+    `/_stcore/upload_file/` when `not raw_upload_allowed`, and `401` for `/media/*` when
+    `(privacy_locked or path.endswith(".mp4")) and not is_public_demo`), USB and recorded calibration,
+    review exports/training, pipeline `WorkerIdStage` tagging, `correct_event_worker` (after
+    writability and event-existence/scope checks), `POST /runs` (schema-invalid request bodies can
+    return `422` before handler checks; for valid manifests, `401`/`403` auth, then `403` privacy
+    lock, then `400` when the target equals `LUMEN_OUTPUT_DIR`, escapes it, or enters a raw upload
+    root; `409` duplicate), and `/live/*` (`404` before auth when the router is unmounted; when
+    mounted, `401`/`403` auth and worker-key validation run before `404` privacy/ingestion checks).
+    Note: `WorkerRegister` (`add`, `replace_tag`, `set_active`, `erase`) and the Workers page do not
+    currently check `privacy_locked`, so authorized worker-management operations remain possible in
+    non-public writable deployments, subject to the existing permission (`workers:write`) and storage
+    checks — current code behavior only, not approval for tag issuance or cross-camera identity
+    pending `D3`;
+  - withholds recorded operational media via deployment/application settings and route-level
+    policies (`Settings.privacy_locked`, `is_public_demo`, `is_raw_upload_path`, `evidence_media`,
+    `camera_wall_media`, and `GET /clips/{clip_id}`, which checks `401`/`403` auth before returning
+    `404` when `privacy_locked`) pending provenance review — independently of whether
+    `configs/pilot_candidate.yaml` is selected;
+  - disables external transfers (assistant, Telegram, native network decoding, live-stream proxy,
+    and `live_worker --api-url`) regardless of credentials or `LUMEN_DEVELOPMENT_*` flags.
 - Keeps Draw Zones YAMLs with the container data: when a volume is mounted,
   built-in zones are copied once to `/data/configs/zones` and
   `/app/configs/zones` is linked there. Without a volume, authored zones reset
@@ -87,22 +111,26 @@ The rest of this guide deploys the full review dashboard in a container.
 | Variable | Value | Purpose |
 |---|---|---|
 | `LUMEN_DATABASE_URL` | `sqlite:////data/lumen.db` | SQLite database (durable only with a volume) |
-| `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts, uploads, annotated video |
+| `LUMEN_OUTPUT_DIR` | `/data/outputs` | Run artifacts and annotated video (raw uploads are disabled under `privacy_locked`; dev-only uploads use sibling `<output_dir.name>-raw-development/`) |
 | `LUMEN_DEMO_MODE` | `normal` | Explicit deployment mode (`normal` or `public`; unset defaults to `public` in Python, missing/blank/invalid fails closed in container entrypoint) |
-| `LUMEN_DEPLOYMENT_PROFILE` | `container` | Set by the image. `production` and `container` require RBAC in `normal` mode and reject the local unauthenticated API opt-in and legacy shared password. |
+| `LUMEN_DEPLOYMENT_PROFILE` | `container` | Default in `Dockerfile`; `compose.yaml`, `fly.toml`, and `render.yaml` override this to `production`. Both `container` and `production` enforce `privacy_locked`, require RBAC in `normal` mode, and reject the local unauthenticated API opt-in and legacy shared password. |
 | `LUMEN_AUTH_ENABLED` | `1` | Per-user RBAC authentication. Required in `normal` production/container deployments. |
 | `LUMEN_AUTH_SECRET` | a strong secret | Session/API signing secret, at least 32 random characters. Required when RBAC is enabled; placeholders and repeated values are rejected. |
-| `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable without the required companions fails closed. |
-| `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. Remove it after the first successful start; existing users are never overwritten or reset. |
+| `LUMEN_BOOTSTRAP_ADMIN_USERNAME` | `admin` (first start) | Optional first-start administrator. Providing any bootstrap variable (`_USERNAME`, `_PASSWORD`, `_PASSWORD_FILE`, `_EMAIL`, `_DISPLAY_NAME`) without the required companions fails closed with `AuthStartupError`. |
+| `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` / `LUMEN_BOOTSTRAP_ADMIN_PASSWORD_FILE` | a strong secret | Exactly one password source for the optional first-start administrator. After durable provisioning, remove **all** `LUMEN_BOOTSTRAP_ADMIN_*` variables together (never leave `LUMEN_BOOTSTRAP_ADMIN_USERNAME` set without its password source); existing users are never overwritten or reset. |
 | `LUMEN_DASHBOARD_PASSWORD` | unset | Legacy local-only shared password. Do not use in production/container profiles; it is rejected alongside RBAC there and provides no per-user identity or audit attribution. |
-| `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Lock head blur on for the hosted dashboard |
+| `LUMEN_ALLOW_HEAD_BLUR_DISABLE` | `0` | Lock head blur on and engage `privacy_locked` for the hosted dashboard |
+| `LUMEN_DEVELOPMENT_*` | unset (`false`) | Isolated synthetic-development switches (`RAW_UPLOAD`, `RECORDED_CALIBRATION`, `REVIEW_EXPORT`, `EXTERNAL_TRANSFER`). Ineffective in `container`/`production`/`public` or blur-locked deployments. |
 | `MAX_UPLOAD_MB` | `200` | Streamlit upload limit |
 | `YOLO_CONFIG_DIR` | `/data/ultralytics` | Ultralytics settings |
 | `PORT` | set by the platform | HTTP port; the entrypoint honors it |
 
-The dashboard process runs as an unprivileged user. Uploaded files land in
-`/data/outputs/uploads`; run artifacts land in `/data/outputs/<run_id>`. These
-paths survive restarts only when `/data` is a mounted volume.
+The dashboard process runs as an unprivileged user. Run artifacts land in
+`/data/outputs/<run_id>` (surviving restarts only when `/data` is a mounted
+volume). Under `privacy_locked`, raw uploads are disabled; in unlocked local
+development (`LUMEN_DEVELOPMENT_RAW_UPLOAD=1`), new originals are written to
+the sibling `<output_dir.name>-raw-development/` directory (legacy
+`<output_dir>/uploads/` is excluded from derived media serving).
 
 ## Render
 
@@ -114,19 +142,28 @@ paths survive restarts only when `/data` is a mounted volume.
    `LUMEN_BOOTSTRAP_ADMIN_USERNAME=admin`.
 4. The checked-in blueprint uses the **Free** plan with no disk, which costs
    $0 while it is within Render's free-instance limit. The dashboard, login
-   gate, and Draw Zones UI work, but the SQLite database, uploads, outputs, and
-   authored zones reset on every deploy, restart, or spin-down. The 512 MB
-   instance can also be OOM-killed by torch/OpenCV during real inference.
-   For durable storage and predictable inference, change `plan: free` to
-   `plan: standard` and uncomment the `disk` block in `render.yaml`. The
+   gate, and Draw Zones UI work, but the SQLite database (including the
+   identity database and provisioned administrator account), outputs, and
+   authored zones reset on every deploy, restart, or spin-down. **If you
+   remove the bootstrap variables on an ephemeral database, the next restart
+   loses the administrator account and fails closed with `AuthStartupError`.**
+   Use persistent identity storage (a mounted `/data` disk or a persistent
+   PostgreSQL database) before removing one-time bootstrap variables. The
+   512 MB instance can also be OOM-killed by torch/OpenCV during real
+   inference. For durable storage and predictable inference, change `plan: free`
+   to `plan: standard` and uncomment the `disk` block in `render.yaml`. The
    Standard (2 GB) plan currently costs $25/month plus $0.25/GB/month for the
    10 GB disk.
 
 The service starts only after the auth secret and bootstrap administrator are
 set and the active-administrator startup check passes. If the Blueprint is
 applied without them, the container exits with a clear error in the logs. After
-the first successful start, remove `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` from the
-service; the administrator is never recreated or reset.
+durable provisioning on persistent storage, remove **all** one-time bootstrap
+variables together (`LUMEN_BOOTSTRAP_ADMIN_USERNAME`,
+`LUMEN_BOOTSTRAP_ADMIN_PASSWORD`, and any `_PASSWORD_FILE`, `_EMAIL`, or
+`_DISPLAY_NAME` variables). Leaving `LUMEN_BOOTSTRAP_ADMIN_USERNAME` set
+without its password source triggers `AuthStartupError` on subsequent restarts;
+existing administrators are never recreated or reset.
 
 ## Fly.io
 
@@ -139,8 +176,8 @@ fly secrets set LUMEN_BOOTSTRAP_ADMIN_USERNAME="admin"
 fly secrets set LUMEN_BOOTSTRAP_ADMIN_PASSWORD="<one-time-strong-password>"
 fly deploy
 fly open
-# After the first successful start:
-fly secrets unset LUMEN_BOOTSTRAP_ADMIN_PASSWORD
+# After durable provisioning, unset ALL one-time bootstrap variables together:
+fly secrets unset LUMEN_BOOTSTRAP_ADMIN_USERNAME LUMEN_BOOTSTRAP_ADMIN_PASSWORD
 ```
 
 For private access without a public URL, remove the `[http_service]` block from
@@ -160,7 +197,9 @@ Then open `http://127.0.0.1:8501`.
 4. Set `LUMEN_DATABASE_URL`, `LUMEN_OUTPUT_DIR`, `LUMEN_AUTH_ENABLED=1`,
    `LUMEN_AUTH_SECRET`, the one-time `LUMEN_BOOTSTRAP_ADMIN_USERNAME` and
    `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` (or `_FILE`), `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`,
-   and `MAX_UPLOAD_MB`. Remove the bootstrap password after the first start.
+   and `MAX_UPLOAD_MB`. After durable provisioning, remove **all**
+   `LUMEN_BOOTSTRAP_ADMIN_*` variables together (`_USERNAME`, `_PASSWORD`,
+   `_PASSWORD_FILE`, `_EMAIL`, `_DISPLAY_NAME`).
 5. Generate a domain.
 
 Railway injects `PORT`; the entrypoint uses it.
@@ -194,11 +233,13 @@ docker run --rm -p 127.0.0.1:8501:8501 \
 ```
 
 Open `http://127.0.0.1:8501` and sign in with the `admin` account created above.
-The image enforces `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` so privacy head blur stays
-locked on, and the entrypoint unsets bootstrap variables before starting
-Streamlit. On subsequent runs against `lumen-local-scratch`, omit
-`LUMEN_BOOTSTRAP_ADMIN_USERNAME` and `LUMEN_BOOTSTRAP_ADMIN_PASSWORD` and keep
-only `LUMEN_AUTH_SECRET` (or store it in a private env file outside git):
+The image enforces `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0` (and `LUMEN_DEPLOYMENT_PROFILE=container`),
+so `privacy_locked` stays active: privacy head blur is locked on, raw uploads/calibration/exports/
+live capture/external transfers remain disabled, and recorded operational media is withheld pending
+provenance review. The entrypoint unsets bootstrap variables before starting Streamlit. On
+subsequent runs against `lumen-local-scratch`, omit `LUMEN_BOOTSTRAP_ADMIN_USERNAME` and
+`LUMEN_BOOTSTRAP_ADMIN_PASSWORD` and keep only `LUMEN_AUTH_SECRET` (or store it in a private env
+file outside git):
 
 ```bash
 unset LUMEN_BOOTSTRAP_ADMIN_PASSWORD
@@ -233,12 +274,13 @@ When finished testing locally, remove the scratch volume with
 
 ## Authentication
 
-Lumen distinguishes four contexts in `normal` mode (see [docs/AUTH.md](AUTH.md) for the full identity, RBAC, session, and audit architecture):
+Lumen distinguishes five authentication/privacy contexts (see [docs/AUTH.md](AUTH.md) for the full identity, RBAC, session, and audit architecture):
 
-1. **Per-user RBAC authentication (the production default):** Set `LUMEN_DEPLOYMENT_PROFILE=production` or `container`, `LUMEN_AUTH_ENABLED=1`, and a strong `LUMEN_AUTH_SECRET`. Provision the initial administrator via `lumen auth bootstrap-admin` or, on first container start, `LUMEN_BOOTSTRAP_ADMIN_USERNAME` plus `LUMEN_BOOTSTRAP_ADMIN_PASSWORD`/`_FILE`. Startup refuses to continue unless a usable administrator exists. This provides per-user accounts (`viewer`, `operator`, `engineer`, `admin`), scrypt password hashing, expiring/revocable server-side sessions, user-scoped API keys, and structured security audit logging.
-2. **Local development:** The `local` deployment profile permits loopback-only workflows. Unauthenticated API access still requires the explicit `LUMEN_ALLOW_INSECURE_LOCAL_API=1` opt-in.
-3. **Legacy shared dashboard password:** `LUMEN_DASHBOARD_PASSWORD` with `LUMEN_REQUIRE_DASHBOARD_AUTH=1` is local-profile compatibility only. It gates access with a single shared secret without per-user accounts or RBAC roles, and it is rejected in production/container profiles or alongside RBAC there.
-4. **Public synthetic demo:** `LUMEN_DEMO_MODE=public` is read-only and synthetic-only. Authentication is not required, administrator bootstrap is disabled, and every operational/API write path remains unavailable regardless of credentials.
+1. **Per-user RBAC authentication (the production default):** Set `LUMEN_DEPLOYMENT_PROFILE=production` or `container`, `LUMEN_AUTH_ENABLED=1`, and a strong `LUMEN_AUTH_SECRET`. Provision the initial administrator via `lumen auth bootstrap-admin` or, on first container start, `LUMEN_BOOTSTRAP_ADMIN_USERNAME` plus `LUMEN_BOOTSTRAP_ADMIN_PASSWORD`/`_FILE`. Startup refuses to continue unless a usable administrator exists. This provides per-user accounts (`viewer`, camera-scoped `reviewer`, reserved camera-scoped `raw_custodian` with no enabled raw-delivery routes, `operator`, `engineer`, `admin`), scrypt password hashing, expiring/revocable server-side sessions, user-scoped API keys, admin-only audited `reviews:export`, and structured security audit logging. Always runs `privacy_locked`.
+2. **Privacy-locked containment (`Settings.privacy_locked`):** Engaged when `LUMEN_DEPLOYMENT_PROFILE` is `production` or `container`, or when `LUMEN_ALLOW_HEAD_BLUR_DISABLE` locks head blur in `local`. Enforces effective head blur and disables non-synthetic ingestion, raw uploads, USB/recorded calibration, review exports, `POST /runs`, `/live/*`, recorded operational media playback, and external transfers pending owner decisions `D1`–`D11` (see [docs/AUTH.md](AUTH.md#operating-modes) for details).
+3. **Local development:** The `local` deployment profile (`LUMEN_DEMO_MODE=normal`, blur unlocked) permits loopback-only workflows and is the only context where the four `LUMEN_DEVELOPMENT_*` switches take effect. Unauthenticated API access still requires the explicit `LUMEN_ALLOW_INSECURE_LOCAL_API=1` opt-in.
+4. **Legacy shared dashboard password:** `LUMEN_DASHBOARD_PASSWORD` with `LUMEN_REQUIRE_DASHBOARD_AUTH=1` is local-profile compatibility only. It gates access with a single shared secret without per-user accounts or RBAC roles, and it is rejected in production/container profiles or alongside RBAC there.
+5. **Public synthetic demo:** `LUMEN_DEMO_MODE=public` is read-only and synthetic-only. Authentication is not required, administrator bootstrap is disabled, and every operational/API write path remains unavailable regardless of credentials.
 
 The Streamlit Community Cloud public demo deliberately omits authentication: it replays only synthetic data and disables every write route. Never put operational footage, labels, or a shared password into that public demo.
 
@@ -313,20 +355,34 @@ It writes the camera runs to the same database the dashboard reads.
   inference reliability matters.
 - **Upload size.** The entrypoint defaults to 200 MB. Raise `MAX_UPLOAD_MB`
   deliberately; the browser also buffers uploads in memory.
-- **Database reset.** The Upload page's **Clear Database** action deletes runs,
-  events, clips, telemetry, and audit rows. It does not delete files under
-  `/data/outputs`. Back up the volume before destructive maintenance.
+- **Database reset.** Historically, the Upload page's **Clear Database** action deleted runs,
+  events, clips, telemetry, and audit rows without deleting files under `/data/outputs`. Under
+  `privacy_locked`, the Upload & Run page is disabled pending owner approval. Back up the volume
+  before any destructive maintenance.
+- **Upload paths.** Legacy uploads under `/data/outputs/uploads` are excluded from derived media
+  serving (`is_raw_upload_path`). In unlocked `local` development with
+  `LUMEN_DEVELOPMENT_RAW_UPLOAD=1`, new uploads go to sibling `<output_dir.name>-raw-development`
+  (also excluded from derived media serving).
 - **Backups.** With a mounted volume, back up `/data/lumen.db`,
   `/data/outputs`, and `/data/configs/zones`; the database points at artifacts
   in the output directory, and Draw Zones writes its YAML files to the zones
   directory. The free Render plan has no volume to back up.
-- **Draw Zones.** The page is included in the full dashboard. With a mounted
-  volume, authored zones are written under `/data/configs/zones`, so they
-  survive restarts and redeploys. Built-in examples are copied into that
-  directory on first start. Without a volume, they reset with the container.
+- **Draw Zones.** The page is included in the full dashboard. Under `privacy_locked` (including
+  containers), calibration using raw video or camera frames is disabled pending `D1`–`D2`, and live
+  USB camera calibration has been removed from `draw_zones.py`. With a mounted volume, authored
+  zones are kept under `/data/configs/zones` (built-in examples are copied once on first start).
   The free public demo keeps the direct route but renders it read-only.
 
 ### Windows camera pilot on the shared platform
+
+> **Historical local development workflow — NOT approved for factory collection and disabled under
+> `privacy_locked` (commit `cb4ada6`).** `configs/final_config.yaml` sets `head_blur.enabled: false`,
+> `worker_id.enabled: true`, `training_frames: 3`, and `write_db: true`, so `validate_media_preflight`
+> rejects it when `privacy_locked`. `UsbCapture` and `CameraSession.start` refuse capture when
+> `privacy_locked`, `Live Monitoring` hides the USB panel when `privacy_locked`, and **Draw Zones →
+> Live camera** calibration has been removed from the dashboard (`capture_calibration_frame()` always
+> denies raw calibration pending `D1`–`D5`). The notes below preserve the prior local Windows setup
+> for traceability only; do not use it for factory collection.
 
 Use a Windows checkout with FFmpeg DirectShow support and the five weights already available
 locally. Set `LUMEN_DEMO_MODE=normal`, `LUMEN_AUTH_ENABLED=true`,
@@ -379,14 +435,27 @@ Windows device endpoint. Assign it using `lumen auth set-camera-grants <user> --
 A reviewer can view the assigned cameras, open their evidence, and record review decisions.
 The account has no camera access until a grant is assigned.
 
-The MVP business plan no longer requires head blur. The local Windows pilot displays annotated frames
-without head blur and saves new recordings and evidence with the same setting. The hosted dashboard
-enforces its own rendering policy. Once the local run saves, open its candidates in
+Earlier MVP business-plan notes did not require head blur, so the historical local Windows pilot displayed
+annotated frames without head blur and saved new recordings and evidence with the same setting.
+**Current enforced behavior:** `privacy_locked` deployments enforce head blur on both annotated
+video and evidence clips and independently withhold recorded operational media via application
+settings and route-level policies (`evidence_media`, `camera_wall_media`, and `GET /clips/{clip_id}`).
+Selecting `configs/pilot_candidate.yaml` enforces pipeline-level preflight restrictions (head blur,
+`worker_id: false`, `training_frames: 0`, `write_db: false`, synthetic-only inputs) and does not by
+itself disable dashboard or API media playback paths. Once a local unlocked run saves, open its
+candidates in
 **Events & Review** to see the evidence clips and keyframes. Two event clips can record at
 once. Candidates that open while both recorders are occupied include an evidence capacity note.
 Capture, playback, and database records use the selected camera ID.
 
 ### Shared live alert delivery
+
+> **Current enforced behavior (commit `cb4ada6`):** Live capture (`CameraCapture`), API `/live/*`
+> ingestion (`404` before auth if unmounted; `401`/`403` auth and worker-key validation before `404`
+> when mounted and `privacy_locked`), and dashboard live-stream proxying are blocked when
+> `privacy_locked`. Worker HTTP delivery (`--api-url`) and dashboard live-stream proxying also
+> require `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1` in unlocked `local` `normal` mode pending `D1`–`D5`
+> and `D10`. The notes below describe the lab delivery design when enabled.
 
 Set `LUMEN_LIVE_STREAM_CAMERA_ID` to the camera ID actually served by the configured worker
 when a camera-scoped reviewer should be able to open the stream. Keep the upstream token

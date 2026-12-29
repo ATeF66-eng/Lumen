@@ -10,10 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lumen.api import create_app
+from lumen.api.app import _REDACTED_RUN_ERROR
+from lumen.auth import AuthService
 from lumen.config import Settings, get_settings
 from lumen.demo import run_demo
-from lumen.schemas import EventType, ReviewStatus, RunStatus
-from lumen.storage import Repository
+from lumen.schemas import EventType, ReviewStatus, RunManifest, RunStatus
+from lumen.storage import Database, Repository
 from lumen.storage.models import ClipRow
 from tests.helpers import UTC_START, make_event, make_manifest, seed_run
 
@@ -77,9 +79,100 @@ def test_health_reports_database_failure(
         raise RuntimeError("database is down")
 
     monkeypatch.setattr(repository, "ping", fail)
-    response = client.get("/health")
+    response = client.get("/health", headers={"X-Request-ID": "check-503"})
     assert response.status_code == 503
+    assert response.headers["X-Request-ID"] == "check-503"
     assert "database unavailable" in response.json()["detail"]
+
+
+def test_password_validation_errors_exclude_input_and_context(
+    repository: Repository, tmp_path: Path,
+) -> None:
+    settings = Settings(
+        demo_mode="normal", database_url=repository.database_url, output_dir=tmp_path / "outputs",
+        auth_enabled=True, auth_secret="test-signing-secret-with-enough-characters",
+    )
+    auth = AuthService(repository.database, settings)
+    auth.bootstrap_admin(username="admin", password="AdminPassword!123")
+    client = TestClient(create_app(settings=settings, repository=repository, auth_service=auth))
+    token = auth.authenticate_password(
+        identifier="admin", password="AdminPassword!123", auth_method="api_bearer",
+    ).token
+    for path, body, field in (
+        ("/auth/login", {"password": "sentinel"}, "username"),
+        ("/auth/login", {"username": "admin", "password": "sentinel" * 130}, "password"),
+        ("/admin/users", {"username": "newuser", "password": "sentinel"}, "password"),
+        ("/auth/password", {"current_password": "sentinel", "new_password": "sentinel"}, "new_password"),
+    ):
+        response = client.post(path, json=body, headers={
+            "X-Request-ID": "check-422", "Authorization": f"Bearer {token}",
+        })
+        assert response.status_code == 422
+        assert response.headers["X-Request-ID"] == "check-422"
+        assert "sentinel" not in response.text
+        error, = response.json()["detail"]
+        assert set(error) == {"loc", "msg", "type"}
+        assert error["loc"] == ["body", field]
+
+
+def test_unhandled_error_preserves_request_id_and_hides_details(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = build_client(repository, tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("sentinel_driver_detail")
+
+    monkeypatch.setattr(repository, "list_events", fail)
+    response = client.get("/events", headers={"X-Request-ID": "check-500"})
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == "check-500"
+    assert response.json() == {"detail": "Internal Server Error"}
+    assert "sentinel_driver_detail" not in caplog.text
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_authenticated_purge_requires_shared_audit_database(
+    repository: Repository, tmp_path: Path, shared: bool,
+) -> None:
+    clip = "clips/event-1.mp4"
+    run_dir = tmp_path / "run-1"
+    seed_run(repository, run_dir, [make_event(clip_path=clip)])
+    audit_db = repository.database if shared else Database(f"sqlite:///{tmp_path / 'audit.db'}")
+    try:
+        audit_db.create_all()
+        settings = Settings(
+            demo_mode="normal", database_url=repository.database_url,
+            auth_database_url=audit_db.database_url, admin_api_key="admin-key",
+            output_dir=tmp_path / "outputs",
+        )
+        auth = AuthService(audit_db, settings)
+        client = TestClient(create_app(settings=settings, repository=repository, auth_service=auth))
+        headers = {"X-API-Key": "admin-key"}
+        preview = client.post(
+            "/retention/purge", headers=headers, json={"older_than_days": 0, "dry_run": True},
+        )
+        assert preview.status_code == 200
+        assert preview.json()["events"] == 1
+        response = client.post(
+            "/retention/purge", headers=headers, json={"older_than_days": 0, "dry_run": False},
+        )
+        if shared:
+            assert response.status_code == 200
+            assert repository.get_event("event-1") is None
+            assert len(auth.audit.list_events(action="admin.retention_purge")) == 1
+        else:
+            assert response.status_code == 503
+            assert response.json() == {
+                "detail": "retention purge requires shared operational and security-audit database",
+            }
+            assert repository.get_event("event-1") is not None
+            assert (run_dir / clip).is_file()
+            assert not auth.audit.list_events(action="admin.retention_purge")
+    finally:
+        if not shared:
+            audit_db.dispose()
 
 
 def test_api_key_protects_data_endpoints_but_not_health(
@@ -283,6 +376,7 @@ def test_clip_serving_rejects_traversal_and_missing_files(
     response = client.get("/clips/event-1")
     assert response.status_code == 200
     assert response.content == b"lumen-evidence"
+    assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["content-type"] == "video/mp4"
     assert client.get("/clips/missing").status_code == 404
 
@@ -532,3 +626,142 @@ def test_blank_api_key_does_not_enable_or_authenticate(
     )
     assert constructed.has_auth_configured is False
     assert _resolve_key(constructed, "   ") is None
+
+
+def test_token_shaped_request_id_is_replaced_before_logging_or_returning(
+    repository: Repository,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sentinel_key = "lmn_k_" + "a" * 52
+    app = create_app(
+        settings=Settings(
+            demo_mode="normal",
+            database_url=repository.database_url,
+            output_dir=tmp_path / "outputs",
+            allow_insecure_local_api=True,
+        ),
+        repository=repository,
+    )
+
+    @app.get("/boom-test")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("boom")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    for candidate in (sentinel_key, f"req-{sentinel_key}"):
+        with caplog.at_level("ERROR"):
+            response = client.get("/boom-test", headers={"X-Request-ID": candidate})
+        assert response.status_code == 500
+        assert response.headers["X-Request-ID"] != candidate
+        assert sentinel_key not in response.headers["X-Request-ID"]
+        assert sentinel_key not in caplog.text
+
+
+@pytest.mark.parametrize("privacy_locked", [False, True])
+def test_list_runs_redacts_historical_manifest_errors_without_mutating_db(
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    privacy_locked: bool,
+) -> None:
+    monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", "0" if privacy_locked else "1")
+    secret_user = "legacy-cam-user"
+    secret_password = "legacy-cam-password-sentinel"
+    secret_token = "sig-token-sentinel-987654"
+    secret_url = (
+        f"rtsp://{secret_user}:{secret_password}@cam.internal.example:554/stream1"
+        f"?token={secret_token}"
+    )
+    secret_error = (
+        f"psycopg.OperationalError: connection failed for {secret_url} "
+        "host=db.internal.example user=db_secret_user password=db_password_sentinel"
+    )
+    clean_video_path = "data/raw/clean.mp4"
+    running_error = "sqlite driver sentinel: password=running_err_secret"
+
+    failed_manifest = RunManifest.model_validate(
+        {
+            **make_manifest(
+                run_id="legacy-failed",
+                started_at=UTC_START,
+            ).model_dump(),
+            "status": RunStatus.FAILED,
+            "video_path": secret_url,
+            "error": secret_error,
+        }
+    )
+    running_with_error = RunManifest.model_validate(
+        {
+            **make_manifest(
+                run_id="running-with-error",
+                started_at=UTC_START + timedelta(minutes=1),
+            ).model_dump(),
+            "status": RunStatus.RUNNING,
+            "video_path": clean_video_path,
+            "error": running_error,
+        }
+    )
+    clean_manifest = make_manifest(
+        run_id="clean-completed",
+        started_at=UTC_START + timedelta(minutes=2),
+        status=RunStatus.COMPLETED,
+    ).model_copy(update={"video_path": clean_video_path, "error": None})
+
+    repository.save_run(failed_manifest, tmp_path / "legacy-failed")
+    repository.save_run(running_with_error, tmp_path / "running-with-error")
+    repository.save_run(clean_manifest, tmp_path / "clean-completed")
+
+    settings = Settings(
+        _env_file=None,
+        demo_mode="normal",
+        database_url=repository.database_url,
+        output_dir=tmp_path / "outputs",
+        deployment_profile="local",
+        allow_insecure_local_api=True,
+    )
+    assert settings.privacy_locked is privacy_locked
+    client = TestClient(
+        create_app(settings=settings, repository=repository),
+        client=("127.0.0.1", 50000),
+    )
+
+    response = client.get("/runs")
+    assert response.status_code == 200
+
+    for forbidden in (
+        secret_user,
+        secret_password,
+        secret_token,
+        secret_url,
+        "psycopg.OperationalError",
+        "db.internal.example",
+        "db_secret_user",
+        "db_password_sentinel",
+        "sqlite driver sentinel",
+        "running_err_secret",
+    ):
+        assert forbidden not in response.text
+
+    payload = response.json()
+    validated = {item["run_id"]: RunManifest.model_validate(item) for item in payload}
+    assert set(validated) == {"legacy-failed", "running-with-error", "clean-completed"}
+
+    assert validated["legacy-failed"].video_path == "stream://redacted"
+    assert validated["legacy-failed"].error == _REDACTED_RUN_ERROR
+
+    expected_clean_source = "recording://withheld" if privacy_locked else clean_video_path
+    assert validated["running-with-error"].video_path == expected_clean_source
+    assert validated["running-with-error"].error == _REDACTED_RUN_ERROR
+
+    assert validated["clean-completed"].video_path == expected_clean_source
+    assert validated["clean-completed"].error is None
+
+    stored_failed = repository.get_run("legacy-failed")
+    assert stored_failed is not None
+    assert stored_failed.manifest.video_path == secret_url
+    assert stored_failed.manifest.error == secret_error
+
+    stored_running_err = repository.get_run("running-with-error")
+    assert stored_running_err is not None
+    assert stored_running_err.manifest.error == running_error

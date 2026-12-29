@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from lumen.config import PhoneDetectionConfig, PpeConfig
+from lumen.config import PhoneDetectionConfig, PpeConfig, get_settings
 from lumen.perception.phone import person_upper_region
 from lumen.perception.ppe import person_ppe_region
 from lumen.schemas import (
@@ -288,6 +288,8 @@ def _inside(root: Path, relative: str) -> Path | None:
 
 def export_review_training(repository: Repository, out_dir: Path) -> ReviewTrainingResult:
     """Write one folder per model with images, YOLO labels, and a list of their origins."""
+    if not get_settings().review_export_allowed:
+        raise PermissionError("Review exports are disabled pending owner approval.")
     if out_dir.exists():
         raise ValueError(f"export folder already exists: {out_dir}")
     images: Counter[str] = Counter()

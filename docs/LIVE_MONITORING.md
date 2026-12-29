@@ -1,26 +1,56 @@
 # Live AI detection
 
-The host worker reads one V4L2 camera on CUDA and sends annotated MJPEG to the HTTPS Dashboard. Live Monitoring uses the same detector, tracker, pose pipeline, safety rules, and privacy settings as recorded ingestion. The worker keeps one capture frame and one rendered JPEG in memory for streaming. Live run segments cap the lifetime of rule, motion, and track state, and track IDs may change at a segment boundary.
+> **Current enforced status (commit `cb4ada6`, pending owner decisions `D1`–`D11`):**
+> **Factory live capture is not approved.** Under `Settings.privacy_locked`
+> (`LUMEN_DEPLOYMENT_PROFILE=production`/`container`, or `local` with
+> `LUMEN_ALLOW_HEAD_BLUR_DISABLE` locking blur):
+> - `CameraCapture` (V4L2), `UsbCapture` (DirectShow), `StreamReader` (RTSP/file), and
+>   `live_worker` preflight refuse non-synthetic capture before opening the device/stream.
+> - API `/live/*` returns `404` before auth when `LUMEN_LIVE_INGESTION_ENABLED` is off at startup
+>   (router not mounted); when mounted, authentication and worker-key validation run before privacy
+>   checks (`401` unauthenticated, `403` unauthorized/non-mapped key, then `404` when
+>   `privacy_locked` or live ingestion is disabled). Recorded operational playback is withheld by
+>   `evidence_media`.
+> - `live_worker --api-url` HTTP persistence, dashboard `live_media` proxying, and native network
+>   decoding additionally require `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1` in unlocked `local`
+>   `normal` mode (never active under `production`, `container`, `public`, or blur-locked hosts).
+>
+> **How to read this document:** The setup instructions and December 16, 2026 engineering report /
+> rate experiment below preserve **historical local/lab development behavior** prior to `cb4ada6`.
+> Hybrid V4L2 + Compose live monitoring with bounded spool quotas and interval coverage records
+> remains a **proposed future pilot capability** (M2–M6), contingent on signed approvals `D1`–`D11`.
+> In particular, `D11` requires selecting the exact release SHA (for example, resolving any
+> comparison against `dashboard-primary` before crediting unmerged changes) and rerunning the
+> applicable acceptance gates on that selected SHA. No factory approval is implied.
+
+The host worker architecture reads one V4L2 camera on CUDA and sends annotated MJPEG to the HTTPS Dashboard. Live Monitoring uses the same detector, tracker, pose pipeline, safety rules, and privacy settings as recorded ingestion. The worker keeps one capture frame and one rendered JPEG in memory for streaming. Live run segments cap the lifetime of rule, motion, and track state, and track IDs may change at a segment boundary.
 
 This guide covers the V4L2 worker. The [local Windows USB pilot](DEPLOYMENT.md#windows-camera-pilot-on-the-shared-platform)
-uses DirectShow, loads the dedicated phone and PPE models alongside people and pose, and shows
-unconfirmed phone detections as **Phone candidates**. Head blur is outside the MVP business
-requirements and is off in that local pilot. The V4L2 setup below uses the standard CLI profile,
+(historical local development profile, rejected under `privacy_locked`) used DirectShow, loaded the dedicated phone and PPE models alongside people and pose, and showed
+unconfirmed phone detections as **Phone candidates**. Earlier MVP notes left head blur off in that local pilot;
+current locked deployments (`Settings.privacy_locked`) and pipeline profile [`configs/pilot_candidate.yaml`](../configs/pilot_candidate.yaml) enforce head blur on both annotated video and evidence (media playback withholding is controlled independently by deployment/application settings and route-level policies, not by selecting the candidate profile alone). The V4L2 setup below uses the standard CLI profile,
 which enables head blur.
 
-## Local setup
+## Local setup (historical / unlocked local lab only)
 
 1. Stage YOLO weights outside the checkout. For local review, copy `/app/yolo11n.pt` and `/app/yolo11n-pose.pt` from the Dashboard container with `docker cp` and compare the host and container SHA-256 hashes.
 2. Leave scrcpy running as the V4L2 producer. Stop any other capture client before starting the worker. Use an HTTPS review origin and a private host interface reachable by the Dashboard container.
-3. Set `LUMEN_DASHBOARD_LIVE_STREAM_ENABLED=true` and `LUMEN_LIVE_STREAM_UPSTREAM_URL` on the Dashboard. Provide the same random `LUMEN_LIVE_STREAM_UPSTREAM_TOKEN` to the Dashboard and worker from protected local configuration. Open **Live Monitoring** using an account with `runs:read`.
-4. Start the worker with the host environment and local weights.
+3. In unlocked `local` `normal` mode only, set `LUMEN_DASHBOARD_LIVE_STREAM_ENABLED=true`, `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1`, and `LUMEN_LIVE_STREAM_UPSTREAM_URL` on the Dashboard. Provide the same random `LUMEN_LIVE_STREAM_UPSTREAM_TOKEN` to the Dashboard and worker from protected local configuration. Open **Live Monitoring** using an account with `runs:read`.
+4. Start the worker with the host environment and local weights (blocked when `privacy_locked` or `LUMEN_ALLOW_HEAD_BLUR_DISABLE=0`).
 
    ```bash
    LUMEN_DEMO_MODE=normal .venv/bin/python -m lumen.live_worker \
      --config configs/default.yaml --camera /dev/video10 --bind <private-host-ip>
    ```
 
-5. To persist runs and evidence, set `LUMEN_LIVE_INGESTION_ENABLED=true` on the API and worker, pass the authenticated HTTPS origin with `--api-url`, and supply a scoped user API key through `LUMEN_LIVE_WORKER_API_KEY`. Issue that key to a dedicated service user with only `runs:write`. On the API, set `LUMEN_LIVE_WORKER_CAMERA_KEYS` to a JSON object mapping each authorized key ID to its camera ID. Use `--api-ca` for a privately issued HTTPS certificate. SIGINT closes the segment and releases the camera.
+5. To persist runs and evidence in unlocked `local` lab testing, set `LUMEN_LIVE_INGESTION_ENABLED=true` on the API and worker, set `LUMEN_DEVELOPMENT_EXTERNAL_TRANSFER=1` on the worker, pass the authenticated HTTPS origin with `--api-url`, and supply a scoped user API key through `LUMEN_LIVE_WORKER_API_KEY`. Issue that key to a dedicated service user with only `runs:write`. On the API, set `LUMEN_LIVE_WORKER_CAMERA_KEYS` to a JSON object mapping each authorized key ID to its camera ID (mapped keys are restricted exclusively to `/live/*` and denied elsewhere with `403`; on mounted `/live/*` routes, auth and worker-key checks run before `404` privacy/ingestion checks). Use `--api-ca` for a privately issued HTTPS certificate. SIGINT closes the segment and releases the camera.
+
+### Live ingestion HTTP status codes (`/live/runs/{id}/start`, `/events`, `/finish`)
+
+- `401` / `403` / `404`: Missing/invalid credentials (`401`), unauthorized or non-mapped worker key (`403`), or unmounted router / `privacy_locked` / live ingestion disabled (`404`).
+- `408` / `413` / `409`: Body read timeout (`408`), payload over size limit (`413`: 2 MiB manifest, 32 MiB event), or symlinked/conflicting run ID or worker key (`409`).
+- `422`: Invalid run ID, manifest, event schema, unsupported MP4/JPEG, or invalid/corrupt media content.
+- `503` (transient/infrastructure unavailability, distinct from `422`): Returned on `/live/runs/{id}/events` for missing or unavailable `ffprobe`/`ffmpeg`, validation `subprocess.TimeoutExpired`, staging/storage `OSError`, and a busy validation concurrency slot (`_upload_slots`, capacity 2), and on `/start`, `/events`, and `/finish` (including ownership lookups) for database persistence unavailability (`SQLAlchemyError`/`StorageError`).
 
 For a controlled live rate trial, add `--live-target-fps 6`, `--live-target-fps 10`, or `--live-target-fps 12` to the worker command. Restart the worker without the flag to return to the rate in its YAML profile. Use the same camera profile and weights throughout a comparison.
 

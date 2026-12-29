@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from lumen.config import ConfigError, TrackStitchingConfig, get_settings, load_config
+from lumen.logging import JsonFormatter
 from lumen.perception.fake import FakeDetector, FakePose, FakeTracker
 from lumen.perception.stitching import TrackStitcher
 from lumen.pipeline.run import run_ingestion
@@ -31,6 +32,7 @@ from lumen.schemas import (
     RunStatus,
     TimestampSource,
 )
+from lumen.storage import Repository
 
 
 def read_frames(path: Path) -> list[FrameResult]:
@@ -65,6 +67,30 @@ def _normal_demo_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         yield
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("setting", ["enabled", "apply_to_annotated_video", "apply_to_evidence", "kernel"])
+@pytest.mark.parametrize("lock", ["0", "invalid", "1", "dotenv"])
+def test_locked_blur_rejects_unsafe_run(config_path, tmp_path, monkeypatch, setting, lock):
+    if lock == "dotenv":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", raising=False)
+        (tmp_path / ".env").write_text("LUMEN_ALLOW_HEAD_BLUR_DISABLE=0\n", encoding="utf-8")
+        get_settings.cache_clear()
+    else:
+        monkeypatch.setenv("LUMEN_ALLOW_HEAD_BLUR_DISABLE", lock)
+    if lock == "1":
+        monkeypatch.setenv("LUMEN_DEPLOYMENT_PROFILE", "production")
+        monkeypatch.setenv("LUMEN_AUTH_ENABLED", "1")
+        monkeypatch.setenv("LUMEN_AUTH_SECRET", "isolated-test-only" * 3)
+        get_settings.cache_clear()
+    loaded = load_config(config_path)
+    setattr(loaded.config.evidence.head_blur, setting, 1 if setting == "kernel" else False)
+    output = tmp_path / "blocked"
+    with pytest.raises(ConfigError, match="head blur"):
+        run_ingestion(video_path=tmp_path / "unused.avi", camera_id="cam01",
+                      loaded_config=loaded, output_dir=output)
+    assert not output.exists()
 
 
 def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_path: Path) -> None:
@@ -132,6 +158,42 @@ def test_run_with_cli_start_time(synthetic_video: Path, config_path: Path, tmp_p
     assert [model.name for model in manifest.models] == ["fake-detector", "fake-tracker"]
     assert (result.output_dir / "config.yaml").exists()
     assert (result.output_dir / "manifest.json").exists()
+
+
+def test_run_persisted_json_log_omits_database_credentials(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+    repository: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        repository.database,
+        "database_url",
+        "postgresql://sentinel_user:sentinel_password@localhost/lumen?token=sentinel_token",
+    )
+    loaded = load_config(config_path)
+    loaded.config.output.write_db = True
+    with caplog.at_level(logging.INFO, logger="lumen.pipeline.run"):
+        result = run_ingestion(
+            video_path=synthetic_video,
+            camera_id="cam01",
+            loaded_config=loaded,
+            output_dir=tmp_path / "persisted",
+            run_id="run-persisted",
+            probe_container=False,
+            repository=repository,
+        )
+
+    assert repository.get_run("run-persisted") is not None
+    record, = (record for record in caplog.records if record.getMessage() == "run persisted")
+    rendered = JsonFormatter().format(record)
+    assert "sentinel" not in rendered
+    payload = json.loads(rendered)
+    assert "database_url" not in payload
+    assert payload["run_id"] == "run-persisted"
+    assert payload["events"] == result.event_count
 
 
 def test_pose_and_movement_features_are_written(
@@ -796,6 +858,47 @@ def test_failed_run_writes_failed_manifest(
     assert payload["status"] == "failed"
     assert "simulated writer failure" in payload["error"]
     assert "peak_rss_mb" in payload
+
+
+def test_save_run_error_is_redacted_in_failed_manifest(
+    synthetic_video: Path,
+    config_path: Path,
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    loaded = load_config(config_path)
+    loaded.config.output.write_db = True
+    sentinel = "SUPER_SECRET_DB_PASSWORD_SENTINEL"
+
+    class FailingRepository:
+        read_only = False
+
+        def initialize(self) -> None:
+            pass
+
+        def save_run(self, *args: object, **kwargs: object) -> None:
+            raise OperationalError(
+                "INSERT INTO runs ...",
+                {"password": sentinel},
+                Exception(f"FATAL: authentication failed for {sentinel}"),
+            )
+
+    with pytest.raises(OperationalError):
+        run_ingestion(
+            video_path=synthetic_video,
+            camera_id="cam01",
+            loaded_config=loaded,
+            output_dir=tmp_path / "db-failed",
+            probe_container=False,
+            repository=FailingRepository(),  # type: ignore[arg-type]
+        )
+
+    manifest_text = (tmp_path / "db-failed" / "manifest.json").read_text(encoding="utf-8")
+    assert sentinel not in manifest_text
+    payload = json.loads(manifest_text)
+    assert payload["status"] == "failed"
+    assert payload["error"] == "persistence failed (OperationalError)"
 
 
 def test_pipeline_persists_stitched_from_on_merged_detections(

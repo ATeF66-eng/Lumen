@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import subprocess
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +20,7 @@ import typer
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine
+from sqlalchemy.exc import StatementError
 from typer.testing import CliRunner
 
 from lumen.api import create_app
@@ -32,6 +34,7 @@ from lumen.auth import (
     Permission,
     Role,
     SecurityAuditError,
+    SecurityAuditLogger,
     hash_password,
     permissions_for_role,
     sanitize_audit_text,
@@ -48,7 +51,7 @@ from lumen.demo.notifications import DeliveryResult, NotificationDispatcher
 from lumen.demo.templates import format_alert_message
 from lumen.schemas import ReviewStatus
 from lumen.storage import EventNotFoundError, Repository, apply_migrations
-from lumen.storage.db import Database
+from lumen.storage.db import Database, StorageError
 from lumen.storage.migrations import MIGRATIONS
 from lumen.storage.models import ApiKeyRow, UserRow
 from tests.helpers import make_event, make_manifest, seed_run
@@ -717,6 +720,65 @@ def test_concurrent_bootstrap_last_admin_lockout_session_validation_and_migratio
             service.validate_session_token(login_res.token)
     finally:
         db.dispose()
+
+
+@pytest.mark.parametrize("fail_closed", [True, False])
+def test_audit_write_failure_drops_bind_values(
+    repository: Repository, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    fail_closed: bool,
+) -> None:
+    def fail_session():
+        raise StatementError("write failed", "INSERT", {"value": "sentinel_bind"}, None)
+
+    monkeypatch.setattr(repository.database, "session", fail_session)
+    audit = SecurityAuditLogger(repository.database)
+
+    def record():
+        return audit.record(
+            actor_user_id=None, actor_label="system", action="auth.test",
+            outcome="success", fail_closed=fail_closed,
+        )
+
+    if fail_closed:
+        with pytest.raises(SecurityAuditError) as error:
+            record()
+        assert str(error.value) == "failed to record security audit event auth.test (StatementError)"
+        assert error.value.__cause__ is None
+        assert "sentinel_bind" not in "".join(traceback.format_exception(error.value))
+    else:
+        assert record() is None
+    assert "action=auth.test error_type=StatementError" in caplog.text
+    assert "sentinel_bind" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("command", "operation", "message"),
+    [
+        ("migrate", "apply_migrations", "database migration failed"),
+        ("status", "get_migration_status", "database status check failed"),
+    ],
+)
+@pytest.mark.parametrize("during_open", [False, True])
+def test_database_cli_drops_driver_errors(
+    database_url: str, monkeypatch: pytest.MonkeyPatch, command: str,
+    operation: str, message: str, during_open: bool,
+) -> None:
+    monkeypatch.setenv("LUMEN_DEMO_MODE", "normal")
+    monkeypatch.setenv("LUMEN_DATABASE_URL", database_url)
+
+    def fail(*args, **kwargs):
+        if during_open:
+            raise StorageError(f"cannot open {database_url}?token=sentinel_bind")
+        raise StatementError("query failed", "SELECT", {"value": "sentinel_bind"}, None)
+
+    monkeypatch.setattr(f"lumen.cli_auth.{'Database' if during_open else operation}", fail)
+    result = cli_runner.invoke(cli_app, ["db", command])
+    assert result.exit_code == 1
+    error_type = "StorageError" if during_open else "StatementError"
+    assert f"{message} ({error_type})" in result.output
+    assert "sentinel_bind" not in result.output
+    assert database_url not in result.output
 
 
 def test_audit_integrity_atomicity_and_redaction(
