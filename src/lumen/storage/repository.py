@@ -583,7 +583,12 @@ class Repository:
             raise ValueError("every event must belong to the run being saved")
         if any(event.camera_id != manifest.camera_id for event in event_list):
             raise ValueError("every event camera must match the run camera")
-        output_dir = Path(output_dir).resolve()
+        if live_key_id is not None:
+            from lumen.storage.secure_files import validate_unnormalized_root
+
+            output_dir = validate_unnormalized_root(output_dir)
+        else:
+            output_dir = Path(output_dir).resolve()
         try:
             with self._database.write_session() as session:
                 existing = session.get(RunRow, manifest.run_id)

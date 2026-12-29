@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import os
 import subprocess
 from argparse import ArgumentTypeError
 from base64 import b64encode
@@ -241,6 +242,11 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         def fail_binary(args, *, binary=tool, failure=error, seen=intercepted, **kwargs):
             if args[0] == binary:
                 seen.append(args[0])
+                assert not kwargs.get("shell")
+                assert len(kwargs.get("pass_fds", ())) == 1
+                fd = kwargs["pass_fds"][0]
+                target_arg = args[-1] if binary == "ffprobe" else args[args.index("-i") + 1]
+                assert target_arg == f"/proc/self/fd/{fd}"
                 raise failure
             return run_subprocess(args, **kwargs)
 
@@ -272,18 +278,26 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert response.status_code == 422
         assert response.json() == {"detail": "invalid live event or evidence content"}
 
-    for operation, failure in (
-        ("lumen.api.live.TemporaryDirectory", PermissionError("sentinel_directory")),
-        ("pathlib.Path.write_bytes", OSError(errno.ENOSPC, "sentinel_disk")),
-        ("lumen.storage.secure_files.os.replace", PermissionError("sentinel_publish")),
+    real_open = os.open
+
+    def fail_tmpfile_open(path, flags, *args, **kwargs):
+        if flags & os.O_TMPFILE:
+            raise PermissionError("sentinel_directory")
+        return real_open(path, flags, *args, **kwargs)
+
+    for operation, replacement in (
+        ("lumen.storage.secure_files.os.open", fail_tmpfile_open),
+        ("lumen.storage.secure_files._write_all_fd", Mock(side_effect=OSError(errno.ENOSPC, "sentinel_disk"))),
+        ("lumen.storage.secure_files.os.link", Mock(side_effect=PermissionError("sentinel_publish"))),
     ):
         with monkeypatch.context() as patch:
-            patch.setattr(operation, Mock(side_effect=failure))
+            patch.setattr(operation, replacement)
             response = client.put(events, headers=headers, json=payload)
         assert response.status_code == 503
         assert response.json() == {"detail": "live evidence storage unavailable"}
         assert repository.get_event(event_id) is None
         assert not (settings.output_dir / run_id / clip).exists()
+        assert not list(settings.output_dir.glob(".live-*"))
 
     def fail(event, output_dir, key_id, digest, publish):
         publication = publish()
@@ -374,7 +388,7 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
 
         clip.write_bytes(b"test clip")
         dir_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        info = os.lstat(clip.name, dir_fd=dir_fd)
+        info = os.stat(clip.name, dir_fd=dir_fd, follow_symlinks=False)
         return PublishedEvidence(
             [PublishedEntry(dir_fd, clip.name, info.st_dev, info.st_ino, info.st_size)],
             [dir_fd],
@@ -385,6 +399,303 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
         repository.append_live_event(event, tmp_path, "camera-key", "digest", publish)
     assert repository.get_event(event.event_id) is None
     assert not clip.exists()
+
+
+def _setup_live_api(repository, tmp_path, output_dir: Path, run_id: str = "live_" + "c" * 32):
+    settings = Settings(
+        demo_mode="normal", live_ingestion_enabled=True, auth_enabled=True,
+        auth_secret="test-signing-secret-with-enough-characters",
+        database_url=repository.database_url, output_dir=output_dir,
+    )
+    auth = AuthService(repository.database, settings)
+    if not auth.has_active_admin():
+        auth.bootstrap_admin(username="admin", password="AdminPassword!123")
+    engineer = auth.create_user(username="engineer", password="EngineerPassword!123", role=Role.ENGINEER)
+    key_record, write_key = auth.create_api_key(
+        user_id=engineer.user_id, name="camera", actor=_cli_actor(), scopes=[Permission.RUNS_WRITE],
+    )
+    settings = settings.model_copy(update={"live_worker_camera_keys": {key_record.key_id: "cam01"}})
+    app = create_app(settings=settings, repository=repository, auth_service=auth)
+    client = TestClient(app)
+    headers = {"X-API-Key": write_key}
+    model = ModelInfo(name="yolo11n.pt", backend="ultralytics", device="cuda:0", version="test")
+    manifest = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(update={
+        "video_path": "live://camera/cam01", "device": "cuda:0", "models": [model],
+        "processed_frames": 0, "timestamp_source": TimestampSource.CLI,
+    })
+    event_id = f"evt_{run_id}_0001"
+    clip = f"clips/{event_id}.mp4"
+    keyframe = f"keyframes/{event_id}_start.jpg"
+    image = np.zeros((32, 48, 3), np.uint8)
+    local_clip = tmp_path / "fixture.mp4"
+    with AnnotationWriter(local_clip, (48, 32), 5) as writer:
+        writer.write(image)
+    ok, jpeg = cv2.imencode(".jpg", image)
+    assert ok
+    event = make_event(
+        event_id=event_id, run_id=run_id, clip_path=clip, keyframe_paths=(keyframe,),
+    ).model_copy(update={
+        "model_info": [model], "timestamp_source": TimestampSource.CLI,
+        "evidence": make_event(
+            event_id=event_id, run_id=run_id, clip_path=clip, keyframe_paths=(keyframe,),
+        ).evidence.model_copy(update={"frame_count": 1}),
+    })
+    payload = {
+        "event": event.model_dump(mode="json"),
+        "files": {
+            clip: b64encode(local_clip.read_bytes()).decode(),
+            keyframe: b64encode(jpeg.tobytes()).decode(),
+        },
+    }
+    return client, settings, headers, run_id, manifest, event, payload
+
+
+def test_live_api_relative_output_dir_preserves_db_identity_and_rejects_traversal(
+    repository, tmp_path, monkeypatch,
+):
+    workdir = tmp_path / "cwd"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    run_id = "live_" + "d" * 32
+    client, _, headers, run_id, manifest, _, payload = _setup_live_api(
+        repository, tmp_path, Path("rel-media"), run_id=run_id,
+    )
+    body = manifest.model_dump(mode="json")
+    expected_root = workdir / "rel-media" / run_id
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=body).status_code == 204
+    assert repository.get_run(run_id).output_dir == expected_root
+    # Duplicate start matches unnormalized absolute DB identity.
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=body).status_code == 204
+    assert client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload).status_code == 204
+    assert client.put(
+        f"/live/runs/{run_id}/finish", headers=headers,
+        json={**body, "status": "completed", "processed_frames": 1},
+    ).status_code == 204
+    assert repository.get_run(run_id).manifest.status == RunStatus.COMPLETED
+
+    # Relative traversal and symlinked output directories are rejected.
+    for bad_dir in (Path("a/../rel-media"),):
+        traversal_app = create_app(
+            settings=client.app.state.settings.model_copy(update={"output_dir": bad_dir}),
+            repository=repository,
+            auth_service=client.app.state.auth_service,
+        )
+        assert TestClient(traversal_app).put(
+            f"/live/runs/live_{'e' * 32}/start", headers=headers,
+            json={**body, "run_id": "live_" + "e" * 32},
+        ).status_code == 409
+
+
+def test_live_api_root_symlink_after_validation_before_pin_rejected(
+    repository, tmp_path, monkeypatch,
+):
+    from lumen.api import live as live_api
+
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    outside = tmp_path / "outside-sentinel"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_bytes(b"UNTOUCHED")
+    client, _, headers, run_id, manifest, event, payload = _setup_live_api(
+        repository, tmp_path, media_dir,
+    )
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=manifest.model_dump(mode="json")).status_code == 204
+
+    real_open_dir = live_api.open_dir_nofollow
+    swapped = False
+
+    def swap_before_pin(directory: Path, *, create: bool = False, mode: int = 0o750):
+        nonlocal swapped
+        if not swapped and directory == media_dir:
+            swapped = True
+            media_dir.rename(tmp_path / "media-moved")
+            media_dir.symlink_to(outside)
+        return real_open_dir(directory, create=create, mode=mode)
+
+    monkeypatch.setattr(live_api, "open_dir_nofollow", swap_before_pin)
+    response = client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload)
+    assert swapped
+    assert response.status_code == 503
+    assert response.json() == {"detail": "live evidence storage unavailable"}
+    assert repository.get_event(event.event_id) is None
+    assert list(outside.iterdir()) == [sentinel]
+    assert sentinel.read_bytes() == b"UNTOUCHED"
+
+
+def test_live_api_root_swap_after_pin_and_anonymous_mp4_validation(
+    repository, tmp_path, monkeypatch,
+):
+    from lumen.api import live as live_api
+
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    moved_media = tmp_path / "media-original"
+    outside = tmp_path / "outside-sentinel"
+    outside.mkdir()
+    sentinel = outside / "sentinel.mp4"
+    sentinel.write_bytes(b"EXTERNAL-SENTINEL")
+    client, _, headers, run_id, manifest, event, payload = _setup_live_api(
+        repository, tmp_path, media_dir,
+    )
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=manifest.model_dump(mode="json")).status_code == 204
+
+    real_open_dir = live_api.open_dir_nofollow
+    real_run = subprocess.run
+    swapped = False
+    verified_tools: list[str] = []
+
+    def swap_after_pin(directory: Path, *, create: bool = False, mode: int = 0o750):
+        nonlocal swapped
+        fd = real_open_dir(directory, create=create, mode=mode)
+        if not swapped and directory == media_dir:
+            swapped = True
+            media_dir.rename(moved_media)
+            media_dir.symlink_to(outside)
+            # Place decoy bytes at the would-be clip path in the attacker target.
+            decoy_dir = outside / run_id / "clips"
+            decoy_dir.mkdir(parents=True)
+            (decoy_dir / f"{event.event_id}.mp4").write_bytes(b"DECOY-ATTACKER")
+        return fd
+
+    def spy_subprocess(args, **kwargs):
+        if args[0] in {"ffprobe", "ffmpeg"}:
+            verified_tools.append(args[0])
+            assert not kwargs.get("shell")
+            # No staging directories or temp names exist anywhere in either dir.
+            assert list(moved_media.iterdir()) == []
+            assert not any(p.name.startswith(".live-") for p in outside.iterdir())
+            fd = kwargs["pass_fds"][0]
+            proc_arg = args[-1] if args[0] == "ffprobe" else args[args.index("-i") + 1]
+            assert proc_arg == f"/proc/self/fd/{fd}"
+            fd_stat = os.fstat(fd)
+            assert fd_stat.st_nlink == 0
+            link_stat = os.stat(proc_arg, follow_symlinks=True)
+            assert (link_stat.st_dev, link_stat.st_ino) == (fd_stat.st_dev, fd_stat.st_ino)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(live_api, "open_dir_nofollow", swap_after_pin)
+    monkeypatch.setattr(subprocess, "run", spy_subprocess)
+    response = client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload)
+    assert swapped
+    assert verified_tools == ["ffprobe", "ffmpeg"]
+    assert response.status_code == 204
+    assert repository.get_event(event.event_id) is not None
+    # Published strictly inside original pinned inode; external sentinel & decoy untouched.
+    assert (moved_media / run_id / f"clips/{event.event_id}.mp4").is_file()
+    assert sentinel.read_bytes() == b"EXTERNAL-SENTINEL"
+    assert (outside / run_id / f"clips/{event.event_id}.mp4").read_bytes() == b"DECOY-ATTACKER"
+
+
+def test_live_api_persist_event_fd_ownership_and_fail_closed_unsupported(
+    repository, tmp_path, monkeypatch,
+):
+    from lumen.api import live as live_api
+    from lumen.storage import secure_files
+
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    client, _, headers, run_id, manifest, event, payload = _setup_live_api(
+        repository, tmp_path, media_dir,
+    )
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=manifest.model_dump(mode="json")).status_code == 204
+
+    tracked_open: set[int] = set()
+    real_open = os.open
+    real_close = os.close
+
+    def spy_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        tracked_open.add(fd)
+        return fd
+
+    def spy_close(fd):
+        tracked_open.discard(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(secure_files.os, "open", spy_open)
+    monkeypatch.setattr(secure_files.os, "close", spy_close)
+
+    # 1. Unsupported platform fails closed with 503 and no files written.
+    with monkeypatch.context() as patch:
+        patch.setattr(live_api, "anonymous_staging_supported", lambda: False)
+        resp = client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload)
+    assert resp.status_code == 503
+    assert list(media_dir.iterdir()) == []
+    assert len(tracked_open) == 0
+
+    # 2. Invalid JPEG validation failure closes root + MP4 source FDs cleanly.
+    keyframe = f"keyframes/{event.event_id}_start.jpg"
+    bad_jpeg_payload = {
+        **payload,
+        "files": {**payload["files"], keyframe: b64encode(b"not-a-jpeg").decode()},
+    }
+    assert client.put(f"/live/runs/{run_id}/events", headers=headers, json=bad_jpeg_payload).status_code == 422
+    assert len(tracked_open) == 0
+
+    # 3. Retry inside append_live_event after a pre-link failure succeeds because
+    #    ExitStack keeps root_fd and all staged FDs open until append_live_event returns.
+    real_append = repository.append_live_event
+    real_link = os.link
+    publish_calls = 0
+    failed_once = False
+
+    def fail_first_link(*args, **kwargs):
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            raise OSError(errno.EAGAIN, "transient pre-link error")
+        return real_link(*args, **kwargs)
+
+    def retry_publish(evt, out_dir, key_id, digest, publish):
+        def wrapped():
+            nonlocal publish_calls
+            publish_calls += 1
+            with pytest.raises(OSError) as exc_info:
+                publish()
+            assert exc_info.value.errno == errno.EAGAIN
+            publish_calls += 1
+            return publish()
+
+        return real_append(evt, out_dir, key_id, digest, wrapped)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(secure_files.os, "link", fail_first_link)
+        patch.setattr(repository, "append_live_event", retry_publish)
+        assert client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload).status_code == 204
+    assert failed_once
+    assert publish_calls == 2
+    assert len(tracked_open) == 0
+
+    # 4. BaseException after publish() inside _persist_event rolls back and closes every FD.
+    event2_id = f"evt_{run_id}_0002"
+    clip2 = f"clips/{event2_id}.mp4"
+    event2 = event.model_copy(update={
+        "event_id": event2_id,
+        "evidence": event.evidence.model_copy(update={"clip_path": clip2, "keyframe_paths": []}),
+    })
+    payload2 = {"event": event2.model_dump(mode="json"), "files": {clip2: payload["files"][f"clips/{event.event_id}.mp4"]}}
+    raw_payload2 = bytearray(__import__("json").dumps(payload2).encode())
+
+    def cancel_after_publish(evt, out_dir, key_id, digest, publish):
+        handle = publish()
+        try:
+            raise KeyboardInterrupt("simulated cancel")
+        except BaseException:
+            handle.rollback()
+            handle.close()
+            raise
+
+    request_stub = SimpleNamespace(app=client.app)
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "append_live_event", cancel_after_publish)
+        with pytest.raises(KeyboardInterrupt, match="simulated cancel"):
+            live_api._persist_event(
+                request_stub, media_dir / run_id, raw_payload2,
+                next(iter(client.app.state.settings.live_worker_camera_keys)), "cam01",
+            )
+    assert not (media_dir / run_id / clip2).exists()
+    assert len(tracked_open) == 0
 
 
 def test_recorded_live_frames_keep_capture_time_when_inference_skips():

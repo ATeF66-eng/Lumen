@@ -6,12 +6,17 @@ Covers:
    suppression, HEAD/Range handling, symlink/FIFO/dir/empty rejection,
    raw-upload exclusion, privacy lock, camera scope, and deterministic
    file/ancestor replacement races.
-2. Descriptor-relative live evidence publication (``publish_files_relative``
-   and ``PublishedEvidence``) across ``Repository.append_live_event()``:
-   directory-swap redirection prevention, identity-checked rollback,
-   descriptor leak checks on success and failure, partial failure rollback,
-   DB commit failure & lost-commit reconciliation, idempotent retries, and
-   fail-closed behavior when ``dir_fd`` primitives are unavailable.
+2. Descriptor-relative anonymous live evidence publication
+   (``stage_anonymous_file``, ``publish_files_at``, and ``PublishedEvidence``)
+   across ``Repository.append_live_event()``: directory-swap redirection
+   prevention, root-swap after pin, no-overwrite guarantees, identity-checked
+   LIFO rollback, descriptor leak checks on success, failure, and
+   ``BaseException``, partial failure rollback, short/interrupted/zero writes,
+   DB commit failure & lost-commit reconciliation, idempotent retries, CI 3.11
+   ``os.stat(..., dir_fd=..., follow_symlinks=False)`` detection, Linux
+   ``open_dir_nofollow`` ignoring mutable ``TMPDIR`` shortcuts, FIFO rejection,
+   and fail-closed behavior when ``dir_fd``/``O_TMPFILE`` primitives are
+   unavailable.
 """
 
 from __future__ import annotations
@@ -36,8 +41,15 @@ from lumen.storage.secure_files import (
     API_PRIVATE_MEDIA_HEADERS,
     PrivateMediaResponse,
     PublishedEvidence,
+    StagedFile,
+    UnsafeEvidencePathError,
+    open_anonymous_evidence_file,
     open_confined_regular_file,
-    publish_files_relative,
+    open_dir_nofollow,
+    publish_files_at,
+    stage_anonymous_file,
+    validate_unnormalized_root,
+    verified_proc_fd_path,
 )
 from tests.helpers import make_event, make_manifest, seed_run
 
@@ -431,55 +443,235 @@ def _track_fds(monkeypatch: pytest.MonkeyPatch) -> tuple[set[int], set[int]]:
     return opened, closed
 
 
-def test_publish_files_relative_pins_dir_fd_against_directory_swap(
+def test_detect_posix_dir_fd_support_handles_py311_missing_lstat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate CPython 3.11 on Linux where os.lstat is falsely absent from os.supports_dir_fd.
+    base_dir_fd = {os.open, os.mkdir, os.unlink, os.stat}
+    monkeypatch.setattr(secure_files.os, "supports_dir_fd", set(base_dir_fd))
+    monkeypatch.setattr(secure_files.os, "supports_follow_symlinks", {os.stat, os.link})
+    assert secure_files._detect_posix_dir_fd_support() is True
+
+    # Missing os.stat in supports_dir_fd must fail closed.
+    monkeypatch.setattr(secure_files.os, "supports_dir_fd", {os.open, os.mkdir, os.unlink})
+    assert secure_files._detect_posix_dir_fd_support() is False
+
+    # Missing os.stat in supports_follow_symlinks must fail closed.
+    monkeypatch.setattr(secure_files.os, "supports_dir_fd", set(base_dir_fd))
+    monkeypatch.setattr(secure_files.os, "supports_follow_symlinks", {os.link})
+    assert secure_files._detect_posix_dir_fd_support() is False
+
+
+def test_open_dir_nofollow_linux_ignores_mutable_tempdir_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux-only walk-from-root check")
+    real_target = tmp_path / "real-tmp"
+    real_target.mkdir()
+    sym_tmp = tmp_path / "sym-tmp"
+    sym_tmp.symlink_to(real_target)
+    child = sym_tmp / "live_out"
+    real_child = real_target / "live_out"
+    real_child.mkdir()
+    monkeypatch.setenv("TMPDIR", str(sym_tmp))
+
+    with pytest.raises(UnsafeEvidencePathError):
+        validate_unnormalized_root(child)
+
+    with pytest.raises(UnsafeEvidencePathError):
+        open_dir_nofollow(child, create=False)
+
+    # Confirm the walk starts at "/" with O_DIRECTORY | O_NOFOLLOW.
+    seen_root_calls: list[tuple[object, int]] = []
+    real_open = os.open
+
+    def spy_open(path, flags, *args, **kwargs):
+        if "dir_fd" not in kwargs or kwargs["dir_fd"] is None:
+            seen_root_calls.append((path, flags))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(secure_files.os, "open", spy_open)
+    fd = open_dir_nofollow(real_child, create=False)
+    try:
+        assert seen_root_calls
+        root_path, root_flags = seen_root_calls[0]
+        assert Path(root_path) == Path("/")
+        assert root_flags & os.O_DIRECTORY
+        assert root_flags & os.O_NOFOLLOW
+    finally:
+        os.close(fd)
+
+
+def test_stage_anonymous_file_has_no_names_and_handles_short_eintr_zero_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
     root_dir.mkdir()
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    staged_clip = staging / "evt-1.mp4"
-    staged_clip.write_bytes(b"NEW-LIVE-CLIP")
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    opened, _ = _track_fds(monkeypatch)
+    seen_flags: list[tuple[object, int, int]] = []
+    real_open = secure_files.os.open
+    real_write = os.write
+
+    def spy_open(path, flags, mode=0o777, *args, **kwargs):
+        if flags & os.O_TMPFILE:
+            seen_flags.append((path, flags, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    write_calls = 0
+
+    def choppy_write(fd, data):
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 1:
+            raise InterruptedError("simulated signal")
+        if write_calls == 2:
+            raise OSError(errno.EINTR, "simulated EINTR")
+        return real_write(fd, bytes(data)[:3])
+
+    monkeypatch.setattr(secure_files.os, "open", spy_open)
+    monkeypatch.setattr(secure_files.os, "write", choppy_write)
+    payload = b"0123456789ABCDEF"
+    try:
+        with open_anonymous_evidence_file(root_fd, payload, mode=0o600) as staged:
+            assert seen_flags == [(".", os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW, 0o600)]
+            assert not (seen_flags[0][1] & os.O_EXCL)
+            assert list(root_dir.iterdir()) == []
+            assert staged.st_size == len(payload)
+            assert os.fstat(staged.fd).st_nlink == 0
+            assert os.pread(staged.fd, len(payload), 0) == payload
+            assert verified_proc_fd_path(staged, require_unlinked=True) == f"/proc/self/fd/{staged.fd}"
+        assert len(opened) == 0
+
+        # Zero-byte write fails closed with EIO and closes the anonymous fd.
+        monkeypatch.setattr(secure_files.os, "write", lambda fd, data: 0)
+        with pytest.raises(OSError) as exc_info:
+            stage_anonymous_file(root_fd, b"payload", mode=0o600)
+        assert exc_info.value.errno == errno.EIO
+        assert list(root_dir.iterdir()) == []
+        assert len(opened) == 0
+    finally:
+        os.close(root_fd)
+
+
+def test_stage_anonymous_file_handles_unsupported_filesystem_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    real_open = os.open
+    try:
+        for err in (errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR):
+            def fail_tmpfile(path, flags, mode=0o777, *args, _err=err, **kwargs):
+                if flags & os.O_TMPFILE:
+                    raise OSError(_err, "O_TMPFILE unsupported")
+                return real_open(path, flags, mode, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(secure_files.os, "open", fail_tmpfile)
+                with pytest.raises(OSError) as exc_info:
+                    stage_anonymous_file(root_fd, b"payload")
+                assert exc_info.value.errno == errno.ENOTSUP
+            assert list(root_dir.iterdir()) == []
+    finally:
+        os.close(root_fd)
+
+
+def test_publish_files_at_pins_dir_fd_against_directory_and_root_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    moved_root = tmp_path / "outputs-original"
+    attacker_root = tmp_path / "attacker-root"
+    attacker_root.mkdir()
+    attacker_root_sentinel = attacker_root / "sentinel.mp4"
+    attacker_root_sentinel.write_bytes(b"ROOT-SENTINEL-KEEP")
 
     attacker_dir = tmp_path / "attacker-target"
     attacker_dir.mkdir()
     sentinel = attacker_dir / "evt-1.mp4"
     sentinel.write_bytes(b"DO-NOT-OVERWRITE")
 
-    real_replace = os.replace
-    swapped = False
-    moved_dir = root_dir / "live_001" / "clips-original"
+    opened, _ = _track_fds(monkeypatch)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    # Swap the root directory path on disk AFTER pinning root_fd.
+    root_dir.rename(moved_root)
+    root_dir.symlink_to(attacker_root)
 
-    def swap_clips_dir_before_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+    staged = stage_anonymous_file(root_fd, b"NEW-LIVE-CLIP")
+    assert list(moved_root.iterdir()) == []
+    assert list(attacker_root.iterdir()) == [attacker_root_sentinel]
+
+    real_link = os.link
+    swapped = False
+    moved_clips = moved_root / "live_001" / "clips-original"
+
+    def swap_clips_dir_before_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
         nonlocal swapped
         if not swapped:
             swapped = True
-            clips_dir = root_dir / "live_001" / "clips"
-            clips_dir.rename(moved_dir)
+            clips_dir = moved_root / "live_001" / "clips"
+            clips_dir.rename(moved_clips)
             clips_dir.symlink_to(attacker_dir)
-        return real_replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
 
-    opened, _ = _track_fds(monkeypatch)
-    monkeypatch.setattr(secure_files.os, "replace", swap_clips_dir_before_replace)
+    monkeypatch.setattr(secure_files.os, "link", swap_clips_dir_before_link)
 
-    handle = publish_files_relative(
-        root_dir=root_dir,
+    handle = publish_files_at(
+        root_fd=root_fd,
         run_name="live_001",
-        staging_dir=staging,
-        files={"clips/evt-1.mp4": staged_clip},
+        files={"clips/evt-1.mp4": staged},
     )
     assert swapped
-    # Attacker sentinel was NEVER overwritten; file landed in the original pinned inode.
+    # Attacker sentinels were NEVER touched; file landed in the original pinned inode.
+    assert attacker_root_sentinel.read_bytes() == b"ROOT-SENTINEL-KEEP"
     assert sentinel.read_bytes() == b"DO-NOT-OVERWRITE"
-    assert (moved_dir / "evt-1.mp4").read_bytes() == b"NEW-LIVE-CLIP"
-    # While handle is open, one destination dir_fd is retained.
-    assert len(opened) == 1
+    assert (moved_clips / "evt-1.mp4").read_bytes() == b"NEW-LIVE-CLIP"
+    # Borrowed root_fd + staged.fd remain open, plus 1 destination dir_fd owned by handle.
+    assert not _fd_is_closed(root_fd)
+    assert not _fd_is_closed(staged.fd)
+    assert len(opened) == 3
 
-    # Rollback removes only from the pinned original inode, never touching sentinel.
+    # Rollback removes only from the pinned original inode, never touching sentinels.
     handle.rollback()
-    assert not (moved_dir / "evt-1.mp4").exists()
+    assert not (moved_clips / "evt-1.mp4").exists()
     assert sentinel.read_bytes() == b"DO-NOT-OVERWRITE"
+    assert attacker_root_sentinel.read_bytes() == b"ROOT-SENTINEL-KEEP"
     handle.close()
+    # Borrowed fds are still open until caller closes them.
+    assert len(opened) == 2
+    os.close(staged.fd)
+    os.close(root_fd)
+    assert len(opened) == 0
+
+
+def test_publish_files_at_never_overwrites_existing_or_dangling_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    clips_dir = root_dir / "live_ow" / "clips"
+    clips_dir.mkdir(parents=True)
+    existing = clips_dir / "existing.mp4"
+    existing.write_bytes(b"KEEP-EXISTING")
+    dangling = clips_dir / "dangling.mp4"
+    dangling_target = tmp_path / "never-created.mp4"
+    dangling.symlink_to(dangling_target)
+
+    opened, _ = _track_fds(monkeypatch)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with open_anonymous_evidence_file(root_fd, b"NEW-1") as s1, pytest.raises(FileExistsError):
+            publish_files_at(root_fd=root_fd, run_name="live_ow", files={"clips/existing.mp4": s1})
+        with open_anonymous_evidence_file(root_fd, b"NEW-2") as s2, pytest.raises(FileExistsError):
+            publish_files_at(root_fd=root_fd, run_name="live_ow", files={"clips/dangling.mp4": s2})
+        assert existing.read_bytes() == b"KEEP-EXISTING"
+        assert dangling.is_symlink()
+        assert not dangling_target.exists()
+    finally:
+        os.close(root_fd)
     assert len(opened) == 0
 
 
@@ -487,43 +679,43 @@ def test_rollback_skips_substituted_file_and_closes_all_fds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    clip = staging / "evt-1.mp4"
-    frame = staging / "evt-1_start.jpg"
-    clip.write_bytes(b"CLIP-BYTES")
-    frame.write_bytes(b"FRAME-BYTES")
+    root_dir.mkdir()
 
     opened, _ = _track_fds(monkeypatch)
-    handle = publish_files_relative(
-        root_dir=root_dir,
-        run_name="live_002",
-        staging_dir=staging,
-        files={"clips/evt-1.mp4": clip, "keyframes/evt-1_start.jpg": frame},
-    )
-    published_clip = root_dir / "live_002" / "clips" / "evt-1.mp4"
-    published_frame = root_dir / "live_002" / "keyframes" / "evt-1_start.jpg"
-    assert published_clip.read_bytes() == b"CLIP-BYTES"
-    assert published_frame.read_bytes() == b"FRAME-BYTES"
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    with (
+        open_anonymous_evidence_file(root_fd, b"CLIP-BYTES") as clip,
+        open_anonymous_evidence_file(root_fd, b"FRAME-BYTES") as frame,
+    ):
+        handle = publish_files_at(
+            root_fd=root_fd,
+            run_name="live_002",
+            files={"clips/evt-1.mp4": clip, "keyframes/evt-1_start.jpg": frame},
+        )
+        published_clip = root_dir / "live_002" / "clips" / "evt-1.mp4"
+        published_frame = root_dir / "live_002" / "keyframes" / "evt-1_start.jpg"
+        assert published_clip.read_bytes() == b"CLIP-BYTES"
+        assert published_frame.read_bytes() == b"FRAME-BYTES"
 
-    # Substitute the published clip with a different file before rollback.
-    published_clip.unlink()
-    published_clip.write_bytes(b"SUBSTITUTED-KEEP-ME")
+        # Substitute the published clip with a different file before rollback.
+        published_clip.unlink()
+        published_clip.write_bytes(b"SUBSTITUTED-KEEP-ME")
 
-    handle.rollback()
-    assert published_clip.read_bytes() == b"SUBSTITUTED-KEEP-ME"
-    assert not published_frame.exists()
+        handle.rollback()
+        assert published_clip.read_bytes() == b"SUBSTITUTED-KEEP-ME"
+        assert not published_frame.exists()
 
-    # Double rollback is a safe no-op.
-    handle.rollback()
-    handle.close()
-    assert handle.closed
+        # Double rollback is a safe no-op.
+        handle.rollback()
+        handle.close()
+        assert handle.closed
+        # Double close is a safe no-op.
+        handle.close()
+    os.close(root_fd)
     assert len(opened) == 0
-    # Double close is a safe no-op.
-    handle.close()
 
 
-def test_partial_publish_failure_rolls_back_only_owned_files_and_closes_fds(
+def test_partial_publish_failure_lifo_rollback_and_base_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
@@ -532,36 +724,93 @@ def test_partial_publish_failure_rolls_back_only_owned_files_and_closes_fds(
     existing = existing_dir / "existing.mp4"
     existing.write_bytes(b"EXISTING-FILE")
 
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    clip = staging / "evt-1.mp4"
-    frame = staging / "evt-1_start.jpg"
-    clip.write_bytes(b"CLIP-1")
-    frame.write_bytes(b"FRAME-1")
+    real_link = os.link
+    real_unlink = os.unlink
+    unlink_order: list[str] = []
 
-    real_replace = os.replace
-    calls = 0
-
-    def fail_second(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise OSError(errno.ENOSPC, "simulated disk full")
-        return real_replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    def spy_unlink(path, *, dir_fd=None):
+        unlink_order.append(str(path))
+        return real_unlink(path, dir_fd=dir_fd)
 
     opened, _ = _track_fds(monkeypatch)
-    monkeypatch.setattr(secure_files.os, "replace", fail_second)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    for exc_to_raise in (OSError(errno.ENOSPC, "simulated disk full"), KeyboardInterrupt("cancel")):
+        unlink_order.clear()
+        calls = 0
 
-    with pytest.raises(OSError, match="simulated disk full"):
-        publish_files_relative(
-            root_dir=root_dir,
-            run_name="live_003",
-            staging_dir=staging,
+        def fail_third(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True, _err=exc_to_raise):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise _err
+            return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(secure_files.os, "link", fail_third)
+            patch.setattr(secure_files.os, "unlink", spy_unlink)
+            with (
+                open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+                open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame1,
+                open_anonymous_evidence_file(root_fd, b"FRAME-2") as frame2,
+            ):
+                with pytest.raises(type(exc_to_raise)):
+                    publish_files_at(
+                        root_fd=root_fd,
+                        run_name="live_003",
+                        files={
+                            "clips/evt-1.mp4": clip,
+                            "keyframes/evt-1_start.jpg": frame1,
+                            "keyframes/evt-1_end.jpg": frame2,
+                        },
+                    )
+                # Borrowed fds are still open until ExitStack closes them.
+                assert not _fd_is_closed(root_fd)
+                assert not _fd_is_closed(clip.fd)
+        assert unlink_order == ["evt-1_start.jpg", "evt-1.mp4"]
+        assert not (existing_dir / "evt-1.mp4").exists()
+        assert not (root_dir / "live_003" / "keyframes" / "evt-1_start.jpg").exists()
+        assert not (root_dir / "live_003" / "keyframes" / "evt-1_end.jpg").exists()
+        assert existing.read_bytes() == b"EXISTING-FILE"
+        assert len(opened) == 1  # only root_fd
+    os.close(root_fd)
+    assert len(opened) == 0
+
+
+def test_partial_publish_identity_mismatch_never_unlinks_substitution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    real_link = os.link
+    calls = 0
+
+    def swap_after_second_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+        nonlocal calls
+        calls += 1
+        real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
+        if calls == 2:
+            os.unlink(dst, dir_fd=dst_dir_fd)
+            sub_fd = os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=dst_dir_fd)
+            os.write(sub_fd, b"SUBSTITUTED-NEVER-UNLINK")
+            os.close(sub_fd)
+
+    opened, _ = _track_fds(monkeypatch)
+    monkeypatch.setattr(secure_files.os, "link", swap_after_second_link)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    with (
+        open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+        open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame,
+        pytest.raises(OSError) as exc_info,
+    ):
+        publish_files_at(
+            root_fd=root_fd,
+            run_name="live_sub",
             files={"clips/evt-1.mp4": clip, "keyframes/evt-1_start.jpg": frame},
         )
-    assert not (existing_dir / "evt-1.mp4").exists()
-    assert not (root_dir / "live_003" / "keyframes" / "evt-1_start.jpg").exists()
-    assert existing.read_bytes() == b"EXISTING-FILE"
+    os.close(root_fd)
+    assert exc_info.value.errno == errno.ELOOP
+    assert not (root_dir / "live_sub" / "clips" / "evt-1.mp4").exists()
+    assert (root_dir / "live_sub" / "keyframes" / "evt-1_start.jpg").read_bytes() == b"SUBSTITUTED-NEVER-UNLINK"
     assert len(opened) == 0
 
 
@@ -569,9 +818,9 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_id = "live_" + "a" * 32
-    run_dir = tmp_path / "outputs" / run_id
-    staging = tmp_path / "staging"
-    staging.mkdir(parents=True)
+    outputs = tmp_path / "outputs"
+    outputs.mkdir(parents=True)
+    run_dir = outputs / run_id
     initial = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(
         update={"timestamp_source": TimestampSource.CLI},
     )
@@ -587,8 +836,6 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     existing = existing_dir / "keep.mp4"
     existing.write_bytes(b"KEEP-EXISTING")
 
-    staged = staging / f"evt_{run_id}_0001.mp4"
-    staged.write_bytes(b"TX-CLIP")
     opened, _ = _track_fds(monkeypatch)
     original_tx = repository.database.write_session
 
@@ -601,27 +848,31 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
 
     with monkeypatch.context() as patch:
         patch.setattr(repository.database, "write_session", failing_commit)
-        with pytest.raises(StorageError, match="commit boom"):
-            repository.append_live_event(
-                event,
-                run_dir,
-                "camera-key",
-                "digest-1",
-                lambda: publish_files_relative(
-                    root_dir=run_dir.parent,
-                    run_name=run_dir.name,
-                    staging_dir=staging,
-                    files={f"clips/evt_{run_id}_0001.mp4": staged},
-                ),
-            )
+        root_fd = open_dir_nofollow(outputs, create=False)
+        try:
+            with (
+                open_anonymous_evidence_file(root_fd, b"TX-CLIP") as staged,
+                pytest.raises(StorageError, match="commit boom"),
+            ):
+                repository.append_live_event(
+                    event,
+                    run_dir,
+                    "camera-key",
+                    "digest-1",
+                    lambda: publish_files_at(
+                        root_fd=root_fd,
+                        run_name=run_dir.name,
+                        files={f"clips/evt_{run_id}_0001.mp4": staged},
+                    ),
+                )
+        finally:
+            os.close(root_fd)
     assert repository.get_event(event.event_id) is None
     assert not (existing_dir / f"evt_{run_id}_0001.mp4").exists()
     assert existing.read_bytes() == b"KEEP-EXISTING"
     assert len(opened) == 0
 
     # 2. Lost commit response (receipt exists in DB) keeps published files and closes fds.
-    staged.write_bytes(b"TX-CLIP-2")
-
     @contextmanager
     def ambiguous_commit():
         with original_tx() as session:
@@ -630,19 +881,25 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
 
     with monkeypatch.context() as patch:
         patch.setattr(repository.database, "write_session", ambiguous_commit)
-        with pytest.raises(StorageError, match="lost ack after commit"):
-            repository.append_live_event(
-                event,
-                run_dir,
-                "camera-key",
-                "digest-1",
-                lambda: publish_files_relative(
-                    root_dir=run_dir.parent,
-                    run_name=run_dir.name,
-                    staging_dir=staging,
-                    files={f"clips/evt_{run_id}_0001.mp4": staged},
-                ),
-            )
+        root_fd = open_dir_nofollow(outputs, create=False)
+        try:
+            with (
+                open_anonymous_evidence_file(root_fd, b"TX-CLIP-2") as staged,
+                pytest.raises(StorageError, match="lost ack after commit"),
+            ):
+                repository.append_live_event(
+                    event,
+                    run_dir,
+                    "camera-key",
+                    "digest-1",
+                    lambda: publish_files_at(
+                        root_fd=root_fd,
+                        run_name=run_dir.name,
+                        files={f"clips/evt_{run_id}_0001.mp4": staged},
+                    ),
+                )
+        finally:
+            os.close(root_fd)
     assert repository.get_event(event.event_id) is not None
     assert (existing_dir / f"evt_{run_id}_0001.mp4").read_bytes() == b"TX-CLIP-2"
     assert len(opened) == 0
@@ -661,6 +918,34 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     assert not called
 
 
+def test_save_run_live_rejects_symlinks_without_resolving_and_keeps_non_live_unchanged(
+    repository: Repository, tmp_path: Path,
+) -> None:
+    real_dir = tmp_path / "real-out"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym-out"
+    sym_dir.symlink_to(real_dir)
+
+    live_id = "live_" + "b" * 32
+    live_manifest = make_manifest(run_id=live_id, status=RunStatus.RUNNING).model_copy(
+        update={"timestamp_source": TimestampSource.CLI},
+    )
+    with pytest.raises(UnsafeEvidencePathError):
+        repository.save_run(live_manifest, sym_dir / live_id, live_key_id="camera-key")
+    assert repository.get_run(live_id) is None
+
+    with pytest.raises(UnsafeEvidencePathError):
+        repository.save_run(live_manifest, Path("relative/live"), live_key_id="camera-key")
+    assert repository.get_run(live_id) is None
+
+    # Non-live registration keeps existing .resolve() behavior unchanged.
+    non_live = make_manifest(run_id="non-live-sym")
+    repository.save_run(non_live, sym_dir / "non-live-sym")
+    stored = repository.get_run("non-live-sym")
+    assert stored is not None
+    assert stored.output_dir == (real_dir / "non-live-sym").resolve()
+
+
 def test_closed_publication_handle_rejects_rollback() -> None:
     handle = PublishedEvidence([], [])
     handle.close()
@@ -669,71 +954,85 @@ def test_closed_publication_handle_rejects_rollback() -> None:
     assert exc_info.value.errno == errno.EBADF
 
 
-def test_publish_files_relative_fails_closed_without_dir_fd_support(
+def test_publish_files_at_fails_closed_without_dir_fd_support(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    clip = staging / "evt-1.mp4"
-    clip.write_bytes(b"CLIP")
+    root_dir.mkdir()
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with open_anonymous_evidence_file(root_fd, b"CLIP") as staged:
+            monkeypatch.setattr(secure_files, "posix_dir_fd_supported", lambda: False)
+            with pytest.raises(OSError) as exc_info:
+                publish_files_at(
+                    root_fd=root_fd,
+                    run_name="live_004",
+                    files={"clips/evt-1.mp4": staged},
+                )
+            assert exc_info.value.errno == errno.ENOTSUP
+            with pytest.raises(OSError) as exc_info2:
+                stage_anonymous_file(root_fd, b"CLIP")
+            assert exc_info2.value.errno == errno.ENOTSUP
+            with pytest.raises(OSError) as exc_info3:
+                verified_proc_fd_path(staged)
+            assert exc_info3.value.errno == errno.ENOTSUP
+        assert not (root_dir / "live_004" / "clips" / "evt-1.mp4").exists()
+    finally:
+        os.close(root_fd)
 
-    monkeypatch.setattr(secure_files, "posix_dir_fd_supported", lambda: False)
-    with pytest.raises(OSError) as exc_info:
-        publish_files_relative(
-            root_dir=root_dir,
-            run_name="live_004",
-            staging_dir=staging,
-            files={"clips/evt-1.mp4": clip},
-        )
-    assert exc_info.value.errno == errno.ENOTSUP
-    assert not (root_dir / "live_004" / "clips" / "evt-1.mp4").exists()
 
-
-def test_publish_files_relative_handles_not_implemented_replace_fail_closed(
+def test_publish_files_at_handles_not_implemented_link_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    clip = staging / "evt-1.mp4"
-    clip.write_bytes(b"CLIP")
-
+    root_dir.mkdir()
     opened, _ = _track_fds(monkeypatch)
+    root_fd = open_dir_nofollow(root_dir, create=False)
 
-    def unsupported_replace(*args, **kwargs):
-        raise NotImplementedError("dir_fd replace unavailable")
+    def unsupported_link(*args, **kwargs):
+        raise NotImplementedError("dir_fd link unavailable")
 
-    monkeypatch.setattr(secure_files.os, "replace", unsupported_replace)
-    with pytest.raises(OSError) as exc_info:
-        publish_files_relative(
-            root_dir=root_dir,
-            run_name="live_005",
-            staging_dir=staging,
-            files={"clips/evt-1.mp4": clip},
-        )
+    monkeypatch.setattr(secure_files.os, "link", unsupported_link)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP") as staged,
+            pytest.raises(OSError) as exc_info,
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_005",
+                files={"clips/evt-1.mp4": staged},
+            )
+    finally:
+        os.close(root_fd)
     assert exc_info.value.errno == errno.ENOTSUP
     assert not (root_dir / "live_005" / "clips" / "evt-1.mp4").exists()
     assert len(opened) == 0
 
 
-def test_publish_files_relative_rejects_fifo_without_blocking(
+def test_publish_files_at_rejects_fifo_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    fifo = staging / "evt-1.mp4"
+    root_dir.mkdir()
+    fifo = tmp_path / "evt-1.mp4"
     os.mkfifo(fifo)
 
     opened, _ = _track_fds(monkeypatch)
-    with pytest.raises(secure_files.UnsafeEvidencePathError):
-        publish_files_relative(
-            root_dir=root_dir,
-            run_name="live_006",
-            staging_dir=staging,
-            files={"clips/evt-1.mp4": fifo},
-        )
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    fifo_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fifo_fd)
+        fake_staged = StagedFile(fifo_fd, info.st_dev, info.st_ino, info.st_size)
+        with pytest.raises(secure_files.UnsafeEvidencePathError):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_006",
+                files={"clips/evt-1.mp4": fake_staged},
+            )
+    finally:
+        os.close(fifo_fd)
+        os.close(root_fd)
     assert not (root_dir / "live_006" / "clips" / "evt-1.mp4").exists()
     assert len(opened) == 0
 

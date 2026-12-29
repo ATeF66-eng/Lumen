@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import json
 import os
 import re
 import subprocess
 from collections.abc import Callable
+from contextlib import ExitStack, suppress
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Annotated, TypeVar
 
 import anyio
@@ -28,10 +29,14 @@ from lumen.schemas import Event, ReviewStatus, RunManifest, RunStatus, Timestamp
 from lumen.storage import DuplicateRunError, StorageError
 from lumen.storage.secure_files import (
     PublishedEvidence,
+    StagedFile,
     UnsafeEvidencePathError,
+    anonymous_staging_supported,
+    open_anonymous_evidence_file,
     open_dir_nofollow,
-    publish_files_relative,
+    publish_files_at,
     validate_unnormalized_root,
+    verified_proc_fd_path,
 )
 
 MAX_LIVE_BODY = 32 * 1024 * 1024
@@ -63,7 +68,19 @@ def _worker(request: Request, actor: AuthContext) -> tuple[str, str]:
     return key_id, cameras[key_id]
 
 
+def _close_fd_quietly(fd: int) -> None:
+    if fd >= 0:
+        with suppress(OSError):
+            os.close(fd)
+
+
 def _root(request: Request, run_id: str) -> Path:
+    """Return the unnormalized absolute DB identity for ``run_id`` without resolving symlinks.
+
+    Filesystem authority is NOT derived from this path string; ``_persist_event``
+    pins ``root_fd`` via component-by-component ``O_DIRECTORY | O_NOFOLLOW``
+    traversal from ``/`` on Linux.
+    """
     settings = request.app.state.settings
     if not settings.live_ingestion_enabled or settings.privacy_locked:
         raise HTTPException(404)
@@ -73,10 +90,9 @@ def _root(request: Request, run_id: str) -> Path:
     if not raw_output_dir.is_absolute():
         raw_output_dir = Path.cwd() / raw_output_dir
     try:
-        validated = validate_unnormalized_root(raw_output_dir)
+        root = validate_unnormalized_root(raw_output_dir)
     except UnsafeEvidencePathError:
         raise HTTPException(409, "live output directory is unavailable") from None
-    root = validated.resolve()
     target = root / run_id
     if target.is_symlink():
         raise HTTPException(409, "live output directory is unavailable")
@@ -145,6 +161,8 @@ async def start_run(run_id: str, request: Request, actor: Writer) -> Response:
     def start() -> None:
         try:
             repository.save_run(manifest, target, live_key_id=key_id)
+        except UnsafeEvidencePathError:
+            raise HTTPException(409, "live output directory is unavailable") from None
         except DuplicateRunError:
             stored = repository.get_run(run_id)
             if (stored is None or stored.output_dir != target or stored.manifest != manifest
@@ -173,17 +191,18 @@ async def finish_run(run_id: str, request: Request, actor: Writer) -> Response:
     return Response(status_code=204)
 
 
-def _validate_mp4(path: Path, frame_count: int) -> None:
-    with path.open("rb") as file:
-        signature = file.read(12)[4:8]
+def _validate_mp4(staged: StagedFile, frame_count: int) -> None:
+    signature = os.pread(staged.fd, 12, 0)[4:8]
     if signature != b"ftyp":
         raise ValueError("missing MP4 header")
+    proc_path = verified_proc_fd_path(staged, require_unlinked=True)
+    os.lseek(staged.fd, 0, os.SEEK_SET)
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
              "-enable_drefs", "0", "-show_streams", "-show_format",
-             "-of", "json", str(path)],
-            capture_output=True, check=True, timeout=5,
+             "-of", "json", proc_path],
+            capture_output=True, check=True, timeout=5, pass_fds=(staged.fd,),
         )
     except (OSError, subprocess.TimeoutExpired):
         raise HTTPException(503, "live evidence validation unavailable") from None
@@ -210,18 +229,23 @@ def _validate_mp4(path: Path, frame_count: int) -> None:
         or not 0 < duration <= 600 or frames != frame_count
     ):
         raise ValueError("unsupported MP4 video")
+    proc_path = verified_proc_fd_path(staged, require_unlinked=True)
+    os.lseek(staged.fd, 0, os.SEEK_SET)
     try:
         subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
              "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i",
-             str(path), "-f", "null", "-"],
+             proc_path, "-f", "null", "-"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=12,
+            pass_fds=(staged.fd,),
         )
     except (OSError, subprocess.TimeoutExpired):
         raise HTTPException(503, "live evidence validation unavailable") from None
 
 
-def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]:
+def _validated_files(
+    upload: EvidenceUpload, root_fd: int, stack: ExitStack,
+) -> dict[str, StagedFile]:
     evidence = upload.event.evidence
     event_id = upload.event.event_id
     clip = f"clips/{event_id}.mp4"
@@ -240,13 +264,14 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
     ):
         raise ValueError("invalid live evidence paths or frame count")
 
-    files = {}
+    files: dict[str, StagedFile] = {}
     for relative, encoded in upload.files.items():
         content = base64.b64decode(encoded, validate=True)
-        path = temporary / Path(relative).name
         if relative == clip:
-            path.write_bytes(content)
-            _validate_mp4(path, evidence.frame_count)
+            staged = stack.enter_context(
+                open_anonymous_evidence_file(root_fd, content, mode=0o600)
+            )
+            _validate_mp4(staged, evidence.frame_count)
         else:
             if len(content) > 2 * 1024 * 1024 or not content.endswith(b"\xff\xd9"):
                 raise ValueError("invalid JPEG file")
@@ -258,8 +283,10 @@ def _validated_files(upload: EvidenceUpload, temporary: Path) -> dict[str, Path]
             except OSError:
                 # Pillow reports corrupt in-memory JPEG data as an I/O error.
                 raise ValueError("invalid JPEG file") from None
-            path.write_bytes(content)
-        files[relative] = path
+            staged = stack.enter_context(
+                open_anonymous_evidence_file(root_fd, content, mode=0o600)
+            )
+        files[relative] = staged
     return files
 
 
@@ -282,21 +309,24 @@ def _persist_event(
             or any(model.backend != "ultralytics" for model in event.model_info)
         ):
             raise ValueError("invalid live event provenance or lifecycle")
-        root_fd = open_dir_nofollow(target.parent, create=True, mode=0o750)
-        os.close(root_fd)
-        with TemporaryDirectory(prefix=".live-", dir=target.parent) as dirname:
-            staging_dir = Path(dirname)
-            files = _validated_files(upload, staging_dir)
+        with ExitStack() as stack:
+            if not anonymous_staging_supported():
+                raise OSError(
+                    errno.ENOTSUP,
+                    "secure anonymous evidence staging is not supported on this platform",
+                )
+            root_fd = open_dir_nofollow(target.parent, create=True, mode=0o750)
+            stack.callback(_close_fd_quietly, root_fd)
+            files = _validated_files(upload, root_fd, stack)
             digest = sha256(event.model_dump_json().encode())
             for relative in sorted(files):
                 digest.update(relative.encode())
                 digest.update(sha256(upload.files[relative].encode()).digest())
 
             def publish() -> PublishedEvidence:
-                return publish_files_relative(
-                    root_dir=target.parent,
+                return publish_files_at(
+                    root_fd=root_fd,
                     run_name=target.name,
-                    staging_dir=staging_dir,
                     files=files,
                     dir_mode=0o750,
                 )

@@ -4,29 +4,71 @@ Provides low-level filesystem primitives shared by Storage, API, and Dashboard
 layers without introducing circular dependencies:
 
 * Component-by-component directory traversal using ``O_DIRECTORY`` and
-  ``O_NOFOLLOW`` on POSIX (rejecting user-controlled symlinks and ``..``).
+  ``O_NOFOLLOW`` on POSIX (walking from ``/`` on Linux with no mutable
+  ``tempfile.gettempdir()`` shortcut; rejecting symlinks and ``..``).
 * Handle-verified opening on Windows using ``handle_matches_path`` and
   non-inheritable binary descriptors.
 * ``PrivateMediaResponse``: an ASGI response that serves bytes directly from an
   already opened, ``fstat``-verified regular file descriptor without reopening
   mutable filesystem paths and without enabling ``http.response.pathsend``.
-* ``publish_files_relative`` / ``PublishedEvidence``: descriptor-relative atomic
-  file publication and identity-checked rollback with explicit descriptor
-  ownership across database transaction commit/rollback boundaries.
+* Anonymous ``O_TMPFILE`` staging (``stage_anonymous_file`` /
+  ``open_anonymous_evidence_file`` / ``StagedFile``) inside a pinned root
+  directory descriptor, plus ``verified_proc_fd_path`` for ``/proc/self/fd/N``.
+* ``publish_files_at`` / ``PublishedEvidence``: descriptor-relative hardlink
+  publication (``os.link('/proc/self/fd/N', dest, dst_dir_fd=...,
+  follow_symlinks=True)``) without overwrite, and identity-checked LIFO
+  rollback with explicit descriptor ownership across database transaction
+  commit/rollback boundaries.
+
+Threat model:
+* Separates DB path identity from filesystem authority: stored absolute run
+  paths identify the registered run row, while filesystem operations derive
+  authority exclusively from pinned directory descriptors walked with
+  ``O_DIRECTORY | O_NOFOLLOW``.
+* Defends against symlink/ancestor redirection, parent directory swap TOCTOU,
+  staging directory/file pre-creation or swap races (anonymous ``O_TMPFILE``
+  inodes have no directory entry or name until linked), destination overwrite
+  or dangling-symlink clobbering (``linkat`` never overwrites and fails with
+  ``EEXIST``), FIFO blocking (``O_NONBLOCK`` on opens), and raw-upload escape.
+
+Descriptor ownership:
+* ``lumen.api.live._persist_event`` owns ``root_fd`` and every staged source
+  descriptor inside an ``ExitStack`` until ``Repository.append_live_event``
+  returns or raises (including any retries).
+* ``publish_files_at`` borrows ``root_fd`` and staged source descriptors (never
+  closes them) and returns a ``PublishedEvidence`` handle owning only the
+  retained destination directory descriptors. On partial failure or
+  ``BaseException``, it rolls back only entries already published and verified
+  by this call in LIFO order, closes every destination directory descriptor it
+  opened, and re-raises.
+* ``Repository.append_live_event`` reconciles commit outcome on
+  ``BaseException`` and always calls ``PublishedEvidence.close()`` in
+  ``finally``.
+* ``PrivateMediaResponse.from_fd`` takes ownership of its opened regular-file
+  descriptor and closes it on completion, cancellation, error, or finalization.
 
 Platform limitations:
-* Descriptor-relative live publication requires POSIX ``dir_fd`` primitives
-  (``O_DIRECTORY``, ``O_NOFOLLOW``, and ``os.open``/``os.mkdir``/``os.unlink``/
-  ``os.lstat``/``os.rename`` in ``os.supports_dir_fd``, plus working
-  ``os.replace(..., src_dir_fd=..., dst_dir_fd=...)``). On Windows or any
-  platform lacking these primitives, ``publish_files_relative`` fails closed
-  with ``OSError(errno.ENOTSUP, ...)`` and never falls back to path-based
-  publication.
+* Anonymous live staging and publication require Linux ``O_TMPFILE``,
+  ``os.pread``, ``/proc/self/fd``, and ``dir_fd``/``follow_symlinks`` support
+  for ``os.open``, ``os.mkdir``, ``os.unlink``, ``os.stat``, and ``os.link``.
+  On Windows, non-Linux platforms, or filesystems lacking ``O_TMPFILE`` (e.g.,
+  ``EOPNOTSUPP``/``ENOTSUP``/``EISDIR``/``EINVAL``), staging and
+  ``publish_files_at`` fail closed with ``OSError(errno.ENOTSUP, ...)`` and
+  never fall back to named temp files or path-based publication.
+* CPython 3.11 on Linux can falsely report ``os.lstat in os.supports_dir_fd``
+  as ``False``. This module therefore detects ``os.stat`` in both
+  ``os.supports_dir_fd`` and ``os.supports_follow_symlinks`` and uses
+  ``os.stat(name, dir_fd=fd, follow_symlinks=False)``.
 * POSIX does not offer an atomic ``unlink_if_inode_matches`` syscall, so
-  ``PublishedEvidence.rollback()`` performs ``os.lstat(..., dir_fd=...)`` then
-  ``os.unlink(..., dir_fd=...)`` against the pinned directory descriptor. That
-  eliminates path/symlink redirection, leaving only a theoretical local
-  intra-directory swap window inside the pinned directory itself.
+  ``PublishedEvidence.rollback()`` performs
+  ``os.stat(name, dir_fd=dir_fd, follow_symlinks=False)`` (checking
+  ``S_ISREG``, ``st_dev``, ``st_ino``, and ``st_size``) immediately before
+  ``os.unlink(name, dir_fd=dir_fd)`` against the pinned directory descriptor.
+  This eliminates path/symlink redirection and skips known substitutions,
+  leaving only the narrow theoretical intra-directory swap window between the
+  stat and unlink inside the pinned destination directory itself.
+* Windows media reads continue to use handle-verified opening
+  (``handle_matches_path`` and ``pin_directory_tree``).
 """
 
 from __future__ import annotations
@@ -36,9 +78,9 @@ import logging
 import os
 import re
 import stat
-import tempfile
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager, suppress
+import sys
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +93,6 @@ from starlette.types import Receive, Scope, Send
 from lumen.config import (
     _SYSTEM_SYMLINK_STOP_PARENTS,
     _has_parent_traversal,
-    _has_user_symlink_component,
     _unnormalized_absolute,
 )
 
@@ -77,9 +118,31 @@ class UnsafeEvidencePathError(ValueError):
     """Raised when an evidence root, directory, or entry violates confinement or symlink rules."""
 
 
-def _stop_dirs() -> set[Path]:
-    tempdir = Path(tempfile.gettempdir())
-    return {*_SYSTEM_SYMLINK_STOP_PARENTS, tempdir, tempdir.resolve()}
+def _has_symlink_component(candidate: Path) -> bool:
+    """Return True if ``candidate`` or any ancestor is a symlink.
+
+    On Linux, walks every component up to ``/`` without trusting
+    ``tempfile.gettempdir()`` or any other stop-directory shortcut.
+    """
+    if sys.platform.startswith("linux"):
+        root = Path(candidate.anchor or "/")
+        for ancestor in (candidate, *candidate.parents):
+            if ancestor == root:
+                break
+            if ancestor.is_symlink():
+                return True
+        return False
+    for ancestor in (candidate, *candidate.parents):
+        if ancestor in _SYSTEM_SYMLINK_STOP_PARENTS:
+            break
+        if ancestor.is_symlink():
+            return True
+    return False
+
+
+def _lstat_at(name: str, dir_fd: int) -> os.stat_result:
+    """Stat one directory entry relative to ``dir_fd`` without following symlinks."""
+    return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
 
 
 def validate_unnormalized_root(raw_root: str | Path) -> Path:
@@ -92,7 +155,7 @@ def validate_unnormalized_root(raw_root: str | Path) -> Path:
         raise UnsafeEvidencePathError("output directory must be absolute")
     if _has_parent_traversal(candidate):
         raise UnsafeEvidencePathError("output directory must not contain '..' traversal")
-    if candidate.is_symlink() or _has_user_symlink_component(candidate):
+    if candidate.is_symlink() or _has_symlink_component(candidate):
         raise UnsafeEvidencePathError("output directory or ancestor must not be a symlink")
     return candidate
 
@@ -130,26 +193,48 @@ def _validate_single_entry_name(name: str, label: str = "entry") -> str:
 def _detect_posix_dir_fd_support() -> bool:
     """Detect required POSIX ``dir_fd`` primitives from native ``os`` symbols.
 
-    Note: CPython reports ``os.replace in os.supports_dir_fd`` as ``False`` on
-    Linux even when ``os.replace(..., src_dir_fd=..., dst_dir_fd=...)`` works
-    via POSIX ``renameat``. We therefore check ``os.rename`` and the remaining
-    required functions here and handle ``NotImplementedError`` from
-    ``os.replace`` fail-closed at call time.
+    CPython 3.11 on Linux can falsely omit ``os.lstat`` from
+    ``os.supports_dir_fd``. Checking ``os.stat`` in both ``os.supports_dir_fd``
+    and ``os.supports_follow_symlinks`` matches ``_lstat_at`` and avoids that
+    false negative while staying fail-closed.
     """
     if os.name == "nt":
         return False
     if not (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")):
         return False
-    required = (os.open, os.mkdir, os.unlink, os.lstat, os.rename)
-    return all(func in os.supports_dir_fd for func in required)
+    required = (os.open, os.mkdir, os.unlink, os.stat)
+    if not all(func in os.supports_dir_fd for func in required):
+        return False
+    return os.stat in os.supports_follow_symlinks
+
+
+def _detect_anonymous_staging_support() -> bool:
+    """Detect Linux ``O_TMPFILE`` + ``os.pread`` + ``/proc/self/fd`` linking support."""
+    if not _POSIX_DIR_FD_SUPPORTED:
+        return False
+    if not (
+        sys.platform.startswith("linux")
+        and hasattr(os, "O_TMPFILE")
+        and hasattr(os, "pread")
+    ):
+        return False
+    if os.link not in os.supports_dir_fd or os.link not in os.supports_follow_symlinks:
+        return False
+    return os.path.isdir("/proc/self/fd")
 
 
 _POSIX_DIR_FD_SUPPORTED = _detect_posix_dir_fd_support()
+_ANONYMOUS_STAGING_SUPPORTED = _detect_anonymous_staging_support()
 
 
 def posix_dir_fd_supported() -> bool:
     """Return True when the platform exposes required POSIX ``dir_fd`` primitives."""
     return _POSIX_DIR_FD_SUPPORTED
+
+
+def anonymous_staging_supported() -> bool:
+    """Return True when anonymous ``O_TMPFILE`` staging and ``os.link`` publication are supported."""
+    return posix_dir_fd_supported() and _ANONYMOUS_STAGING_SUPPORTED
 
 
 def open_or_create_subdir_nofollow(parent_fd: int, name: str, *, mode: int = 0o750) -> int:
@@ -188,31 +273,40 @@ def open_or_create_subdir_nofollow(parent_fd: int, name: str, *, mode: int = 0o7
 
 
 def open_dir_nofollow(directory: Path, *, create: bool = False, mode: int = 0o750) -> int:
-    """Open an absolute directory by walking every component with ``O_DIRECTORY | O_NOFOLLOW``."""
+    """Open an absolute directory by walking every component with ``O_DIRECTORY | O_NOFOLLOW``.
+
+    On Linux, walks unconditionally from ``/`` with ``O_DIRECTORY | O_NOFOLLOW``
+    on every component (no ``tempfile.gettempdir()`` or stop-directory shortcut).
+    """
     if not posix_dir_fd_supported():
         raise OSError(errno.ENOTSUP, "descriptor-relative directory operations are unsupported")
     unnormalized = _unnormalized_absolute(directory)
     if _has_parent_traversal(unnormalized):
         raise UnsafeEvidencePathError("directory path must not contain '..' traversal")
-    if unnormalized.is_symlink() or _has_user_symlink_component(unnormalized):
-        raise UnsafeEvidencePathError("directory or ancestor must not be a symlink")
 
-    stop_dirs = _stop_dirs()
-    anchor = Path(unnormalized.anchor or "/")
-    remaining_parts: list[str]
-    for candidate in (unnormalized, *unnormalized.parents):
-        if candidate in stop_dirs and candidate.exists():
-            anchor = candidate
-            remaining_parts = list(unnormalized.relative_to(anchor).parts)
-            break
-    else:
+    if sys.platform.startswith("linux"):
+        anchor = Path("/")
         remaining_parts = [
             part for part in unnormalized.parts if part not in {"", unnormalized.anchor}
         ]
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    else:
+        if unnormalized.is_symlink() or _has_symlink_component(unnormalized):
+            raise UnsafeEvidencePathError("directory or ancestor must not be a symlink")
+        stop_dirs = _SYSTEM_SYMLINK_STOP_PARENTS
+        anchor = Path(unnormalized.anchor or "/")
+        remaining_parts = [
+            part for part in unnormalized.parts if part not in {"", unnormalized.anchor}
+        ]
+        for candidate in (unnormalized, *unnormalized.parents):
+            if candidate in stop_dirs and candidate.exists():
+                anchor = candidate
+                remaining_parts = list(unnormalized.relative_to(anchor).parts)
+                break
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY
+        if anchor not in stop_dirs:
+            dir_flags |= os.O_NOFOLLOW
 
-    dir_flags = os.O_RDONLY | os.O_DIRECTORY
-    if anchor not in stop_dirs:
-        dir_flags |= os.O_NOFOLLOW
     cur_fd = os.open(anchor, dir_flags)
     try:
         if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
@@ -600,9 +694,13 @@ class PublishedEvidence:
     """Explicit handle owning pinned destination ``dir_fd``s for one publication.
 
     Callers MUST call :meth:`close` after the enclosing database transaction
-    commits or rolls back. Calling :meth:`rollback` unlinks only entries whose
-    current ``os.lstat(name, dir_fd=dir_fd)`` is still a regular file matching
-    the published ``(st_dev, st_ino)``.
+    commits or rolls back. Calling :meth:`rollback` unlinks entries in LIFO
+    order only when ``os.stat(name, dir_fd=dir_fd, follow_symlinks=False)`` is
+    still a regular file matching the published ``(st_dev, st_ino, st_size)``.
+
+    POSIX limitation: no atomic ``unlink_if_inode_matches`` syscall exists, so
+    a narrow intra-directory race window remains between the stat check and
+    ``os.unlink`` inside the pinned destination directory itself.
     """
 
     def __init__(
@@ -642,7 +740,7 @@ class PublishedEvidence:
         first_error: OSError | None = None
         for entry in reversed(self._entries):
             try:
-                current = os.lstat(entry.name, dir_fd=entry.dir_fd)
+                current = _lstat_at(entry.name, entry.dir_fd)
             except FileNotFoundError:
                 continue
             except OSError as exc:
@@ -652,6 +750,7 @@ class PublishedEvidence:
             if (
                 not stat.S_ISREG(current.st_mode)
                 or (current.st_dev, current.st_ino) != (entry.st_dev, entry.st_ino)
+                or current.st_size != entry.st_size
             ):
                 logger.warning(
                     "skipping evidence rollback for substituted entry %s", entry.name
@@ -734,75 +833,225 @@ def _ensure_dst_dir_fd(
     return cur_fd
 
 
-def publish_files_relative(
-    *,
-    root_dir: Path,
-    run_name: str,
-    staging_dir: Path,
-    files: Mapping[str, Path],
-    dir_mode: int = 0o750,
-) -> PublishedEvidence:
-    """Publish staged files using pinned directory descriptors and relative ``os.replace``.
+@dataclass(frozen=True, slots=True)
+class StagedFile:
+    """Verified anonymous ``O_TMPFILE`` regular file staged inside a pinned root."""
 
-    Fails closed with ``OSError(errno.ENOTSUP, ...)`` on platforms without
-    descriptor-relative POSIX operations (including Windows). On partial
-    failure, rolls back only entries already published by this call and closes
-    every descriptor opened before re-raising the original error.
+    fd: int
+    st_dev: int
+    st_ino: int
+    st_size: int
+
+
+def _write_all_fd(fd: int, data: bytes | bytearray | memoryview) -> None:
+    """Write every byte in ``data`` to ``fd``, handling short writes and EINTR."""
+    view = memoryview(data).cast("B")
+    total = len(view)
+    written = 0
+    while written < total:
+        try:
+            count = os.write(fd, view[written:])
+        except InterruptedError:
+            continue
+        except OSError as exc:
+            if exc.errno == errno.EINTR:
+                continue
+            raise
+        if count <= 0:
+            raise OSError(errno.EIO, "short write returned zero bytes")
+        written += count
+
+
+def stage_anonymous_file(
+    root_fd: int,
+    data: bytes | bytearray | memoryview,
+    *,
+    mode: int = 0o600,
+) -> StagedFile:
+    """Create and populate an anonymous ``O_TMPFILE`` inside pinned ``root_fd``.
+
+    ``O_EXCL`` is intentionally omitted because Linux prohibits linking an
+    ``O_TMPFILE | O_EXCL`` descriptor; the unlinked inode has no directory
+    entry or name and is exclusive by construction until linked by
+    :func:`publish_files_at`. Never falls back to named temp files.
     """
-    if not posix_dir_fd_supported():
+    if not anonymous_staging_supported():
         raise OSError(
             errno.ENOTSUP,
-            "secure descriptor-relative evidence publication is not supported on this platform",
+            "secure anonymous O_TMPFILE evidence staging is not supported on this platform",
+        )
+    if root_fd < 0:
+        raise OSError(errno.EBADF, "pinned root descriptor is invalid")
+    root_info = os.fstat(root_fd)
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise UnsafeEvidencePathError("pinned root descriptor is not a directory")
+
+    flags = os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW
+    try:
+        fd = os.open(".", flags, mode, dir_fd=root_fd)
+    except OSError as exc:
+        if exc.errno in {errno.EOPNOTSUPP, errno.ENOTSUP, errno.EISDIR, errno.EINVAL}:
+            raise OSError(
+                errno.ENOTSUP,
+                "filesystem does not support anonymous O_TMPFILE evidence staging",
+            ) from exc
+        raise
+
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise UnsafeEvidencePathError("staged anonymous descriptor is not a regular file")
+        if before.st_dev != root_info.st_dev:
+            raise UnsafeEvidencePathError("staged anonymous descriptor device mismatch")
+        if before.st_nlink != 0:
+            raise UnsafeEvidencePathError("staged anonymous descriptor must be unlinked")
+
+        view = memoryview(data).cast("B")
+        expected_size = len(view)
+        _write_all_fd(fd, view)
+        os.lseek(fd, 0, os.SEEK_SET)
+
+        after = os.fstat(fd)
+        if (
+            not stat.S_ISREG(after.st_mode)
+            or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+            or after.st_size != expected_size
+            or after.st_nlink != 0
+        ):
+            raise UnsafeEvidencePathError("staged anonymous file identity verification failed")
+        return StagedFile(
+            fd=fd,
+            st_dev=after.st_dev,
+            st_ino=after.st_ino,
+            st_size=after.st_size,
+        )
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
+
+
+@contextmanager
+def open_anonymous_evidence_file(
+    root_fd: int,
+    data: bytes | bytearray | memoryview,
+    *,
+    mode: int = 0o600,
+) -> Iterator[StagedFile]:
+    """Context manager creating and owning an anonymous ``O_TMPFILE`` staged file."""
+    staged = stage_anonymous_file(root_fd, data, mode=mode)
+    try:
+        yield staged
+    finally:
+        _close_fds_quietly([staged.fd])
+
+
+def verified_proc_fd_path(staged: StagedFile, *, require_unlinked: bool = False) -> str:
+    """Return ``/proc/self/fd/<fd>`` after verifying it resolves to ``staged``."""
+    if not anonymous_staging_supported():
+        raise OSError(
+            errno.ENOTSUP,
+            "verified /proc/self/fd access is not supported on this platform",
+        )
+    if staged.fd < 0:
+        raise OSError(errno.EBADF, "staged descriptor is closed")
+    expected = (staged.st_dev, staged.st_ino)
+    fd_stat = os.fstat(staged.fd)
+    if (
+        not stat.S_ISREG(fd_stat.st_mode)
+        or (fd_stat.st_dev, fd_stat.st_ino) != expected
+        or fd_stat.st_size != staged.st_size
+        or (require_unlinked and fd_stat.st_nlink != 0)
+    ):
+        raise UnsafeEvidencePathError("staged file descriptor identity mismatch")
+
+    proc_path = f"/proc/self/fd/{staged.fd}"
+    link_stat = os.stat(proc_path, follow_symlinks=True)
+    if (
+        not stat.S_ISREG(link_stat.st_mode)
+        or (link_stat.st_dev, link_stat.st_ino) != expected
+        or link_stat.st_size != staged.st_size
+        or (require_unlinked and link_stat.st_nlink != 0)
+    ):
+        raise UnsafeEvidencePathError("procfs descriptor link identity mismatch")
+    return proc_path
+
+
+def publish_files_at(
+    *,
+    root_fd: int,
+    run_name: str,
+    files: Mapping[str, StagedFile],
+    dir_mode: int = 0o750,
+) -> PublishedEvidence:
+    """Publish staged anonymous files relative to pinned ``root_fd`` via ``os.link``.
+
+    Borrows ``root_fd`` and every ``StagedFile.fd`` (never closes them) so the
+    caller's ``ExitStack`` retains ownership through transaction completion or
+    retries prior to linking. (Once an ``O_TMPFILE`` inode is linked and later
+    unlinked, Linux permanently rejects re-linking it with ``ENOENT``; retries
+    after rollback must re-stage fresh anonymous files.) Links via
+    ``os.link('/proc/self/fd/N', dst, dst_dir_fd=..., follow_symlinks=True)``
+    which fails with ``FileExistsError`` rather than overwriting any existing
+    entry (including dangling symlinks).
+
+    Returns a :class:`PublishedEvidence` handle owning only the retained
+    destination directory descriptors. On partial failure or ``BaseException``,
+    rolls back only already-verified entries published by this call in LIFO
+    order, closes every destination descriptor opened by this call, and
+    re-raises. Fails closed with ``OSError(errno.ENOTSUP, ...)`` on unsupported
+    platforms without any fallback.
+    """
+    if not anonymous_staging_supported():
+        raise OSError(
+            errno.ENOTSUP,
+            "secure descriptor-relative anonymous evidence publication is not supported on this platform",
         )
     _validate_single_entry_name(run_name, "run directory")
+    if root_fd < 0:
+        raise OSError(errno.EBADF, "pinned root descriptor is invalid")
+    root_info = os.fstat(root_fd)
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise UnsafeEvidencePathError("pinned root descriptor is not a directory")
     if not files:
         return PublishedEvidence([], [])
 
-    staging_abs = _unnormalized_absolute(staging_dir)
-    planned: list[tuple[tuple[str, ...], str, str]] = []
-    for relative, source in files.items():
+    planned: list[tuple[tuple[str, ...], str, StagedFile]] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    for relative, staged in files.items():
         parts = validate_relative_evidence_path(relative)
-        source_abs = _unnormalized_absolute(source)
-        if source_abs.parent != staging_abs:
-            raise UnsafeEvidencePathError("staged source file must reside inside staging directory")
-        src_name = _validate_single_entry_name(source_abs.name, "source file")
-        planned.append((parts[:-1], parts[-1], src_name))
+        if not isinstance(staged, StagedFile):
+            raise UnsafeEvidencePathError("staged evidence entry must be a StagedFile")
+        verified_proc_fd_path(staged, require_unlinked=True)
+        identity = (staged.st_dev, staged.st_ino)
+        if staged.st_dev != root_info.st_dev:
+            raise UnsafeEvidencePathError("staged evidence file device does not match pinned root")
+        if identity in seen_inodes:
+            raise UnsafeEvidencePathError("duplicate staged evidence inode in publication request")
+        seen_inodes.add(identity)
+        planned.append((parts[:-1], parts[-1], staged))
 
-    root_fd = open_dir_nofollow(root_dir, create=True, mode=dir_mode)
-    target_fd = -1
-    src_dir_fd = -1
+    target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
     dst_dir_fds: dict[tuple[str, ...], int] = {}
     entries: list[PublishedEntry] = []
     try:
-        target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
-        os.close(root_fd)
-        root_fd = -1
-        src_dir_fd = open_dir_nofollow(staging_abs, create=False)
-
-        for parent_parts, dst_name, src_name in planned:
+        for parent_parts, dst_name, staged in planned:
             dst_dir_fd = _ensure_dst_dir_fd(target_fd, parent_parts, dst_dir_fds, mode=dir_mode)
-            src_fd = os.open(
-                src_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_dir_fd
-            )
+            proc_path = verified_proc_fd_path(staged, require_unlinked=True)
+            expected = (staged.st_dev, staged.st_ino)
             try:
-                src_stat = os.fstat(src_fd)
-            finally:
-                os.close(src_fd)
-            if not stat.S_ISREG(src_stat.st_mode):
-                raise UnsafeEvidencePathError("staged source entry must be a regular file")
-            expected = (src_stat.st_dev, src_stat.st_ino)
-            try:
-                os.replace(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+                os.link(proc_path, dst_name, dst_dir_fd=dst_dir_fd, follow_symlinks=True)
             except NotImplementedError as exc:
                 raise OSError(
-                    errno.ENOTSUP, "descriptor-relative replace is unavailable"
+                    errno.ENOTSUP, "descriptor-relative link is unavailable"
                 ) from exc
-            dst_stat = os.lstat(dst_name, dir_fd=dst_dir_fd)
+            dst_stat = _lstat_at(dst_name, dst_dir_fd)
             if (
                 not stat.S_ISREG(dst_stat.st_mode)
                 or (dst_stat.st_dev, dst_stat.st_ino) != expected
+                or dst_stat.st_size != staged.st_size
             ):
-                raise OSError(errno.ELOOP, "published file identity changed during rename")
+                raise OSError(errno.ELOOP, "published file identity changed during link")
             entries.append(
                 PublishedEntry(
                     dir_fd=dst_dir_fd,
@@ -820,11 +1069,14 @@ def publish_files_relative(
                     partial_handle.rollback()
                 except OSError:
                     logger.exception("failed to roll back partial evidence publication")
+                finally:
+                    partial_handle.close()
         finally:
-            _close_fds_quietly([root_fd, target_fd, src_dir_fd, *dst_dir_fds.values()])
+            _close_fds_quietly([target_fd, *dst_dir_fds.values()])
         raise
 
     # Retain only destination directory descriptors referenced by published entries.
+    # root_fd and staged.fd are borrowed and remain owned by the caller.
     retained_set = {entry.dir_fd for entry in entries}
     retained_fds = [fd for fd in dst_dir_fds.values() if fd in retained_set]
     unused_fds = [fd for fd in dst_dir_fds.values() if fd not in retained_set]
@@ -832,7 +1084,6 @@ def publish_files_relative(
         retained_fds.append(target_fd)
     else:
         unused_fds.append(target_fd)
-    unused_fds.extend([root_fd, src_dir_fd])
     _close_fds_quietly(unused_fds)
     return PublishedEvidence(entries, retained_fds)
 
@@ -843,13 +1094,18 @@ __all__ = [
     "PrivateMediaResponse",
     "PublishedEntry",
     "PublishedEvidence",
+    "StagedFile",
     "UnsafeEvidencePathError",
+    "anonymous_staging_supported",
+    "open_anonymous_evidence_file",
     "open_confined_regular_file",
     "open_dir_nofollow",
     "open_media_file",
     "open_or_create_subdir_nofollow",
     "posix_dir_fd_supported",
-    "publish_files_relative",
+    "publish_files_at",
+    "stage_anonymous_file",
     "validate_relative_evidence_path",
     "validate_unnormalized_root",
+    "verified_proc_fd_path",
 ]
