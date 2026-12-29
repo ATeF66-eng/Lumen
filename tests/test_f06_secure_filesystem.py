@@ -523,7 +523,7 @@ def test_stage_anonymous_file_has_no_names_and_handles_short_eintr_zero_writes(
     real_write = os.write
 
     def spy_open(path, flags, mode=0o777, *args, **kwargs):
-        if flags & os.O_TMPFILE:
+        if (flags & os.O_TMPFILE) == os.O_TMPFILE:
             seen_flags.append((path, flags, mode))
         return real_open(path, flags, mode, *args, **kwargs)
 
@@ -573,8 +573,12 @@ def test_stage_anonymous_file_handles_unsupported_filesystem_fail_closed(
     real_open = os.open
     try:
         for err in (errno.EOPNOTSUPP, errno.EINVAL, errno.EISDIR):
+            hits = 0
+
             def fail_tmpfile(path, flags, mode=0o777, *args, _err=err, **kwargs):
-                if flags & os.O_TMPFILE:
+                nonlocal hits
+                if (flags & os.O_TMPFILE) == os.O_TMPFILE:
+                    hits += 1
                     raise OSError(_err, "O_TMPFILE unsupported")
                 return real_open(path, flags, mode, *args, **kwargs)
 
@@ -583,6 +587,7 @@ def test_stage_anonymous_file_handles_unsupported_filesystem_fail_closed(
                 with pytest.raises(OSError) as exc_info:
                     stage_anonymous_file(root_fd, b"payload")
                 assert exc_info.value.errno == errno.ENOTSUP
+            assert hits == 1
             assert list(root_dir.iterdir()) == []
     finally:
         os.close(root_fd)

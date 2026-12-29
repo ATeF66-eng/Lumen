@@ -288,9 +288,11 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert response.json() == {"detail": "invalid live event or evidence content"}
 
     real_open = os.open
+    tmpfile_hits: list[object] = []
 
     def fail_tmpfile_open(path, flags, *args, **kwargs):
-        if flags & os.O_TMPFILE:
+        if (flags & os.O_TMPFILE) == os.O_TMPFILE:
+            tmpfile_hits.append(path)
             raise PermissionError("sentinel_directory")
         return real_open(path, flags, *args, **kwargs)
 
@@ -307,6 +309,7 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert repository.get_event(event_id) is None
         assert not (settings.output_dir / run_id / clip).exists()
         assert not list(settings.output_dir.glob(".live-*"))
+    assert tmpfile_hits == ["."]
 
     def fail(event, output_dir, key_id, digest, publish):
         from lumen.storage.secure_files import PublishedEvidence
@@ -782,15 +785,11 @@ def test_live_api_persist_event_fd_ownership_across_failures_and_retries(
     raw_payload2 = bytearray(__import__("json").dumps(payload2).encode())
 
     def cancel_after_publish(evt, out_dir, key_id, digest, publish):
-        handle = secure_files.PublishedEvidence([], [])
-        try:
-            publish(handle)
+        def wrapped(publication):
+            publish(publication)
             raise KeyboardInterrupt("simulated cancel")
-        except BaseException:
-            handle.rollback()
-            raise
-        finally:
-            handle.close()
+
+        return real_append(evt, out_dir, key_id, digest, wrapped)
 
     request_stub = SimpleNamespace(app=client.app)
     with monkeypatch.context() as patch:
@@ -800,6 +799,7 @@ def test_live_api_persist_event_fd_ownership_across_failures_and_retries(
                 request_stub, media_dir / run_id, raw_payload2,
                 next(iter(client.app.state.settings.live_worker_camera_keys)), "cam01",
             )
+    assert repository.get_event(event2_id) is None
     assert not (media_dir / run_id / clip2).exists()
     assert len(tracked_open) == 0
 
