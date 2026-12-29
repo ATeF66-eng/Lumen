@@ -1378,8 +1378,47 @@ def test_append_live_event_reconciliation_conflict_and_lookup_failure(
         finally:
             os.close(root_fd)
     assert tx_calls == [False, True]
-    assert (run_dir / f"clips/evt_{run_id}_0001.mp4").read_bytes() == b"KEEP-ON-LOOKUP-ERR"
+    preserved_clip = run_dir / f"clips/evt_{run_id}_0001.mp4"
+    assert preserved_clip.read_bytes() == b"KEEP-ON-LOOKUP-ERR"
+    preserved_stat = preserved_clip.stat()
     assert len(opened) == 0
+
+    # 1b. Once DB recovers with receipt still absent, retry safely borrows the
+    #     matching preserved file (same inode, never deleted/altered) and commits.
+    root_fd = open_dir_nofollow(outputs, create=False)
+    try:
+        with open_anonymous_evidence_file(root_fd, b"KEEP-ON-LOOKUP-ERR") as staged:
+            assert repository.append_live_event(
+                event,
+                run_dir,
+                "camera-key",
+                "digest-1",
+                lambda publication: publish_files_at(
+                    root_fd=root_fd,
+                    run_name=run_dir.name,
+                    files={f"clips/evt_{run_id}_0001.mp4": staged},
+                    publication=publication,
+                    allow_reuse_identical=True,
+                ),
+            )
+    finally:
+        os.close(root_fd)
+    assert repository.get_event(event.event_id) is not None
+    after_stat = preserved_clip.stat()
+    assert (after_stat.st_dev, after_stat.st_ino) == (preserved_stat.st_dev, preserved_stat.st_ino)
+    assert preserved_clip.read_bytes() == b"KEEP-ON-LOOKUP-ERR"
+    assert len(opened) == 0
+
+    # 1c. Subsequent retry is idempotent and never calls publish_evidence.
+    called = False
+
+    def should_not_publish(pub: PublishedEvidence) -> PublishedEvidence:
+        nonlocal called
+        called = True
+        return pub
+
+    assert repository.append_live_event(event, run_dir, "camera-key", "digest-1", should_not_publish)
+    assert not called
 
     # 2. Existing receipt with conflicting digest/run_id preserves published evidence.
     event2_id = f"evt_{run_id}_0002"
@@ -1427,6 +1466,224 @@ def test_append_live_event_reconciliation_conflict_and_lookup_failure(
             os.close(root_fd)
     assert tx_calls == [False, True]
     assert (run_dir / clip2).read_bytes() == b"KEEP-ON-CONFLICT"
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
+def test_publish_files_at_reuse_identical_security_and_partial_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    clips_dir = root_dir / "live_reuse" / "clips"
+    clips_dir.mkdir(parents=True)
+
+    payload = b"A" * 70000 + b"TAIL-BYTES"
+    good = clips_dir / "good.mp4"
+    good.write_bytes(payload)
+    os.chmod(good, 0o600)
+    good_stat = good.stat()
+
+    opened, _ = _track_fds(monkeypatch)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        # 1. Standalone default (allow_reuse_identical=False) still rejects EEXIST.
+        with (
+            open_anonymous_evidence_file(root_fd, payload) as staged,
+            pytest.raises(FileExistsError),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_reuse",
+                files={"clips/good.mp4": staged},
+            )
+
+        # 2. allow_reuse_identical=True without caller-owned publication fails closed.
+        with (
+            open_anonymous_evidence_file(root_fd, payload) as staged,
+            pytest.raises(UnsafeEvidencePathError),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_reuse",
+                files={"clips/good.mp4": staged},
+                allow_reuse_identical=True,
+            )
+
+        # 3. Matching multi-chunk file is borrowed (NOT enrolled in rollback),
+        #    while a newly linked second file IS rolled back on partial failure.
+        real_link = os.link
+        link_calls = 0
+
+        def fail_third_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+            nonlocal link_calls
+            link_calls += 1
+            if link_calls == 3:
+                raise OSError(errno.ENOSPC, "disk full on third entry")
+            return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(secure_files.os, "link", fail_third_link)
+            pub = PublishedEvidence([], [])
+            try:
+                with (
+                    open_anonymous_evidence_file(root_fd, payload) as s_good,
+                    open_anonymous_evidence_file(root_fd, b"NEW-FRAME") as s_new,
+                    open_anonymous_evidence_file(root_fd, b"THIRD-FAIL") as s_third,
+                    pytest.raises(OSError, match="disk full on third entry"),
+                ):
+                    publish_files_at(
+                        root_fd=root_fd,
+                        run_name="live_reuse",
+                        files={
+                            "clips/good.mp4": s_good,
+                            "keyframes/new_start.jpg": s_new,
+                            "keyframes/new_end.jpg": s_third,
+                        },
+                        publication=pub,
+                        allow_reuse_identical=True,
+                    )
+                assert [entry.name for entry in pub.entries] == ["new_start.jpg", "new_end.jpg"]
+                pub.rollback()
+            finally:
+                pub.close()
+
+        # Borrowed file is untouched (same inode & bytes); newly linked file removed.
+        after_good = good.stat()
+        assert (after_good.st_dev, after_good.st_ino) == (good_stat.st_dev, good_stat.st_ino)
+        assert good.read_bytes() == payload
+        assert not (root_dir / "live_reuse" / "keyframes" / "new_start.jpg").exists()
+
+        # 4. Reject symlink, dangling symlink, FIFO, hardlink, unsafe modes,
+        #    different bytes (in 2nd chunk), different size, foreign UID, and
+        #    metadata change during verification.
+        target_outside = tmp_path / "outside.mp4"
+        target_outside.write_bytes(payload)
+        os.chmod(target_outside, 0o600)
+
+        bad_cases: list[tuple[str, bytes]] = []
+
+        sym = clips_dir / "sym.mp4"
+        sym.symlink_to(target_outside)
+        bad_cases.append(("clips/sym.mp4", payload))
+
+        dangling = clips_dir / "dangling.mp4"
+        dangling.symlink_to(tmp_path / "missing.mp4")
+        bad_cases.append(("clips/dangling.mp4", payload))
+
+        fifo = clips_dir / "fifo.mp4"
+        os.mkfifo(fifo)
+        bad_cases.append(("clips/fifo.mp4", payload))
+
+        hl_src = tmp_path / "hl_src.mp4"
+        hl_src.write_bytes(payload)
+        os.chmod(hl_src, 0o600)
+        hl_dst = clips_dir / "hardlink.mp4"
+        os.link(hl_src, hl_dst)
+        bad_cases.append(("clips/hardlink.mp4", payload))
+
+        for bad_mode in (0o644, 0o640, 0o700, 0o4600):
+            m_path = clips_dir / f"mode_{bad_mode:o}.mp4"
+            m_path.write_bytes(payload)
+            os.chmod(m_path, bad_mode)
+            bad_cases.append((f"clips/mode_{bad_mode:o}.mp4", payload))
+
+        diff_second_chunk = clips_dir / "diff_chunk.mp4"
+        diff_second_chunk.write_bytes(b"A" * 70000 + b"TAIL-BYTEX")
+        os.chmod(diff_second_chunk, 0o600)
+        bad_cases.append(("clips/diff_chunk.mp4", payload))
+
+        diff_size = clips_dir / "diff_size.mp4"
+        diff_size.write_bytes(payload + b"!")
+        os.chmod(diff_size, 0o600)
+        bad_cases.append(("clips/diff_size.mp4", payload))
+
+        for rel, data in bad_cases:
+            pub = PublishedEvidence([], [])
+            try:
+                with (
+                    open_anonymous_evidence_file(root_fd, data) as s_bad,
+                    pytest.raises(FileExistsError),
+                ):
+                    publish_files_at(
+                        root_fd=root_fd,
+                        run_name="live_reuse",
+                        files={rel: s_bad},
+                        publication=pub,
+                        allow_reuse_identical=True,
+                    )
+                assert pub.entries == ()
+            finally:
+                pub.close()
+
+        # Foreign UID rejected.
+        with monkeypatch.context() as patch:
+            patch.setattr(secure_files.os, "geteuid", lambda: os.getuid() + 1)
+            pub = PublishedEvidence([], [])
+            try:
+                with (
+                    open_anonymous_evidence_file(root_fd, payload) as s_uid,
+                    pytest.raises(FileExistsError),
+                ):
+                    publish_files_at(
+                        root_fd=root_fd,
+                        run_name="live_reuse",
+                        files={"clips/good.mp4": s_uid},
+                        publication=pub,
+                        allow_reuse_identical=True,
+                    )
+            finally:
+                pub.close()
+
+        # Metadata mutation between initial check and post-read recheck rejected.
+        real_lstat_at = secure_files._lstat_at
+        lstat_calls = 0
+
+        def mutated_recheck(name: str, dir_fd: int) -> os.stat_result:
+            nonlocal lstat_calls
+            info = real_lstat_at(name, dir_fd)
+            if name == "good.mp4":
+                lstat_calls += 1
+                if lstat_calls == 2:
+                    return os.stat_result((
+                        info.st_mode,
+                        info.st_ino,
+                        info.st_dev,
+                        info.st_nlink,
+                        info.st_uid,
+                        info.st_gid,
+                        info.st_size,
+                        info.st_atime,
+                        info.st_mtime + 1,
+                        info.st_ctime,
+                    ))
+            return info
+
+        with monkeypatch.context() as patch:
+            patch.setattr(secure_files, "_lstat_at", mutated_recheck)
+            pub = PublishedEvidence([], [])
+            try:
+                with (
+                    open_anonymous_evidence_file(root_fd, payload) as s_mut,
+                    pytest.raises(FileExistsError),
+                ):
+                    publish_files_at(
+                        root_fd=root_fd,
+                        run_name="live_reuse",
+                        files={"clips/good.mp4": s_mut},
+                        publication=pub,
+                        allow_reuse_identical=True,
+                    )
+            finally:
+                pub.close()
+
+        # Every rejected entry remains intact and untouched.
+        assert good.read_bytes() == payload
+        assert sym.is_symlink()
+        assert dangling.is_symlink()
+        assert hl_dst.stat().st_nlink == 2
+        assert target_outside.read_bytes() == payload
+    finally:
+        os.close(root_fd)
     assert len(opened) == 0
 
 

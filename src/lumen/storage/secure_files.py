@@ -25,11 +25,22 @@ Threat model:
   paths identify the registered run row, while filesystem operations derive
   authority exclusively from pinned directory descriptors walked with
   ``O_DIRECTORY | O_NOFOLLOW``.
-* Defends against symlink/ancestor redirection, parent directory swap TOCTOU,
-  staging directory/file pre-creation or swap races (anonymous ``O_TMPFILE``
-  inodes have no directory entry or name until linked), destination overwrite
-  or dangling-symlink clobbering (``linkat`` never overwrites and fails with
-  ``EEXIST``), FIFO blocking (``O_NONBLOCK`` on opens), and raw-upload escape.
+* Borrowed recovery on ``EEXIST`` (opt-in ``allow_reuse_identical=True`` with a
+  caller-owned ``publication`` handle only, used by live ingestion under
+  ``Repository.append_live_event``'s serialized write transaction after
+  confirming no receipt exists): strictly opens the existing entry inside the
+  pinned destination ``dir_fd`` with ``O_RDONLY | O_NOFOLLOW | O_NONBLOCK``,
+  verifies regular file, matching device, effective UID, exact mode ``0o600``,
+  ``st_nlink == 1``, exact size (bounded by ``_BORROW_MAX_BYTES``), and
+  chunk-by-chunk ``os.pread`` byte equality against the freshly validated
+  anonymous ``O_TMPFILE`` descriptor, then re-checks ``(st_dev, st_ino,
+  st_mode, st_nlink, st_size, st_mtime_ns, st_ctime_ns)`` on both ``fstat``
+  and ``_lstat_at``. Never modifies, deletes, or enrolls a borrowed entry for
+  rollback. Standalone default (``allow_reuse_identical=False``) always
+  rejects ``EEXIST``. Residual POSIX limit: as with ``stat``/``unlink`` on
+  rollback, a same-UID local attacker with write access inside the pinned
+  destination directory could theoretically replace the entry after the final
+  re-check.
 
 Descriptor ownership:
 * ``lumen.api.live._persist_event`` owns ``root_fd`` and every staged source
@@ -116,6 +127,7 @@ API_PRIVATE_MEDIA_HEADERS: dict[str, str] = {
 }
 
 _CHUNK_SIZE = 65536
+_BORROW_MAX_BYTES = 32 * 1024 * 1024
 _HAS_FILE_RESPONSE_OPEN_HOOK = hasattr(FileResponse, "_open_file")
 
 
@@ -1052,6 +1064,131 @@ def verified_proc_fd_path(staged: StagedFile, *, require_unlinked: bool = False)
     return proc_path
 
 
+def _pread_all(fd: int, offset: int, length: int) -> bytes:
+    """Read up to ``length`` bytes at ``offset`` via ``os.pread``, retrying EINTR."""
+    while True:
+        try:
+            return os.pread(fd, length, offset)
+        except InterruptedError:
+            continue
+        except OSError as exc:
+            if exc.errno == errno.EINTR:
+                continue
+            raise
+
+
+def _verify_existing_stat(
+    info: os.stat_result,
+    *,
+    expected_dev: int,
+    expected_uid: int,
+    expected_size: int,
+    expected_mode: int = 0o600,
+) -> bool:
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_dev == expected_dev
+        and info.st_uid == expected_uid
+        and stat.S_IMODE(info.st_mode) == expected_mode
+        and info.st_nlink == 1
+        and info.st_size == expected_size
+    )
+
+
+def _matches_existing_evidence_file(
+    dst_dir_fd: int,
+    dst_name: str,
+    staged: StagedFile,
+) -> bool:
+    """Safely verify an existing entry inside ``dst_dir_fd`` matches ``staged``.
+
+    Never modifies or unlinks the existing entry. Returns ``False`` on any
+    mismatch, unsafe metadata, symlink/FIFO/hardlink, mutation during read, or
+    ``OSError``.
+    """
+    _validate_single_entry_name(dst_name, "file")
+    if staged.st_size < 0 or staged.st_size > _BORROW_MAX_BYTES:
+        return False
+    expected_dev = staged.st_dev
+    expected_size = staged.st_size
+    expected_uid = os.geteuid()
+    existing_fd = -1
+    try:
+        verified_proc_fd_path(staged, require_unlinked=True)
+        existing_fd = os.open(
+            dst_name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=dst_dir_fd,
+        )
+        before = os.fstat(existing_fd)
+        if (
+            not _verify_existing_stat(
+                before,
+                expected_dev=expected_dev,
+                expected_uid=expected_uid,
+                expected_size=expected_size,
+            )
+            or (before.st_dev, before.st_ino) == (staged.st_dev, staged.st_ino)
+        ):
+            return False
+        before_name = _lstat_at(dst_name, dst_dir_fd)
+        if (
+            not _verify_existing_stat(
+                before_name,
+                expected_dev=expected_dev,
+                expected_uid=expected_uid,
+                expected_size=expected_size,
+            )
+            or (before_name.st_dev, before_name.st_ino) != (before.st_dev, before.st_ino)
+        ):
+            return False
+
+        offset = 0
+        while offset < expected_size:
+            want = min(_CHUNK_SIZE, expected_size - offset)
+            existing_chunk = _pread_all(existing_fd, offset, want)
+            staged_chunk = _pread_all(staged.fd, offset, want)
+            if not existing_chunk or not staged_chunk or existing_chunk != staged_chunk:
+                return False
+            offset += len(existing_chunk)
+        if _pread_all(existing_fd, expected_size, 1) or _pread_all(staged.fd, expected_size, 1):
+            return False
+
+        after = os.fstat(existing_fd)
+        if (
+            not _verify_existing_stat(
+                after,
+                expected_dev=expected_dev,
+                expected_uid=expected_uid,
+                expected_size=expected_size,
+            )
+            or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+            or after.st_mtime_ns != before.st_mtime_ns
+            or after.st_ctime_ns != before.st_ctime_ns
+        ):
+            return False
+        after_name = _lstat_at(dst_name, dst_dir_fd)
+        if (
+            not _verify_existing_stat(
+                after_name,
+                expected_dev=expected_dev,
+                expected_uid=expected_uid,
+                expected_size=expected_size,
+            )
+            or (after_name.st_dev, after_name.st_ino) != (before.st_dev, before.st_ino)
+            or after_name.st_mtime_ns != before.st_mtime_ns
+            or after_name.st_ctime_ns != before.st_ctime_ns
+        ):
+            return False
+        verified_proc_fd_path(staged, require_unlinked=True)
+        return True
+    except (OSError, UnsafeEvidencePathError):
+        return False
+    finally:
+        if existing_fd >= 0:
+            _close_fds_quietly([existing_fd])
+
+
 def publish_files_at(
     *,
     root_fd: int,
@@ -1059,6 +1196,7 @@ def publish_files_at(
     files: Mapping[str, StagedFile],
     dir_mode: int = 0o750,
     publication: PublishedEvidence | None = None,
+    allow_reuse_identical: bool = False,
 ) -> PublishedEvidence:
     """Publish staged anonymous files relative to pinned ``root_fd`` via ``os.link``.
 
@@ -1077,14 +1215,24 @@ def publish_files_at(
     ``close()`` to the caller. If ``publication`` is ``None``, this function
     creates and owns the handle, rolling back only entries published by this
     call in LIFO order and closing every opened destination descriptor on any
-    ``BaseException``. All opened destination directory descriptors are retained
-    until ``PublishedEvidence.close()`` runs. Fails closed with
+    ``BaseException``.
+
+    When ``allow_reuse_identical=True`` (requires a caller-owned ``publication``
+    handle, used only for live recovery after confirming an absent receipt), an
+    ``EEXIST`` entry is safely verified and borrowed without altering, deleting,
+    or enrolling it for rollback. Standalone default (``False``) always rejects
+    ``EEXIST``. All opened destination directory descriptors are retained until
+    ``PublishedEvidence.close()`` runs. Fails closed with
     ``OSError(errno.ENOTSUP, ...)`` on unsupported platforms without any fallback.
     """
     if not anonymous_staging_supported():
         raise OSError(
             errno.ENOTSUP,
             "secure descriptor-relative anonymous evidence publication is not supported on this platform",
+        )
+    if allow_reuse_identical and publication is None:
+        raise UnsafeEvidencePathError(
+            "reusing an existing evidence file requires a caller-owned transaction publication handle"
         )
     if publication is not None:
         if publication.closed:
@@ -1162,7 +1310,12 @@ def publish_files_at(
                 ) from exc
             except FileExistsError:
                 handle._entries.pop()
-                raise
+                if not allow_reuse_identical:
+                    raise
+                if not _matches_existing_evidence_file(dst_dir_fd, dst_name, staged):
+                    raise
+                # Borrow the verified existing file without enrolling it for rollback.
+                continue
             dst_stat = _lstat_at(dst_name, dst_dir_fd)
             if (
                 not stat.S_ISREG(dst_stat.st_mode)

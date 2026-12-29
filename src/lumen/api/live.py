@@ -340,6 +340,7 @@ def _persist_event(
                     files=files,
                     dir_mode=0o750,
                     publication=publication,
+                    allow_reuse_identical=True,
                 )
 
             if not request.app.state.repository.append_live_event(
