@@ -676,11 +676,20 @@ class Repository:
     def finish_live_run(self, manifest: RunManifest, output_dir: Path, key_id: str) -> bool:
         """Finalize a live run in place, preserving its events, clips, and reviews."""
         self._ensure_writable("finish_live_run")
+        from lumen.storage.secure_files import (
+            UnsafeEvidencePathError,
+            normalize_live_output_path,
+        )
+
+        try:
+            expected_output_dir = normalize_live_output_path(output_dir).as_posix()
+        except UnsafeEvidencePathError:
+            return False
         with self._database.write_session() as session:
             row = session.get(RunRow, manifest.run_id)
             live = session.get(LiveRunRow, manifest.run_id)
             if (row is None or live is None or live.key_id != key_id
-                    or row.output_dir != output_dir.as_posix()):
+                    or row.output_dir != expected_output_dir):
                 return False
             previous = RunManifest.model_validate_json(row.manifest_json)
             if previous.status != RunStatus.RUNNING:
@@ -708,6 +717,15 @@ class Repository:
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
+        from lumen.storage.secure_files import (
+            UnsafeEvidencePathError,
+            normalize_live_output_path,
+        )
+
+        try:
+            expected_output_dir = normalize_live_output_path(output_dir).as_posix()
+        except UnsafeEvidencePathError:
+            return False
         publication: PublishedEvidence | None = None
         try:
             with self._database.write_session() as session:
@@ -716,7 +734,7 @@ class Repository:
                 if (run is None or live is None or live.key_id != key_id
                         or run.camera_id != event.camera_id):
                     return False
-                if run.output_dir != output_dir.as_posix():
+                if run.output_dir != expected_output_dir:
                     return False
                 manifest = RunManifest.model_validate_json(run.manifest_json)
                 if event.timestamp_source != manifest.timestamp_source or event.model_info != manifest.models:

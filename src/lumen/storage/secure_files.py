@@ -145,6 +145,21 @@ def _lstat_at(name: str, dir_fd: int) -> os.stat_result:
     return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
 
 
+def normalize_live_output_path(path: Path) -> Path:
+    """Lexically normalize Linux double-leading slashes after rejecting ``..`` traversal.
+
+    Does not touch the filesystem or follow symlinks. Ensures Linux ``//tmp/...``
+    configs match baseline single-slash ``/tmp/...`` DB run identities.
+    """
+    if _has_parent_traversal(path):
+        raise UnsafeEvidencePathError("output directory must not contain '..' traversal")
+    if sys.platform.startswith("linux"):
+        posix = path.as_posix()
+        if posix.startswith("//"):
+            return Path("/" + posix.lstrip("/"))
+    return path
+
+
 def validate_unnormalized_root(raw_root: str | Path) -> Path:
     """Validate an absolute directory path without resolving user-controlled symlinks."""
     raw_str = str(raw_root)
@@ -153,8 +168,7 @@ def validate_unnormalized_root(raw_root: str | Path) -> Path:
     candidate = Path(raw_str)
     if not candidate.is_absolute():
         raise UnsafeEvidencePathError("output directory must be absolute")
-    if _has_parent_traversal(candidate):
-        raise UnsafeEvidencePathError("output directory must not contain '..' traversal")
+    candidate = normalize_live_output_path(candidate)
     if candidate.is_symlink() or _has_symlink_component(candidate):
         raise UnsafeEvidencePathError("output directory or ancestor must not be a symlink")
     return candidate
@@ -814,6 +828,7 @@ def _ensure_dst_dir_fd(
     cache: dict[tuple[str, ...], int],
     *,
     mode: int,
+    owned_fds: list[int] | None = None,
 ) -> int:
     if not parent_parts:
         return target_fd
@@ -828,8 +843,17 @@ def _ensure_dst_dir_fd(
         if existing is not None:
             cur_fd = existing
             continue
-        cur_fd = open_or_create_subdir_nofollow(cur_fd, part, mode=mode)
-        cache[prefix] = cur_fd
+        child_fd = open_or_create_subdir_nofollow(cur_fd, part, mode=mode)
+        try:
+            if owned_fds is not None and child_fd not in owned_fds:
+                owned_fds.append(child_fd)
+            cache[prefix] = child_fd
+        except BaseException:
+            if owned_fds is not None and child_fd in owned_fds:
+                owned_fds.remove(child_fd)
+            _close_fds_quietly([child_fd])
+            raise
+        cur_fd = child_fd
     return cur_fd
 
 
@@ -1032,17 +1056,30 @@ def publish_files_at(
         planned.append((parts[:-1], parts[-1], staged))
 
     target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
+    try:
+        # Create the owning handle before any link so rollback and fd cleanup
+        # remain active continuously through return (no handoff reconstruction).
+        handle = PublishedEvidence([], [target_fd])
+    except BaseException:
+        _close_fds_quietly([target_fd])
+        raise
+
     dst_dir_fds: dict[tuple[str, ...], int] = {}
-    entries: list[PublishedEntry] = []
     try:
         for parent_parts, dst_name, staged in planned:
-            dst_dir_fd = _ensure_dst_dir_fd(target_fd, parent_parts, dst_dir_fds, mode=dir_mode)
+            dst_dir_fd = _ensure_dst_dir_fd(
+                target_fd,
+                parent_parts,
+                dst_dir_fds,
+                mode=dir_mode,
+                owned_fds=handle._owned_dir_fds,
+            )
             proc_path = verified_proc_fd_path(staged, require_unlinked=True)
             expected = (staged.st_dev, staged.st_ino)
             # Pre-register the expected staged identity before os.link so partial
             # rollback cleans up even if a link succeeds and raises immediately
             # (e.g. KeyboardInterrupt) or the post-link _lstat_at raises OSError.
-            entries.append(
+            handle._entries.append(
                 PublishedEntry(
                     dir_fd=dst_dir_fd,
                     name=dst_name,
@@ -1054,12 +1091,12 @@ def publish_files_at(
             try:
                 os.link(proc_path, dst_name, dst_dir_fd=dst_dir_fd, follow_symlinks=True)
             except NotImplementedError as exc:
-                entries.pop()
+                handle._entries.pop()
                 raise OSError(
                     errno.ENOTSUP, "descriptor-relative link is unavailable"
                 ) from exc
             except FileExistsError:
-                entries.pop()
+                handle._entries.pop()
                 raise
             dst_stat = _lstat_at(dst_name, dst_dir_fd)
             if (
@@ -1067,33 +1104,28 @@ def publish_files_at(
                 or (dst_stat.st_dev, dst_stat.st_ino) != expected
                 or dst_stat.st_size != staged.st_size
             ):
-                entries.pop()
+                handle._entries.pop()
                 raise OSError(errno.ELOOP, "published file identity changed during link")
+
+        # Close unused destination directory descriptors while handle remains
+        # responsible for rollback and all remaining owned descriptors.
+        retained_set = {entry.dir_fd for entry in handle._entries}
+        for fd in list(handle._owned_dir_fds):
+            if fd not in retained_set:
+                with suppress(OSError):
+                    os.close(fd)
+                handle._owned_dir_fds.remove(fd)
+        return handle
     except BaseException:
         try:
-            if entries:
-                partial_handle = PublishedEvidence(entries, [])
+            if handle._entries:
                 try:
-                    partial_handle.rollback()
+                    handle.rollback()
                 except OSError:
                     logger.exception("failed to roll back partial evidence publication")
-                finally:
-                    partial_handle.close()
         finally:
-            _close_fds_quietly([target_fd, *dst_dir_fds.values()])
+            handle.close()
         raise
-
-    # Retain only destination directory descriptors referenced by published entries.
-    # root_fd and staged.fd are borrowed and remain owned by the caller.
-    retained_set = {entry.dir_fd for entry in entries}
-    retained_fds = [fd for fd in dst_dir_fds.values() if fd in retained_set]
-    unused_fds = [fd for fd in dst_dir_fds.values() if fd not in retained_set]
-    if target_fd in retained_set:
-        retained_fds.append(target_fd)
-    else:
-        unused_fds.append(target_fd)
-    _close_fds_quietly(unused_fds)
-    return PublishedEvidence(entries, retained_fds)
 
 
 __all__ = [
@@ -1105,6 +1137,7 @@ __all__ = [
     "StagedFile",
     "UnsafeEvidencePathError",
     "anonymous_staging_supported",
+    "normalize_live_output_path",
     "open_anonymous_evidence_file",
     "open_confined_regular_file",
     "open_dir_nofollow",

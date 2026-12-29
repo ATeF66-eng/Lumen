@@ -58,6 +58,13 @@ pytestmark = pytest.mark.skipif(
     reason="POSIX dir_fd and O_NOFOLLOW regression tests require POSIX",
 )
 
+# Gate only real Linux O_TMPFILE execution on OS capability (not on our own
+# detection helper) so CI detection regressions on Linux fail loudly.
+_requires_anonymous_staging = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not hasattr(os, "O_TMPFILE"),
+    reason="anonymous O_TMPFILE staging requires Linux with O_TMPFILE",
+)
+
 
 def _api_client(
     repository: Repository,
@@ -503,6 +510,7 @@ def test_open_dir_nofollow_linux_ignores_mutable_tempdir_symlink(
         os.close(fd)
 
 
+@_requires_anonymous_staging
 def test_stage_anonymous_file_has_no_names_and_handles_short_eintr_zero_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -555,6 +563,7 @@ def test_stage_anonymous_file_has_no_names_and_handles_short_eintr_zero_writes(
         os.close(root_fd)
 
 
+@_requires_anonymous_staging
 def test_stage_anonymous_file_handles_unsupported_filesystem_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -579,6 +588,7 @@ def test_stage_anonymous_file_handles_unsupported_filesystem_fail_closed(
         os.close(root_fd)
 
 
+@_requires_anonymous_staging
 def test_publish_files_at_pins_dir_fd_against_directory_and_root_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -648,6 +658,7 @@ def test_publish_files_at_pins_dir_fd_against_directory_and_root_swap(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_publish_files_at_never_overwrites_existing_or_dangling_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -675,6 +686,7 @@ def test_publish_files_at_never_overwrites_existing_or_dangling_symlink(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_rollback_skips_substituted_file_and_closes_all_fds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -715,6 +727,7 @@ def test_rollback_skips_substituted_file_and_closes_all_fds(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_partial_publish_failure_lifo_rollback_and_base_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -776,6 +789,7 @@ def test_partial_publish_failure_lifo_rollback_and_base_exception(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_partial_publish_identity_mismatch_never_unlinks_substitution(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -814,6 +828,7 @@ def test_partial_publish_identity_mismatch_never_unlinks_substitution(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_partial_publish_post_link_lstat_eio_rolls_back_orphan_and_allows_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -875,6 +890,7 @@ def test_partial_publish_post_link_lstat_eio_rolls_back_orphan_and_allows_retry(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_partial_publish_link_succeeds_then_raises_base_exception_rolls_back_lifo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -920,6 +936,109 @@ def test_partial_publish_link_succeeds_then_raises_base_exception_rolls_back_lif
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
+def test_partial_publish_handoff_unused_fd_close_cancellation_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    real_open = os.open
+    real_close = os.close
+    real_unlink = os.unlink
+    opened: set[int] = set()
+    close_calls: dict[int, int] = {}
+    unlink_order: list[str] = []
+    target_fd_box: list[int] = []
+    interrupted = False
+
+    def spy_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.add(fd)
+        return fd
+
+    def spy_close(fd):
+        nonlocal interrupted
+        close_calls[fd] = close_calls.get(fd, 0) + 1
+        if not interrupted and target_fd_box and fd == target_fd_box[0]:
+            interrupted = True
+            raise KeyboardInterrupt("handoff cancel while closing unused target_fd")
+        opened.discard(fd)
+        return real_close(fd)
+
+    def spy_unlink(path, *, dir_fd=None):
+        unlink_order.append(str(path))
+        return real_unlink(path, dir_fd=dir_fd)
+
+    real_open_subdir = secure_files.open_or_create_subdir_nofollow
+
+    def capture_target_fd(parent_fd: int, name: str, *, mode: int = 0o750) -> int:
+        fd = real_open_subdir(parent_fd, name, mode=mode)
+        if name == "live_handoff":
+            target_fd_box.append(fd)
+        return fd
+
+    monkeypatch.setattr(secure_files.os, "open", spy_open)
+    monkeypatch.setattr(secure_files.os, "close", spy_close)
+    monkeypatch.setattr(secure_files.os, "unlink", spy_unlink)
+    monkeypatch.setattr(secure_files, "open_or_create_subdir_nofollow", capture_target_fd)
+
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+            open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame,
+            pytest.raises(KeyboardInterrupt, match="handoff cancel while closing unused target_fd"),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_handoff",
+                files={"clips/evt-1.mp4": clip, "a/b/evt-1_start.jpg": frame},
+            )
+    finally:
+        os.close(root_fd)
+
+    assert interrupted
+    assert unlink_order == ["evt-1_start.jpg", "evt-1.mp4"]
+    assert not (root_dir / "live_handoff" / "clips" / "evt-1.mp4").exists()
+    assert not (root_dir / "live_handoff" / "a" / "b" / "evt-1_start.jpg").exists()
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
+def test_partial_publish_constructor_error_closes_target_fd_without_reconstructing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    opened, _ = _track_fds(monkeypatch)
+    ctor_calls = 0
+
+    def fail_ctor(*args, **kwargs):
+        nonlocal ctor_calls
+        ctor_calls += 1
+        raise KeyboardInterrupt("constructor cancelled")
+
+    monkeypatch.setattr(secure_files, "PublishedEvidence", fail_ctor)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+            pytest.raises(KeyboardInterrupt, match="constructor cancelled"),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_ctor",
+                files={"clips/evt-1.mp4": clip},
+            )
+    finally:
+        os.close(root_fd)
+
+    assert ctor_calls == 1
+    assert not (root_dir / "live_ctor" / "clips" / "evt-1.mp4").exists()
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
 def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency(
     repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1065,28 +1184,25 @@ def test_publish_files_at_fails_closed_without_dir_fd_support(
 ) -> None:
     root_dir = tmp_path / "outputs"
     root_dir.mkdir()
-    root_fd = open_dir_nofollow(root_dir, create=False)
-    try:
-        with open_anonymous_evidence_file(root_fd, b"CLIP") as staged:
-            monkeypatch.setattr(secure_files, "posix_dir_fd_supported", lambda: False)
-            with pytest.raises(OSError) as exc_info:
-                publish_files_at(
-                    root_fd=root_fd,
-                    run_name="live_004",
-                    files={"clips/evt-1.mp4": staged},
-                )
-            assert exc_info.value.errno == errno.ENOTSUP
-            with pytest.raises(OSError) as exc_info2:
-                stage_anonymous_file(root_fd, b"CLIP")
-            assert exc_info2.value.errno == errno.ENOTSUP
-            with pytest.raises(OSError) as exc_info3:
-                verified_proc_fd_path(staged)
-            assert exc_info3.value.errno == errno.ENOTSUP
-        assert not (root_dir / "live_004" / "clips" / "evt-1.mp4").exists()
-    finally:
-        os.close(root_fd)
+    fake_staged = StagedFile(0, 0, 0, 0)
+    monkeypatch.setattr(secure_files, "posix_dir_fd_supported", lambda: False)
+    with pytest.raises(OSError) as exc_info:
+        publish_files_at(
+            root_fd=0,
+            run_name="live_004",
+            files={"clips/evt-1.mp4": fake_staged},
+        )
+    assert exc_info.value.errno == errno.ENOTSUP
+    with pytest.raises(OSError) as exc_info2:
+        stage_anonymous_file(0, b"CLIP")
+    assert exc_info2.value.errno == errno.ENOTSUP
+    with pytest.raises(OSError) as exc_info3:
+        verified_proc_fd_path(fake_staged)
+    assert exc_info3.value.errno == errno.ENOTSUP
+    assert not (root_dir / "live_004" / "clips" / "evt-1.mp4").exists()
 
 
+@_requires_anonymous_staging
 def test_publish_files_at_handles_not_implemented_link_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1116,6 +1232,7 @@ def test_publish_files_at_handles_not_implemented_link_fail_closed(
     assert len(opened) == 0
 
 
+@_requires_anonymous_staging
 def test_publish_files_at_rejects_fifo_without_blocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

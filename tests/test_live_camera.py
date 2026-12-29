@@ -6,6 +6,7 @@ import asyncio
 import errno
 import os
 import subprocess
+import sys
 from argparse import ArgumentTypeError
 from base64 import b64encode
 from datetime import timedelta
@@ -41,6 +42,13 @@ from lumen.schemas import ModelInfo, ReviewStatus, RunStatus, TimestampSource
 from lumen.storage import StorageError
 from lumen.storage.models import LiveEventReceiptRow
 from tests.helpers import make_event, make_manifest
+
+# Gate only real Linux O_TMPFILE live upload tests on OS capability (not on our
+# own detection helper) so CI detection regressions on Linux fail loudly.
+_requires_anonymous_staging = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not hasattr(os, "O_TMPFILE"),
+    reason="anonymous O_TMPFILE staging requires Linux with O_TMPFILE",
+)
 
 
 @pytest.mark.parametrize("rate", ["0", "-1", "121", "nan", "inf", "invalid"])
@@ -108,6 +116,7 @@ def test_live_timestamps_follow_capture_clock():
     assert reader.termination_reason == "processing_limit"
 
 
+@_requires_anonymous_staging
 def test_live_api_requires_scoped_credential_and_persists_incrementally(repository, tmp_path, monkeypatch):
     settings = Settings(
         demo_mode="normal", live_ingestion_enabled=True, auth_enabled=True,
@@ -450,6 +459,7 @@ def _setup_live_api(repository, tmp_path, output_dir: Path, run_id: str = "live_
     return client, settings, headers, run_id, manifest, event, payload
 
 
+@_requires_anonymous_staging
 def test_live_api_relative_output_dir_preserves_db_identity_and_rejects_traversal(
     repository, tmp_path, monkeypatch,
 ):
@@ -486,6 +496,7 @@ def test_live_api_relative_output_dir_preserves_db_identity_and_rejects_traversa
         ).status_code == 409
 
 
+@_requires_anonymous_staging
 def test_live_api_root_symlink_after_validation_before_pin_rejected(
     repository, tmp_path, monkeypatch,
 ):
@@ -523,6 +534,7 @@ def test_live_api_root_symlink_after_validation_before_pin_rejected(
     assert sentinel.read_bytes() == b"UNTOUCHED"
 
 
+@_requires_anonymous_staging
 def test_live_api_root_swap_after_pin_and_anonymous_mp4_validation(
     repository, tmp_path, monkeypatch,
 ):
@@ -587,7 +599,93 @@ def test_live_api_root_swap_after_pin_and_anonymous_mp4_validation(
     assert (outside / run_id / f"clips/{event.event_id}.mp4").read_bytes() == b"DECOY-ATTACKER"
 
 
-def test_live_api_persist_event_fd_ownership_and_fail_closed_unsupported(
+def test_live_api_fails_closed_when_anonymous_staging_unsupported(
+    repository, tmp_path, monkeypatch,
+):
+    from lumen.api import live as live_api
+
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    client, _, headers, run_id, manifest, event, payload = _setup_live_api(
+        repository, tmp_path, media_dir,
+    )
+    assert client.put(
+        f"/live/runs/{run_id}/start", headers=headers, json=manifest.model_dump(mode="json"),
+    ).status_code == 204
+    monkeypatch.setattr(live_api, "anonymous_staging_supported", lambda: False)
+    resp = client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload)
+    assert resp.status_code == 503
+    assert resp.json() == {"detail": "live evidence storage unavailable"}
+    assert repository.get_event(event.event_id) is None
+    assert list(media_dir.iterdir()) == []
+
+
+@_requires_anonymous_staging
+def test_live_api_double_leading_slash_matches_baseline_db_identity(
+    repository, tmp_path,
+):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    sym_dir = tmp_path / "sym-media"
+    sym_dir.symlink_to(media_dir)
+    double_slash_dir = Path("//" + str(media_dir).lstrip("/"))
+
+    # 1. Existing baseline-form (single-slash) DB row matches //tmp/... across all endpoints.
+    run_id = "live_" + "f" * 32
+    client, _, headers, run_id, manifest, event, payload = _setup_live_api(
+        repository, tmp_path, double_slash_dir, run_id=run_id,
+    )
+    key_id = next(iter(client.app.state.settings.live_worker_camera_keys))
+    baseline_run_dir = media_dir / run_id
+    repository.save_run(manifest, baseline_run_dir, live_key_id=key_id)
+    assert repository.get_run(run_id).output_dir == baseline_run_dir
+
+    body = manifest.model_dump(mode="json")
+    assert client.put(f"/live/runs/{run_id}/start", headers=headers, json=body).status_code == 204
+    assert client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload).status_code == 204
+    assert repository.get_event(event.event_id) is not None
+    assert client.put(
+        f"/live/runs/{run_id}/finish", headers=headers,
+        json={**body, "status": "completed", "processed_frames": 1},
+    ).status_code == 204
+    assert repository.get_run(run_id).manifest.status == RunStatus.COMPLETED
+
+    # 2. Direct save_run / append_live_event / finish_live_run normalize //tmp/... lexically.
+    run_id2 = "live_" + "0" * 32
+    manifest2 = manifest.model_copy(update={"run_id": run_id2})
+    double_run2 = Path("//" + str(media_dir / run_id2).lstrip("/"))
+    repository.save_run(manifest2, double_run2, live_key_id=key_id)
+    assert repository.get_run(run_id2).output_dir == media_dir / run_id2
+    event2 = event.model_copy(update={
+        "event_id": f"evt_{run_id2}_0001",
+        "run_id": run_id2,
+        "evidence": event.evidence.model_copy(update={"clip_path": None, "keyframe_paths": [], "frame_count": 0}),
+    })
+    assert repository.append_live_event(event2, double_run2, key_id, "digest-2", lambda: None)
+    assert repository.finish_live_run(
+        manifest2.model_copy(update={"status": RunStatus.COMPLETED, "processed_frames": 0}),
+        double_run2, key_id,
+    )
+
+    # 3. //tmp/... with traversal or symlink is still rejected.
+    for bad_dir in (
+        Path("//" + str(media_dir).lstrip("/") + "/../escape"),
+        Path("//" + str(sym_dir).lstrip("/")),
+    ):
+        bad_app = create_app(
+            settings=client.app.state.settings.model_copy(update={"output_dir": bad_dir}),
+            repository=repository,
+            auth_service=client.app.state.auth_service,
+        )
+        run_bad = "live_" + "9" * 32
+        assert TestClient(bad_app).put(
+            f"/live/runs/{run_bad}/start", headers=headers,
+            json={**body, "run_id": run_bad},
+        ).status_code == 409
+
+
+@_requires_anonymous_staging
+def test_live_api_persist_event_fd_ownership_across_failures_and_retries(
     repository, tmp_path, monkeypatch,
 ):
     from lumen.api import live as live_api
@@ -616,15 +714,7 @@ def test_live_api_persist_event_fd_ownership_and_fail_closed_unsupported(
     monkeypatch.setattr(secure_files.os, "open", spy_open)
     monkeypatch.setattr(secure_files.os, "close", spy_close)
 
-    # 1. Unsupported platform fails closed with 503 and no files written.
-    with monkeypatch.context() as patch:
-        patch.setattr(live_api, "anonymous_staging_supported", lambda: False)
-        resp = client.put(f"/live/runs/{run_id}/events", headers=headers, json=payload)
-    assert resp.status_code == 503
-    assert list(media_dir.iterdir()) == []
-    assert len(tracked_open) == 0
-
-    # 2. Invalid JPEG validation failure closes root + MP4 source FDs cleanly.
+    # 1. Invalid JPEG validation failure closes root + MP4 source FDs cleanly.
     keyframe = f"keyframes/{event.event_id}_start.jpg"
     bad_jpeg_payload = {
         **payload,
