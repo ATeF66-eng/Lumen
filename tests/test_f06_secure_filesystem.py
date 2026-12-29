@@ -1044,17 +1044,17 @@ def test_append_live_event_callback_interrupt_reconciles_receipt_and_rolls_back(
     repository.save_run(initial, run_dir, live_key_id="camera-key")
 
     opened, _ = _track_fds(monkeypatch)
-    receipt_checked = False
-    original_session = repository.database.session
+    write_session_calls = 0
+    original_write_session = repository.database.write_session
 
     @contextmanager
-    def spy_session():
-        nonlocal receipt_checked
-        receipt_checked = True
-        with original_session() as session:
+    def spy_write_session():
+        nonlocal write_session_calls
+        write_session_calls += 1
+        with original_write_session() as session:
             yield session
 
-    monkeypatch.setattr(repository.database, "session", spy_session)
+    monkeypatch.setattr(repository.database, "write_session", spy_write_session)
     root_fd = open_dir_nofollow(outputs, create=False)
     try:
         with open_anonymous_evidence_file(root_fd, b"TX-INTERRUPT") as staged:
@@ -1074,9 +1074,242 @@ def test_append_live_event_callback_interrupt_reconciles_receipt_and_rolls_back(
     finally:
         os.close(root_fd)
 
-    assert receipt_checked
+    # First call: original transaction; second call: serialized receipt reconciliation.
+    assert write_session_calls == 2
     assert repository.get_event(event.event_id) is None
     assert not (run_dir / f"clips/evt_{run_id}_0001.mp4").exists()
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
+def test_publish_files_at_target_fd_registration_interrupt_leaves_to_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    opened, _ = _track_fds(monkeypatch)
+    tracked_close = secure_files.os.close
+    close_calls: dict[int, int] = {}
+
+    def spy_close(fd):
+        close_calls[fd] = close_calls.get(fd, 0) + 1
+        return tracked_close(fd)
+
+    monkeypatch.setattr(secure_files.os, "close", spy_close)
+
+    class InterruptAfterAppendList(list):
+        def append(self, value):
+            super().append(value)
+            raise KeyboardInterrupt("interrupted right after append")
+
+    class InterruptBeforeAppendList(list):
+        def append(self, value):
+            raise KeyboardInterrupt("interrupted before append")
+
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        # Case 1: append succeeded before raising -> left to handle, closed once by handle.close().
+        pub_after = PublishedEvidence([], [])
+        pub_after._owned_dir_fds = InterruptAfterAppendList()
+        close_calls.clear()
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+            pytest.raises(KeyboardInterrupt, match="after append"),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_reg_after",
+                files={"clips/evt-1.mp4": clip},
+                publication=pub_after,
+            )
+        assert len(pub_after._owned_dir_fds) == 1
+        target_fd = pub_after._owned_dir_fds[0]
+        assert close_calls.get(target_fd, 0) == 0
+        pub_after.close()
+        assert close_calls[target_fd] == 1
+
+        # Case 2: append failed before registering -> closed once immediately by _register_owned_fd.
+        pub_before = PublishedEvidence([], [])
+        pub_before._owned_dir_fds = InterruptBeforeAppendList()
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-2") as clip2,
+            pytest.raises(KeyboardInterrupt, match="before append"),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_reg_before",
+                files={"clips/evt-2.mp4": clip2},
+                publication=pub_before,
+            )
+        assert pub_before._owned_dir_fds == []
+        pub_before.close()
+    finally:
+        tracked_close(root_fd)
+    assert len(opened) == 0
+
+
+def test_open_dir_nofollow_parent_close_interrupt_transfers_child_and_is_fd_reuse_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "a" / "b" / "c"
+    target.mkdir(parents=True)
+    sentinel = tmp_path / "parent-reused.bin"
+    sentinel.write_bytes(b"SENTINEL")
+
+    real_open = os.open
+    real_close = os.close
+    opened: set[int] = set()
+    close_calls: dict[int, int] = {}
+    reused_fd_box: list[int] = []
+    closed_parent_box: list[int] = []
+    interrupted = False
+
+    def spy_open(*args, **kwargs):
+        fd = real_open(*args, **kwargs)
+        opened.add(fd)
+        return fd
+
+    def spy_close(fd):
+        nonlocal interrupted
+        close_calls[fd] = close_calls.get(fd, 0) + 1
+        result = real_close(fd)
+        opened.discard(fd)
+        if not interrupted:
+            interrupted = True
+            closed_parent_box.append(fd)
+            reused_fd = real_open(sentinel, os.O_RDONLY)
+            reused_fd_box.append(reused_fd)
+            raise KeyboardInterrupt("interrupted right after real parent close")
+        return result
+
+    monkeypatch.setattr(secure_files.os, "open", spy_open)
+    monkeypatch.setattr(secure_files.os, "close", spy_close)
+
+    with pytest.raises(KeyboardInterrupt, match="after real parent close"):
+        open_dir_nofollow(target, create=False)
+
+    assert interrupted
+    parent_fd = closed_parent_box[0]
+    reused_fd = reused_fd_box[0]
+    try:
+        # Parent FD was never double-closed; child FD was closed cleanly.
+        assert close_calls[parent_fd] == 1
+        assert reused_fd == parent_fd
+        assert os.pread(reused_fd, 8, 0) == b"SENTINEL"
+        assert len(opened) == 0
+    finally:
+        real_close(reused_fd)
+
+
+@_requires_anonymous_staging
+def test_append_live_event_reconciliation_conflict_and_lookup_failure(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lumen.storage.models import LiveEventReceiptRow
+
+    outputs = tmp_path / "outputs"
+    outputs.mkdir(parents=True)
+    run_id = "live_" + "9" * 32
+    run_dir = outputs / run_id
+    initial = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(
+        update={"timestamp_source": TimestampSource.CLI},
+    )
+    event = make_event(
+        event_id=f"evt_{run_id}_0001",
+        run_id=run_id,
+        clip_path=f"clips/evt_{run_id}_0001.mp4",
+    ).model_copy(update={"timestamp_source": TimestampSource.CLI, "model_info": initial.models})
+    repository.save_run(initial, run_dir, live_key_id="camera-key")
+
+    original_tx = repository.database.write_session
+    opened, _ = _track_fds(monkeypatch)
+
+    # 1. Reconciliation lookup failure preserves published evidence and closes all FDs.
+    tx_calls = 0
+
+    @contextmanager
+    def fail_tx_and_lookup():
+        nonlocal tx_calls
+        tx_calls += 1
+        if tx_calls == 1:
+            with original_tx() as session:
+                yield session
+                raise StorageError("ambiguous commit")
+        raise StorageError("reconciliation lookup unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repository.database, "write_session", fail_tx_and_lookup)
+        root_fd = open_dir_nofollow(outputs, create=False)
+        try:
+            with (
+                open_anonymous_evidence_file(root_fd, b"KEEP-ON-LOOKUP-ERR") as staged,
+                pytest.raises(StorageError, match="ambiguous commit"),
+            ):
+                repository.append_live_event(
+                    event,
+                    run_dir,
+                    "camera-key",
+                    "digest-1",
+                    lambda publication: publish_files_at(
+                        root_fd=root_fd,
+                        run_name=run_dir.name,
+                        files={f"clips/evt_{run_id}_0001.mp4": staged},
+                        publication=publication,
+                    ),
+                )
+        finally:
+            os.close(root_fd)
+    assert tx_calls == 2
+    assert (run_dir / f"clips/evt_{run_id}_0001.mp4").read_bytes() == b"KEEP-ON-LOOKUP-ERR"
+    assert len(opened) == 0
+
+    # 2. Existing receipt with conflicting digest/run_id preserves published evidence.
+    event2_id = f"evt_{run_id}_0002"
+    clip2 = f"clips/{event2_id}.mp4"
+    event2 = event.model_copy(update={
+        "event_id": event2_id,
+        "evidence": event.evidence.model_copy(update={"clip_path": clip2}),
+    })
+    tx_calls = 0
+
+    @contextmanager
+    def conflicting_receipt_after_lost_commit():
+        nonlocal tx_calls
+        tx_calls += 1
+        if tx_calls == 1:
+            with original_tx() as session:
+                yield session
+                # Mutate the receipt to simulate a conflicting row committed for event_id.
+                row = session.get(LiveEventReceiptRow, event2_id)
+                row.digest = "different-digest"
+            raise StorageError("lost ack after conflicting commit")
+        with original_tx() as session:
+            yield session
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repository.database, "write_session", conflicting_receipt_after_lost_commit)
+        root_fd = open_dir_nofollow(outputs, create=False)
+        try:
+            with (
+                open_anonymous_evidence_file(root_fd, b"KEEP-ON-CONFLICT") as staged,
+                pytest.raises(StorageError, match="lost ack after conflicting commit"),
+            ):
+                repository.append_live_event(
+                    event2,
+                    run_dir,
+                    "camera-key",
+                    "digest-2",
+                    lambda publication: publish_files_at(
+                        root_fd=root_fd,
+                        run_name=run_dir.name,
+                        files={clip2: staged},
+                        publication=publication,
+                    ),
+                )
+        finally:
+            os.close(root_fd)
+    assert tx_calls == 2
+    assert (run_dir / clip2).read_bytes() == b"KEEP-ON-CONFLICT"
     assert len(opened) == 0
 
 
@@ -1141,11 +1374,16 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     original_tx = repository.database.write_session
 
     # 1. Commit failure rolls back ONLY files published by this transaction and closes fds.
+    fail_once = False
+
     @contextmanager
     def failing_commit():
+        nonlocal fail_once
         with original_tx() as session:
             yield session
-            raise StorageError("commit boom")
+            if not fail_once:
+                fail_once = True
+                raise StorageError("commit boom")
 
     with monkeypatch.context() as patch:
         patch.setattr(repository.database, "write_session", failing_commit)
@@ -1175,11 +1413,16 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     assert len(opened) == 0
 
     # 2. Lost commit response (receipt exists in DB) keeps published files and closes fds.
+    lost_once = False
+
     @contextmanager
     def ambiguous_commit():
+        nonlocal lost_once
         with original_tx() as session:
             yield session
-        raise StorageError("lost ack after commit")
+        if not lost_once:
+            lost_once = True
+            raise StorageError("lost ack after commit")
 
     with monkeypatch.context() as patch:
         patch.setattr(repository.database, "write_session", ambiguous_commit)

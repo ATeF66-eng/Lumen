@@ -392,11 +392,16 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
     original_transaction = repository.database.write_session
     clip = tmp_path / "staged-evidence.mp4"
 
+    fail_once = False
+
     @contextmanager
     def failed_commit():
+        nonlocal fail_once
         with original_transaction() as session:
             yield session
-            raise StorageError("simulated database commit failure")
+            if not fail_once:
+                fail_once = True
+                raise StorageError("simulated database commit failure")
 
     def publish(publication):
         import os

@@ -767,13 +767,27 @@ class Repository:
                 publish_evidence(publication)
         except BaseException:
             if publication is not None:
-                # A lost commit response can be ambiguous. Confirm rollback before cleanup.
+                # Use a fresh serialized write_session so PostgreSQL/SQLite
+                # receipt checks wait for any ambiguous COMMIT to settle before
+                # deciding whether to roll back published evidence.
                 try:
-                    with self._database.session() as check:
-                        if check.get(LiveEventReceiptRow, event.event_id) is None:
-                            publication.rollback()
-                except (OSError, SQLAlchemyError):
+                    with self._database.write_session() as check:
+                        receipt = check.get(LiveEventReceiptRow, event.event_id)
+                except (OSError, SQLAlchemyError, StorageError):
                     logger.exception("could not reconcile evidence for %s", event.event_id)
+                else:
+                    if receipt is None:
+                        try:
+                            publication.rollback()
+                        except OSError:
+                            logger.exception(
+                                "could not roll back evidence for %s", event.event_id
+                            )
+                    elif receipt.run_id != event.run_id or receipt.digest != digest:
+                        logger.warning(
+                            "preserving evidence for %s due to conflicting receipt metadata",
+                            event.event_id,
+                        )
             raise
         finally:
             if publication is not None:

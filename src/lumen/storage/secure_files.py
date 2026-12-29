@@ -353,11 +353,13 @@ def open_dir_nofollow(directory: Path, *, create: bool = False, mode: int = 0o75
                 except BaseException:
                     os.close(child_fd)
                     raise
-            os.close(cur_fd)
-            cur_fd = child_fd
+            old_fd, cur_fd = cur_fd, child_fd
+            with suppress(OSError):
+                os.close(old_fd)
         return cur_fd
     except BaseException:
-        os.close(cur_fd)
+        with suppress(OSError):
+            os.close(cur_fd)
         raise
 
 
@@ -847,6 +849,21 @@ def _close_fds_quietly(fds: list[int]) -> None:
                 os.close(fd)
 
 
+def _register_owned_fd(owned_fds: list[int], fd: int) -> None:
+    """Register ``fd`` in ``owned_fds``; close it only if registration did not take effect."""
+    try:
+        if fd not in owned_fds:
+            owned_fds.append(fd)
+    except BaseException:
+        try:
+            already_owned = fd in owned_fds
+        except BaseException:
+            already_owned = False
+        if not already_owned:
+            _close_fds_quietly([fd])
+        raise
+
+
 def _ensure_dst_dir_fd(
     target_fd: int,
     parent_parts: tuple[str, ...],
@@ -869,14 +886,13 @@ def _ensure_dst_dir_fd(
             cur_fd = existing
             continue
         child_fd = open_or_create_subdir_nofollow(cur_fd, part, mode=mode)
+        if owned_fds is not None:
+            _register_owned_fd(owned_fds, child_fd)
         try:
-            if owned_fds is not None and child_fd not in owned_fds:
-                owned_fds.append(child_fd)
             cache[prefix] = child_fd
         except BaseException:
-            if owned_fds is not None and child_fd in owned_fds:
-                owned_fds.remove(child_fd)
-            _close_fds_quietly([child_fd])
+            if owned_fds is None:
+                _close_fds_quietly([child_fd])
             raise
         cur_fd = child_fd
     return cur_fd
@@ -1101,12 +1117,7 @@ def publish_files_at(
             raise
     else:
         handle = publication
-        try:
-            if target_fd not in handle._owned_dir_fds:
-                handle._owned_dir_fds.append(target_fd)
-        except BaseException:
-            _close_fds_quietly([target_fd])
-            raise
+        _register_owned_fd(handle._owned_dir_fds, target_fd)
 
     dst_dir_fds: dict[tuple[str, ...], int] = {}
     try:
