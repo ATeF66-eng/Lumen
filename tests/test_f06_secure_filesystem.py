@@ -814,6 +814,112 @@ def test_partial_publish_identity_mismatch_never_unlinks_substitution(
     assert len(opened) == 0
 
 
+def test_partial_publish_post_link_lstat_eio_rolls_back_orphan_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    real_lstat_at = secure_files._lstat_at
+    real_unlink = os.unlink
+    failed_once = False
+    unlink_order: list[str] = []
+
+    def fail_first_post_link_lstat(name: str, dir_fd: int) -> os.stat_result:
+        nonlocal failed_once
+        if not failed_once and name == "evt-1.mp4":
+            failed_once = True
+            raise OSError(errno.EIO, "transient post-link stat error")
+        return real_lstat_at(name, dir_fd)
+
+    def spy_unlink(path, *, dir_fd=None):
+        unlink_order.append(str(path))
+        return real_unlink(path, dir_fd=dir_fd)
+
+    opened, _ = _track_fds(monkeypatch)
+    monkeypatch.setattr(secure_files, "_lstat_at", fail_first_post_link_lstat)
+    monkeypatch.setattr(secure_files.os, "unlink", spy_unlink)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+            open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame,
+            pytest.raises(OSError) as exc_info,
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_eio",
+                files={"clips/evt-1.mp4": clip, "keyframes/evt-1_start.jpg": frame},
+            )
+        assert exc_info.value.errno == errno.EIO
+        assert failed_once
+        assert unlink_order == ["evt-1.mp4"]
+        assert not (root_dir / "live_eio" / "clips" / "evt-1.mp4").exists()
+        assert not (root_dir / "live_eio" / "keyframes" / "evt-1_start.jpg").exists()
+        assert len(opened) == 1  # borrowed root_fd only
+
+        # Retry with fresh anonymous files succeeds because no orphan remains.
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-RETRY") as clip2,
+            open_anonymous_evidence_file(root_fd, b"FRAME-RETRY") as frame2,
+        ):
+            handle = publish_files_at(
+                root_fd=root_fd,
+                run_name="live_eio",
+                files={"clips/evt-1.mp4": clip2, "keyframes/evt-1_start.jpg": frame2},
+            )
+            assert (root_dir / "live_eio" / "clips" / "evt-1.mp4").read_bytes() == b"CLIP-RETRY"
+            assert (root_dir / "live_eio" / "keyframes" / "evt-1_start.jpg").read_bytes() == b"FRAME-RETRY"
+            handle.close()
+    finally:
+        os.close(root_fd)
+    assert len(opened) == 0
+
+
+def test_partial_publish_link_succeeds_then_raises_base_exception_rolls_back_lifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_dir = tmp_path / "outputs"
+    root_dir.mkdir()
+    real_link = os.link
+    real_unlink = os.unlink
+    unlink_order: list[str] = []
+    calls = 0
+
+    def link_then_interrupt(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+        nonlocal calls
+        calls += 1
+        real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
+        if calls == 2:
+            raise KeyboardInterrupt("interrupted right after second link succeeded")
+
+    def spy_unlink(path, *, dir_fd=None):
+        unlink_order.append(str(path))
+        return real_unlink(path, dir_fd=dir_fd)
+
+    opened, _ = _track_fds(monkeypatch)
+    monkeypatch.setattr(secure_files.os, "link", link_then_interrupt)
+    monkeypatch.setattr(secure_files.os, "unlink", spy_unlink)
+    root_fd = open_dir_nofollow(root_dir, create=False)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
+            open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame,
+            pytest.raises(KeyboardInterrupt, match="interrupted right after second link"),
+        ):
+            publish_files_at(
+                root_fd=root_fd,
+                run_name="live_intr",
+                files={"clips/evt-1.mp4": clip, "keyframes/evt-1_start.jpg": frame},
+            )
+        assert not _fd_is_closed(root_fd)
+    finally:
+        os.close(root_fd)
+    assert unlink_order == ["evt-1_start.jpg", "evt-1.mp4"]
+    assert not (root_dir / "live_intr" / "clips" / "evt-1.mp4").exists()
+    assert not (root_dir / "live_intr" / "keyframes" / "evt-1_start.jpg").exists()
+    assert len(opened) == 0
+
+
 def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency(
     repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

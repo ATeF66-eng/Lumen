@@ -1039,28 +1039,36 @@ def publish_files_at(
             dst_dir_fd = _ensure_dst_dir_fd(target_fd, parent_parts, dst_dir_fds, mode=dir_mode)
             proc_path = verified_proc_fd_path(staged, require_unlinked=True)
             expected = (staged.st_dev, staged.st_ino)
+            # Pre-register the expected staged identity before os.link so partial
+            # rollback cleans up even if a link succeeds and raises immediately
+            # (e.g. KeyboardInterrupt) or the post-link _lstat_at raises OSError.
+            entries.append(
+                PublishedEntry(
+                    dir_fd=dst_dir_fd,
+                    name=dst_name,
+                    st_dev=staged.st_dev,
+                    st_ino=staged.st_ino,
+                    st_size=staged.st_size,
+                )
+            )
             try:
                 os.link(proc_path, dst_name, dst_dir_fd=dst_dir_fd, follow_symlinks=True)
             except NotImplementedError as exc:
+                entries.pop()
                 raise OSError(
                     errno.ENOTSUP, "descriptor-relative link is unavailable"
                 ) from exc
+            except FileExistsError:
+                entries.pop()
+                raise
             dst_stat = _lstat_at(dst_name, dst_dir_fd)
             if (
                 not stat.S_ISREG(dst_stat.st_mode)
                 or (dst_stat.st_dev, dst_stat.st_ino) != expected
                 or dst_stat.st_size != staged.st_size
             ):
+                entries.pop()
                 raise OSError(errno.ELOOP, "published file identity changed during link")
-            entries.append(
-                PublishedEntry(
-                    dir_fd=dst_dir_fd,
-                    name=dst_name,
-                    st_dev=dst_stat.st_dev,
-                    st_ino=dst_stat.st_ino,
-                    st_size=dst_stat.st_size,
-                )
-            )
     except BaseException:
         try:
             if entries:
