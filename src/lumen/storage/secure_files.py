@@ -850,18 +850,21 @@ def _close_fds_quietly(fds: list[int]) -> None:
 
 
 def _register_owned_fd(owned_fds: list[int], fd: int) -> None:
-    """Register ``fd`` in ``owned_fds``; close it only if registration did not take effect."""
-    try:
-        if fd not in owned_fds:
-            owned_fds.append(fd)
-    except BaseException:
+    """Append ``fd`` to ``owned_fds`` if absent (caller owns closing if unregistered)."""
+    if fd not in owned_fds:
+        owned_fds.append(fd)
+
+
+def _close_if_unowned(owned_fds: list[int] | None, fd: int) -> None:
+    if fd < 0:
+        return
+    if owned_fds is not None:
         try:
-            already_owned = fd in owned_fds
+            if fd in owned_fds:
+                return
         except BaseException:
-            already_owned = False
-        if not already_owned:
-            _close_fds_quietly([fd])
-        raise
+            return
+    _close_fds_quietly([fd])
 
 
 def _ensure_dst_dir_fd(
@@ -885,15 +888,17 @@ def _ensure_dst_dir_fd(
         if existing is not None:
             cur_fd = existing
             continue
-        child_fd = open_or_create_subdir_nofollow(cur_fd, part, mode=mode)
-        if owned_fds is not None:
-            _register_owned_fd(owned_fds, child_fd)
+        child_fd = -1
+        registered = False
         try:
+            child_fd = open_or_create_subdir_nofollow(cur_fd, part, mode=mode)
+            if owned_fds is not None:
+                _register_owned_fd(owned_fds, child_fd)
             cache[prefix] = child_fd
-        except BaseException:
-            if owned_fds is None:
-                _close_fds_quietly([child_fd])
-            raise
+            registered = True
+        finally:
+            if not registered:
+                _close_if_unowned(owned_fds, child_fd)
         cur_fd = child_fd
     return cur_fd
 
@@ -952,17 +957,19 @@ def stage_anonymous_file(
         raise UnsafeEvidencePathError("pinned root descriptor is not a directory")
 
     flags = os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW
+    fd = -1
+    transferred = False
     try:
-        fd = os.open(".", flags, mode, dir_fd=root_fd)
-    except OSError as exc:
-        if exc.errno in {errno.EOPNOTSUPP, errno.ENOTSUP, errno.EISDIR, errno.EINVAL}:
-            raise OSError(
-                errno.ENOTSUP,
-                "filesystem does not support anonymous O_TMPFILE evidence staging",
-            ) from exc
-        raise
+        try:
+            fd = os.open(".", flags, mode, dir_fd=root_fd)
+        except OSError as exc:
+            if exc.errno in {errno.EOPNOTSUPP, errno.ENOTSUP, errno.EISDIR, errno.EINVAL}:
+                raise OSError(
+                    errno.ENOTSUP,
+                    "filesystem does not support anonymous O_TMPFILE evidence staging",
+                ) from exc
+            raise
 
-    try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode):
             raise UnsafeEvidencePathError("staged anonymous descriptor is not a regular file")
@@ -984,16 +991,17 @@ def stage_anonymous_file(
             or after.st_nlink != 0
         ):
             raise UnsafeEvidencePathError("staged anonymous file identity verification failed")
-        return StagedFile(
+        staged = StagedFile(
             fd=fd,
             st_dev=after.st_dev,
             st_ino=after.st_ino,
             st_size=after.st_size,
         )
-    except BaseException:
-        with suppress(OSError):
-            os.close(fd)
-        raise
+        transferred = True
+        return staged
+    finally:
+        if fd >= 0 and not transferred:
+            _close_fds_quietly([fd])
 
 
 @contextmanager
@@ -1004,11 +1012,13 @@ def open_anonymous_evidence_file(
     mode: int = 0o600,
 ) -> Iterator[StagedFile]:
     """Context manager creating and owning an anonymous ``O_TMPFILE`` staged file."""
-    staged = stage_anonymous_file(root_fd, data, mode=mode)
+    staged: StagedFile | None = None
     try:
+        staged = stage_anonymous_file(root_fd, data, mode=mode)
         yield staged
     finally:
-        _close_fds_quietly([staged.fd])
+        if staged is not None:
+            _close_fds_quietly([staged.fd])
 
 
 def verified_proc_fd_path(staged: StagedFile, *, require_unlinked: bool = False) -> str:
@@ -1105,22 +1115,22 @@ def publish_files_at(
         seen_inodes.add(identity)
         planned.append((parts[:-1], parts[-1], staged))
 
-    target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
+    # Construct empty standalone handle before opening any directory FDs, then
+    # register every opened FD through the exact same _register_owned_fd path.
     owns_handle = publication is None
-    if publication is None:
-        try:
-            # Create the owning handle before any link so rollback and fd cleanup
-            # remain active continuously through return (no handoff reconstruction).
-            handle = PublishedEvidence([], [target_fd])
-        except BaseException:
-            _close_fds_quietly([target_fd])
-            raise
-    else:
-        handle = publication
-        _register_owned_fd(handle._owned_dir_fds, target_fd)
+    handle = PublishedEvidence([], []) if owns_handle else publication
 
     dst_dir_fds: dict[tuple[str, ...], int] = {}
     try:
+        target_fd = -1
+        target_registered = False
+        try:
+            target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
+            _register_owned_fd(handle._owned_dir_fds, target_fd)
+            target_registered = True
+        finally:
+            if not target_registered:
+                _close_if_unowned(handle._owned_dir_fds, target_fd)
         for parent_parts, dst_name, staged in planned:
             dst_dir_fd = _ensure_dst_dir_fd(
                 target_fd,

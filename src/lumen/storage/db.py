@@ -407,8 +407,14 @@ class Database:
             session.close()
 
     @contextmanager
-    def write_session(self) -> Iterator[Session]:
-        """Yield a serialized write transaction (``BEGIN IMMEDIATE`` on SQLite, advisory lock on PostgreSQL)."""
+    def write_session(self, *, read_committed: bool = False) -> Iterator[Session]:
+        """Yield a serialized write transaction (``BEGIN IMMEDIATE`` on SQLite, advisory lock on PostgreSQL).
+
+        When ``read_committed=True``, PostgreSQL sets ``READ COMMITTED`` before
+        acquiring the advisory lock so a caller reconciling an ambiguous commit
+        does not snapshot under ``REPEATABLE READ``/``SERIALIZABLE`` before
+        waiting on the lock.
+        """
         self._ensure_active()
         if self.read_only:
             raise ReadOnlyError("cannot open a write transaction on a read-only database")
@@ -422,6 +428,8 @@ class Database:
                 if self.engine.dialect.name == "sqlite":
                     session.execute(text("BEGIN IMMEDIATE"))
                 elif self.engine.dialect.name in {"postgresql", "postgres"}:
+                    if read_committed:
+                        session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
                     session.execute(text("SELECT pg_advisory_xact_lock(76128492)"))
                 yield session
                 session.commit()

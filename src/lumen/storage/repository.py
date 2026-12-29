@@ -728,6 +728,7 @@ class Repository:
         except UnsafeEvidencePathError:
             return False
         publication: PublishedEvidence | None = None
+        callback_failed = False
         try:
             with self._database.write_session() as session:
                 run = session.get(RunRow, event.run_id)
@@ -759,19 +760,30 @@ class Repository:
                     event_id=event.event_id, run_id=event.run_id, digest=digest,
                 ))
                 session.flush()
-                # Register the owning handle before calling publish_evidence so
-                # even a BaseException raised after linking (before the callback
-                # returns) still reconciles LiveEventReceiptRow, rolls back if
-                # uncommitted, and closes all descriptors in finally.
+                # Register the owning handle before calling publish_evidence.
+                # If the callback itself raises before commit is attempted, roll
+                # back immediately while still holding the serialized write lock
+                # without depending on database availability.
                 publication = PublishedEvidence([], [])
-                publish_evidence(publication)
-        except BaseException:
-            if publication is not None:
-                # Use a fresh serialized write_session so PostgreSQL/SQLite
-                # receipt checks wait for any ambiguous COMMIT to settle before
-                # deciding whether to roll back published evidence.
                 try:
-                    with self._database.write_session() as check:
+                    publish_evidence(publication)
+                except BaseException:
+                    callback_failed = True
+                    try:
+                        publication.rollback()
+                    except OSError:
+                        logger.exception(
+                            "could not roll back evidence for %s", event.event_id
+                        )
+                    raise
+        except BaseException:
+            if publication is not None and not callback_failed:
+                # Commit was attempted (e.g. lost COMMIT ack / DB failure).
+                # Reconcile with a fresh READ COMMITTED serialized write_session
+                # so PostgreSQL/SQLite checks wait for any ambiguous COMMIT to
+                # settle before deciding whether to roll back published evidence.
+                try:
+                    with self._database.write_session(read_committed=True) as check:
                         receipt = check.get(LiveEventReceiptRow, event.event_id)
                 except (OSError, SQLAlchemyError, StorageError):
                     logger.exception("could not reconcile evidence for %s", event.event_id)

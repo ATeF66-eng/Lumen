@@ -395,9 +395,9 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
     fail_once = False
 
     @contextmanager
-    def failed_commit():
+    def failed_commit(*, read_committed: bool = False):
         nonlocal fail_once
-        with original_transaction() as session:
+        with original_transaction(read_committed=read_committed) as session:
             yield session
             if not fail_once:
                 fail_once = True

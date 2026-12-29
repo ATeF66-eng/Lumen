@@ -9,8 +9,8 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -72,6 +72,17 @@ def _close_fd_quietly(fd: int) -> None:
     if fd >= 0:
         with suppress(OSError):
             os.close(fd)
+
+
+@contextmanager
+def _pinned_dir(directory: Path, *, create: bool = False, mode: int = 0o750) -> Iterator[int]:
+    fd = -1
+    try:
+        fd = open_dir_nofollow(directory, create=create, mode=mode)
+        yield fd
+    finally:
+        if fd >= 0:
+            _close_fd_quietly(fd)
 
 
 def _root(request: Request, run_id: str) -> Path:
@@ -315,8 +326,7 @@ def _persist_event(
                     errno.ENOTSUP,
                     "secure anonymous evidence staging is not supported on this platform",
                 )
-            root_fd = open_dir_nofollow(target.parent, create=True, mode=0o750)
-            stack.callback(_close_fd_quietly, root_fd)
+            root_fd = stack.enter_context(_pinned_dir(target.parent, create=True, mode=0o750))
             files = _validated_files(upload, root_fd, stack)
             digest = sha256(event.model_dump_json().encode())
             for relative in sorted(files):
