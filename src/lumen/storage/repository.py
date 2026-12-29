@@ -785,21 +785,23 @@ class Repository:
                 try:
                     with self._database.write_session(read_committed=True) as check:
                         receipt = check.get(LiveEventReceiptRow, event.event_id)
+                        if receipt is None:
+                            # Roll back while still holding the serialized write
+                            # lock so a concurrent retry cannot borrow and commit
+                            # this file between lookup and unlink.
+                            try:
+                                publication.rollback()
+                            except OSError:
+                                logger.exception(
+                                    "could not roll back evidence for %s", event.event_id
+                                )
+                        elif receipt.run_id != event.run_id or receipt.digest != digest:
+                            logger.warning(
+                                "preserving evidence for %s due to conflicting receipt metadata",
+                                event.event_id,
+                            )
                 except (OSError, SQLAlchemyError, StorageError):
                     logger.exception("could not reconcile evidence for %s", event.event_id)
-                else:
-                    if receipt is None:
-                        try:
-                            publication.rollback()
-                        except OSError:
-                            logger.exception(
-                                "could not roll back evidence for %s", event.event_id
-                            )
-                    elif receipt.run_id != event.run_id or receipt.digest != digest:
-                        logger.warning(
-                            "preserving evidence for %s due to conflicting receipt metadata",
-                            event.event_id,
-                        )
             raise
         finally:
             if publication is not None:

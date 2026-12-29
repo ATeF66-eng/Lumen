@@ -1688,6 +1688,116 @@ def test_publish_files_at_reuse_identical_security_and_partial_rollback(
 
 
 @_requires_anonymous_staging
+def test_append_live_event_reconciliation_rollback_runs_under_lock_before_retry(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outputs = tmp_path / "outputs"
+    outputs.mkdir(parents=True)
+    run_id = "live_" + "d" * 32
+    run_dir = outputs / run_id
+    clip_rel = f"clips/evt_{run_id}_0001.mp4"
+    initial = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(
+        update={"timestamp_source": TimestampSource.CLI},
+    )
+    event = make_event(
+        event_id=f"evt_{run_id}_0001",
+        run_id=run_id,
+        clip_path=clip_rel,
+    ).model_copy(update={"timestamp_source": TimestampSource.CLI, "model_info": initial.models})
+    repository.save_run(initial, run_dir, live_key_id="camera-key")
+
+    original_tx = repository.database.write_session
+    real_unlink = os.unlink
+    opened, _ = _track_fds(monkeypatch)
+    tx_calls: list[bool] = []
+    in_reconciliation_lock = False
+    unlinked_under_lock = False
+    retry_ran = False
+    retry_succeeded = False
+
+    def spy_unlink(path, *, dir_fd=None):
+        nonlocal unlinked_under_lock
+        if in_reconciliation_lock:
+            unlinked_under_lock = True
+        return real_unlink(path, dir_fd=dir_fd)
+
+    @contextmanager
+    def overlapping_write_session(*, read_committed: bool = False):
+        nonlocal in_reconciliation_lock, retry_ran, retry_succeeded
+        tx_calls.append(read_committed)
+        call_index = len(tx_calls)
+        if call_index == 1:
+            with original_tx(read_committed=read_committed) as session:
+                yield session
+                raise StorageError("first commit failed")
+        elif call_index == 2:
+            in_reconciliation_lock = True
+            try:
+                with original_tx(read_committed=read_committed) as session:
+                    yield session
+            finally:
+                in_reconciliation_lock = False
+            # Simulate a concurrent retry immediately after reconciliation releases
+            # its serialized lock (if rollback had happened after lock exit, this
+            # retry would borrow the file, commit, and the first request would
+            # unlink the committed file!).
+            retry_ran = True
+            retry_root_fd = open_dir_nofollow(outputs, create=False)
+            try:
+                with open_anonymous_evidence_file(retry_root_fd, b"RECOVER-ME") as retry_staged:
+                    retry_succeeded = repository.append_live_event(
+                        event,
+                        run_dir,
+                        "camera-key",
+                        "digest-1",
+                        lambda publication: publish_files_at(
+                            root_fd=retry_root_fd,
+                            run_name=run_dir.name,
+                            files={clip_rel: retry_staged},
+                            publication=publication,
+                            allow_reuse_identical=True,
+                        ),
+                    )
+            finally:
+                os.close(retry_root_fd)
+        else:
+            with original_tx(read_committed=read_committed) as session:
+                yield session
+
+    monkeypatch.setattr(repository.database, "write_session", overlapping_write_session)
+    monkeypatch.setattr(secure_files.os, "unlink", spy_unlink)
+    root_fd = open_dir_nofollow(outputs, create=False)
+    try:
+        with (
+            open_anonymous_evidence_file(root_fd, b"RECOVER-ME") as staged,
+            pytest.raises(StorageError, match="first commit failed"),
+        ):
+            repository.append_live_event(
+                event,
+                run_dir,
+                "camera-key",
+                "digest-1",
+                lambda publication: publish_files_at(
+                    root_fd=root_fd,
+                    run_name=run_dir.name,
+                    files={clip_rel: staged},
+                    publication=publication,
+                    allow_reuse_identical=True,
+                ),
+            )
+    finally:
+        os.close(root_fd)
+
+    assert tx_calls[:2] == [False, True]
+    assert unlinked_under_lock
+    assert retry_ran
+    assert retry_succeeded
+    assert repository.get_event(event.event_id) is not None
+    assert (run_dir / clip_rel).read_bytes() == b"RECOVER-ME"
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
 def test_partial_publish_constructor_error_closes_target_fd_without_reconstructing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
