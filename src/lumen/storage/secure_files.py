@@ -36,14 +36,19 @@ Descriptor ownership:
   descriptor inside an ``ExitStack`` until ``Repository.append_live_event``
   returns or raises (including any retries).
 * ``publish_files_at`` borrows ``root_fd`` and staged source descriptors (never
-  closes them) and returns a ``PublishedEvidence`` handle owning only the
-  retained destination directory descriptors. On partial failure or
-  ``BaseException``, it rolls back only entries already published and verified
-  by this call in LIFO order, closes every destination directory descriptor it
-  opened, and re-raises.
-* ``Repository.append_live_event`` reconciles commit outcome on
-  ``BaseException`` and always calls ``PublishedEvidence.close()`` in
-  ``finally``.
+  closes them). When ``publication`` is supplied (as in
+  ``Repository.append_live_event``), it populates that caller-owned
+  :class:`PublishedEvidence` handle in place before any link occurs so the
+  caller retains continuous ownership through receipt reconciliation, rollback,
+  and ``close()`` even on ``BaseException``. When called standalone
+  (``publication=None``), it creates and owns the handle itself, rolling back
+  and closing on any ``BaseException``. All opened destination directory
+  descriptors are retained until ``PublishedEvidence.close()`` runs (no early
+  close of unused descriptors).
+* ``Repository.append_live_event`` creates an empty ``PublishedEvidence``
+  handle after ``session.flush()``, passes it into ``publish_evidence``,
+  reconciles commit outcome on ``BaseException``, and always calls
+  ``PublishedEvidence.close()`` in ``finally`` (never retrying a released FD).
 * ``PrivateMediaResponse.from_fd`` takes ownership of its opened regular-file
   descriptor and closes it on completion, cancellation, error, or finalization.
 
@@ -788,21 +793,41 @@ class PublishedEvidence:
             raise first_error
 
     def close(self) -> None:
-        """Idempotently close all pinned directory descriptors owned by this handle."""
+        """Idempotently close all pinned directory descriptors owned by this handle.
+
+        Marks each descriptor released before calling ``os.close`` so a
+        ``BaseException`` raised after the kernel closes it never retries a
+        reused FD number, and still attempts every remaining descriptor before
+        re-raising the first ``BaseException``.
+        """
         if self._closed:
             return
         self._closed = True
         self._entries.clear()
         fds = self._owned_dir_fds
         self._owned_dir_fds = []
-        for fd in fds:
-            if fd >= 0:
-                with suppress(OSError):
-                    os.close(fd)
+        first_exc: BaseException | None = None
+        for index, fd in enumerate(fds):
+            if fd < 0:
+                continue
+            fds[index] = -1
+            try:
+                os.close(fd)
+            except OSError:
+                continue
+            except BaseException as exc:
+                if first_exc is None:
+                    first_exc = exc
         if self._on_close is not None:
             on_close = self._on_close
             self._on_close = None
-            on_close()
+            try:
+                on_close()
+            except BaseException as exc:
+                if first_exc is None:
+                    first_exc = exc
+        if first_exc is not None:
+            raise first_exc
 
     def __enter__(self) -> PublishedEvidence:
         return self
@@ -1007,6 +1032,7 @@ def publish_files_at(
     run_name: str,
     files: Mapping[str, StagedFile],
     dir_mode: int = 0o750,
+    publication: PublishedEvidence | None = None,
 ) -> PublishedEvidence:
     """Publish staged anonymous files relative to pinned ``root_fd`` via ``os.link``.
 
@@ -1019,18 +1045,26 @@ def publish_files_at(
     which fails with ``FileExistsError`` rather than overwriting any existing
     entry (including dangling symlinks).
 
-    Returns a :class:`PublishedEvidence` handle owning only the retained
-    destination directory descriptors. On partial failure or ``BaseException``,
-    rolls back only already-verified entries published by this call in LIFO
-    order, closes every destination descriptor opened by this call, and
-    re-raises. Fails closed with ``OSError(errno.ENOTSUP, ...)`` on unsupported
-    platforms without any fallback.
+    If ``publication`` is provided, it must be an open handle owned by the
+    caller (e.g. ``Repository.append_live_event``): this function populates it
+    in place before opening directories or linking and leaves rollback and
+    ``close()`` to the caller. If ``publication`` is ``None``, this function
+    creates and owns the handle, rolling back only entries published by this
+    call in LIFO order and closing every opened destination descriptor on any
+    ``BaseException``. All opened destination directory descriptors are retained
+    until ``PublishedEvidence.close()`` runs. Fails closed with
+    ``OSError(errno.ENOTSUP, ...)`` on unsupported platforms without any fallback.
     """
     if not anonymous_staging_supported():
         raise OSError(
             errno.ENOTSUP,
             "secure descriptor-relative anonymous evidence publication is not supported on this platform",
         )
+    if publication is not None:
+        if publication.closed:
+            raise OSError(errno.EBADF, "publication handle is already closed")
+        if publication.rolled_back:
+            raise OSError(errno.EBADF, "publication handle is already rolled back")
     _validate_single_entry_name(run_name, "run directory")
     if root_fd < 0:
         raise OSError(errno.EBADF, "pinned root descriptor is invalid")
@@ -1038,7 +1072,7 @@ def publish_files_at(
     if not stat.S_ISDIR(root_info.st_mode):
         raise UnsafeEvidencePathError("pinned root descriptor is not a directory")
     if not files:
-        return PublishedEvidence([], [])
+        return PublishedEvidence([], []) if publication is None else publication
 
     planned: list[tuple[tuple[str, ...], str, StagedFile]] = []
     seen_inodes: set[tuple[int, int]] = set()
@@ -1056,13 +1090,23 @@ def publish_files_at(
         planned.append((parts[:-1], parts[-1], staged))
 
     target_fd = open_or_create_subdir_nofollow(root_fd, run_name, mode=dir_mode)
-    try:
-        # Create the owning handle before any link so rollback and fd cleanup
-        # remain active continuously through return (no handoff reconstruction).
-        handle = PublishedEvidence([], [target_fd])
-    except BaseException:
-        _close_fds_quietly([target_fd])
-        raise
+    owns_handle = publication is None
+    if publication is None:
+        try:
+            # Create the owning handle before any link so rollback and fd cleanup
+            # remain active continuously through return (no handoff reconstruction).
+            handle = PublishedEvidence([], [target_fd])
+        except BaseException:
+            _close_fds_quietly([target_fd])
+            raise
+    else:
+        handle = publication
+        try:
+            if target_fd not in handle._owned_dir_fds:
+                handle._owned_dir_fds.append(target_fd)
+        except BaseException:
+            _close_fds_quietly([target_fd])
+            raise
 
     dst_dir_fds: dict[tuple[str, ...], int] = {}
     try:
@@ -1107,24 +1151,19 @@ def publish_files_at(
                 handle._entries.pop()
                 raise OSError(errno.ELOOP, "published file identity changed during link")
 
-        # Close unused destination directory descriptors while handle remains
-        # responsible for rollback and all remaining owned descriptors.
-        retained_set = {entry.dir_fd for entry in handle._entries}
-        for fd in list(handle._owned_dir_fds):
-            if fd not in retained_set:
-                with suppress(OSError):
-                    os.close(fd)
-                handle._owned_dir_fds.remove(fd)
+        # Retain all opened destination directory descriptors until handle.close()
+        # runs at transaction cleanup (avoids early close / FD-reuse races).
         return handle
     except BaseException:
-        try:
-            if handle._entries:
-                try:
-                    handle.rollback()
-                except OSError:
-                    logger.exception("failed to roll back partial evidence publication")
-        finally:
-            handle.close()
+        if owns_handle:
+            try:
+                if handle._entries:
+                    try:
+                        handle.rollback()
+                    except OSError:
+                        logger.exception("failed to roll back partial evidence publication")
+            finally:
+                handle.close()
         raise
 
 

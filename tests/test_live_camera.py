@@ -309,9 +309,13 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
         assert not list(settings.output_dir.glob(".live-*"))
 
     def fail(event, output_dir, key_id, digest, publish):
-        publication = publish()
-        if publication is not None:
+        from lumen.storage.secure_files import PublishedEvidence
+
+        publication = PublishedEvidence([], [])
+        try:
+            publish(publication)
             publication.rollback()
+        finally:
             publication.close()
         raise StorageError("temporary commit failure")
 
@@ -371,6 +375,10 @@ def test_live_api_requires_scoped_credential_and_persists_incrementally(reposito
     assert not stored_clip_path.exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX dir_fd and O_NOFOLLOW fixture requires POSIX",
+)
 def test_live_event_commit_failure_removes_published_evidence(repository, tmp_path, monkeypatch):
     from contextlib import contextmanager
 
@@ -390,18 +398,19 @@ def test_live_event_commit_failure_removes_published_evidence(repository, tmp_pa
             yield session
             raise StorageError("simulated database commit failure")
 
-    def publish():
+    def publish(publication):
         import os
 
-        from lumen.storage.secure_files import PublishedEntry, PublishedEvidence
+        from lumen.storage.secure_files import PublishedEntry
 
         clip.write_bytes(b"test clip")
         dir_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        publication._owned_dir_fds.append(dir_fd)
         info = os.stat(clip.name, dir_fd=dir_fd, follow_symlinks=False)
-        return PublishedEvidence(
-            [PublishedEntry(dir_fd, clip.name, info.st_dev, info.st_ino, info.st_size)],
-            [dir_fd],
+        publication._entries.append(
+            PublishedEntry(dir_fd, clip.name, info.st_dev, info.st_ino, info.st_size)
         )
+        return publication
 
     monkeypatch.setattr(repository.database, "write_session", failed_commit)
     with pytest.raises(StorageError, match="simulated database commit failure"):
@@ -661,7 +670,7 @@ def test_live_api_double_leading_slash_matches_baseline_db_identity(
         "run_id": run_id2,
         "evidence": event.evidence.model_copy(update={"clip_path": None, "keyframe_paths": [], "frame_count": 0}),
     })
-    assert repository.append_live_event(event2, double_run2, key_id, "digest-2", lambda: None)
+    assert repository.append_live_event(event2, double_run2, key_id, "digest-2", lambda pub: pub)
     assert repository.finish_live_run(
         manifest2.model_copy(update={"status": RunStatus.COMPLETED, "processed_frames": 0}),
         double_run2, key_id,
@@ -738,14 +747,14 @@ def test_live_api_persist_event_fd_ownership_across_failures_and_retries(
         return real_link(*args, **kwargs)
 
     def retry_publish(evt, out_dir, key_id, digest, publish):
-        def wrapped():
+        def wrapped(publication):
             nonlocal publish_calls
             publish_calls += 1
             with pytest.raises(OSError) as exc_info:
-                publish()
+                publish(publication)
             assert exc_info.value.errno == errno.EAGAIN
             publish_calls += 1
-            return publish()
+            return publish(publication)
 
         return real_append(evt, out_dir, key_id, digest, wrapped)
 
@@ -768,13 +777,15 @@ def test_live_api_persist_event_fd_ownership_across_failures_and_retries(
     raw_payload2 = bytearray(__import__("json").dumps(payload2).encode())
 
     def cancel_after_publish(evt, out_dir, key_id, digest, publish):
-        handle = publish()
+        handle = secure_files.PublishedEvidence([], [])
         try:
+            publish(handle)
             raise KeyboardInterrupt("simulated cancel")
         except BaseException:
             handle.rollback()
-            handle.close()
             raise
+        finally:
+            handle.close()
 
     request_stub = SimpleNamespace(app=client.app)
     with monkeypatch.context() as patch:

@@ -323,12 +323,13 @@ def _persist_event(
                 digest.update(relative.encode())
                 digest.update(sha256(upload.files[relative].encode()).digest())
 
-            def publish() -> PublishedEvidence:
+            def publish(publication: PublishedEvidence) -> PublishedEvidence:
                 return publish_files_at(
                     root_fd=root_fd,
                     run_name=target.name,
                     files=files,
                     dir_mode=0o750,
+                    publication=publication,
                 )
 
             if not request.app.state.repository.append_live_event(

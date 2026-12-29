@@ -640,10 +640,11 @@ def test_publish_files_at_pins_dir_fd_against_directory_and_root_swap(
     assert attacker_root_sentinel.read_bytes() == b"ROOT-SENTINEL-KEEP"
     assert sentinel.read_bytes() == b"DO-NOT-OVERWRITE"
     assert (moved_clips / "evt-1.mp4").read_bytes() == b"NEW-LIVE-CLIP"
-    # Borrowed root_fd + staged.fd remain open, plus 1 destination dir_fd owned by handle.
+    # Borrowed root_fd + staged.fd remain open, plus all opened destination
+    # dir_fds (target_fd and clips_fd) retained until handle.close().
     assert not _fd_is_closed(root_fd)
     assert not _fd_is_closed(staged.fd)
-    assert len(opened) == 3
+    assert len(opened) == 4
 
     # Rollback removes only from the pinned original inode, never touching sentinels.
     handle.rollback()
@@ -937,18 +938,20 @@ def test_partial_publish_link_succeeds_then_raises_base_exception_rolls_back_lif
 
 
 @_requires_anonymous_staging
-def test_partial_publish_handoff_unused_fd_close_cancellation_cleans_up(
+def test_partial_publish_handoff_retains_all_fds_and_close_is_fd_reuse_safe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root_dir = tmp_path / "outputs"
     root_dir.mkdir()
+    sentinel = tmp_path / "reused-sentinel.bin"
+    sentinel.write_bytes(b"SENTINEL")
+
     real_open = os.open
     real_close = os.close
-    real_unlink = os.unlink
     opened: set[int] = set()
     close_calls: dict[int, int] = {}
-    unlink_order: list[str] = []
     target_fd_box: list[int] = []
+    reused_fd_box: list[int] = []
     interrupted = False
 
     def spy_open(*args, **kwargs):
@@ -959,15 +962,16 @@ def test_partial_publish_handoff_unused_fd_close_cancellation_cleans_up(
     def spy_close(fd):
         nonlocal interrupted
         close_calls[fd] = close_calls.get(fd, 0) + 1
+        result = real_close(fd)
+        opened.discard(fd)
         if not interrupted and target_fd_box and fd == target_fd_box[0]:
             interrupted = True
-            raise KeyboardInterrupt("handoff cancel while closing unused target_fd")
-        opened.discard(fd)
-        return real_close(fd)
-
-    def spy_unlink(path, *, dir_fd=None):
-        unlink_order.append(str(path))
-        return real_unlink(path, dir_fd=dir_fd)
+            # Immediately reopen an unrelated file to simulate kernel FD reuse
+            # right after target_fd was closed, then interrupt close().
+            reused_fd = real_open(sentinel, os.O_RDONLY)
+            reused_fd_box.append(reused_fd)
+            raise KeyboardInterrupt("interrupted right after real close")
+        return result
 
     real_open_subdir = secure_files.open_or_create_subdir_nofollow
 
@@ -979,7 +983,6 @@ def test_partial_publish_handoff_unused_fd_close_cancellation_cleans_up(
 
     monkeypatch.setattr(secure_files.os, "open", spy_open)
     monkeypatch.setattr(secure_files.os, "close", spy_close)
-    monkeypatch.setattr(secure_files.os, "unlink", spy_unlink)
     monkeypatch.setattr(secure_files, "open_or_create_subdir_nofollow", capture_target_fd)
 
     root_fd = open_dir_nofollow(root_dir, create=False)
@@ -987,20 +990,93 @@ def test_partial_publish_handoff_unused_fd_close_cancellation_cleans_up(
         with (
             open_anonymous_evidence_file(root_fd, b"CLIP-1") as clip,
             open_anonymous_evidence_file(root_fd, b"FRAME-1") as frame,
-            pytest.raises(KeyboardInterrupt, match="handoff cancel while closing unused target_fd"),
         ):
-            publish_files_at(
+            close_calls.clear()
+            handle = publish_files_at(
                 root_fd=root_fd,
                 run_name="live_handoff",
                 files={"clips/evt-1.mp4": clip, "a/b/evt-1_start.jpg": frame},
             )
+            # All opened destination dir FDs (target_fd, clips, a, b) are retained
+            # until handle.close(); no early close runs during handoff.
+            assert not interrupted
+            assert close_calls == {}
+            assert len(handle._owned_dir_fds) == 4
+            dst_fds = list(handle._owned_dir_fds)
+            with pytest.raises(KeyboardInterrupt, match="interrupted right after real close"):
+                handle.close()
+            # Calling close() again never retries the released/reused FD.
+            handle.close()
     finally:
         os.close(root_fd)
 
     assert interrupted
-    assert unlink_order == ["evt-1_start.jpg", "evt-1.mp4"]
-    assert not (root_dir / "live_handoff" / "clips" / "evt-1.mp4").exists()
-    assert not (root_dir / "live_handoff" / "a" / "b" / "evt-1_start.jpg").exists()
+    # Every destination FD was attempted and closed exactly once even after
+    # target_fd's close raised KeyboardInterrupt.
+    for fd in dst_fds:
+        assert close_calls[fd] == 1
+    assert reused_fd_box
+    reused_fd = reused_fd_box[0]
+    try:
+        assert reused_fd == target_fd_box[0]
+        assert os.pread(reused_fd, 8, 0) == b"SENTINEL"
+    finally:
+        real_close(reused_fd)
+    assert len(opened) == 0
+
+
+@_requires_anonymous_staging
+def test_append_live_event_callback_interrupt_reconciles_receipt_and_rolls_back(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = "live_" + "e" * 32
+    outputs = tmp_path / "outputs"
+    outputs.mkdir(parents=True)
+    run_dir = outputs / run_id
+    initial = make_manifest(run_id=run_id, status=RunStatus.RUNNING).model_copy(
+        update={"timestamp_source": TimestampSource.CLI},
+    )
+    event = make_event(
+        event_id=f"evt_{run_id}_0001",
+        run_id=run_id,
+        clip_path=f"clips/evt_{run_id}_0001.mp4",
+    ).model_copy(update={"timestamp_source": TimestampSource.CLI, "model_info": initial.models})
+    repository.save_run(initial, run_dir, live_key_id="camera-key")
+
+    opened, _ = _track_fds(monkeypatch)
+    receipt_checked = False
+    original_session = repository.database.session
+
+    @contextmanager
+    def spy_session():
+        nonlocal receipt_checked
+        receipt_checked = True
+        with original_session() as session:
+            yield session
+
+    monkeypatch.setattr(repository.database, "session", spy_session)
+    root_fd = open_dir_nofollow(outputs, create=False)
+    try:
+        with open_anonymous_evidence_file(root_fd, b"TX-INTERRUPT") as staged:
+            def publish_then_interrupt(publication: PublishedEvidence) -> PublishedEvidence:
+                publish_files_at(
+                    root_fd=root_fd,
+                    run_name=run_dir.name,
+                    files={f"clips/evt_{run_id}_0001.mp4": staged},
+                    publication=publication,
+                )
+                raise KeyboardInterrupt("cancelled after link before callback return")
+
+            with pytest.raises(KeyboardInterrupt, match="cancelled after link"):
+                repository.append_live_event(
+                    event, run_dir, "camera-key", "digest-1", publish_then_interrupt,
+                )
+    finally:
+        os.close(root_fd)
+
+    assert receipt_checked
+    assert repository.get_event(event.event_id) is None
+    assert not (run_dir / f"clips/evt_{run_id}_0001.mp4").exists()
     assert len(opened) == 0
 
 
@@ -1084,10 +1160,11 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
                     run_dir,
                     "camera-key",
                     "digest-1",
-                    lambda: publish_files_at(
+                    lambda publication: publish_files_at(
                         root_fd=root_fd,
                         run_name=run_dir.name,
                         files={f"clips/evt_{run_id}_0001.mp4": staged},
+                        publication=publication,
                     ),
                 )
         finally:
@@ -1117,10 +1194,11 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
                     run_dir,
                     "camera-key",
                     "digest-1",
-                    lambda: publish_files_at(
+                    lambda publication: publish_files_at(
                         root_fd=root_fd,
                         run_name=run_dir.name,
                         files={f"clips/evt_{run_id}_0001.mp4": staged},
+                        publication=publication,
                     ),
                 )
         finally:
@@ -1132,10 +1210,10 @@ def test_repository_append_live_event_commit_failure_lost_commit_and_idempotency
     # 3. Idempotent retry never calls publish_evidence.
     called = False
 
-    def should_not_run():
+    def should_not_run(publication: PublishedEvidence):
         nonlocal called
         called = True
-        return PublishedEvidence([], [])
+        return publication
 
     assert repository.append_live_event(event, run_dir, "camera-key", "digest-1", should_not_run)
     assert not called

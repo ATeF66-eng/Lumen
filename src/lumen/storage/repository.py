@@ -713,11 +713,12 @@ class Repository:
 
     def append_live_event(
         self, event: Event, output_dir: Path, key_id: str, digest: str,
-        publish_evidence: Callable[[], PublishedEvidence | None],
+        publish_evidence: Callable[[PublishedEvidence], PublishedEvidence | None],
     ) -> bool:
         """Write one finalized event while the run is active. Identical retries are safe."""
         self._ensure_writable("append_live_event")
         from lumen.storage.secure_files import (
+            PublishedEvidence,
             UnsafeEvidencePathError,
             normalize_live_output_path,
         )
@@ -758,7 +759,12 @@ class Repository:
                     event_id=event.event_id, run_id=event.run_id, digest=digest,
                 ))
                 session.flush()
-                publication = publish_evidence()
+                # Register the owning handle before calling publish_evidence so
+                # even a BaseException raised after linking (before the callback
+                # returns) still reconciles LiveEventReceiptRow, rolls back if
+                # uncommitted, and closes all descriptors in finally.
+                publication = PublishedEvidence([], [])
+                publish_evidence(publication)
         except BaseException:
             if publication is not None:
                 # A lost commit response can be ambiguous. Confirm rollback before cleanup.
