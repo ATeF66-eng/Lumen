@@ -1039,3 +1039,20 @@ One old browser check was wrong, not the page: `test_responsive_kpi_rows` expect
 browser checks, so nobody saw it. The owner decided on 2026-12-27 that the page is right. Live Monitoring has a check of its own
 now, `test_live_monitoring_shows_the_camera_and_then_the_alerts`: the camera, then the alerts, no numbers, nothing wider than the
 screen. The other pages with numbers are checked as before.
+
+## D-069 - Evidence, camera positions and training data after the follow-up review
+
+- Date: 2026-12-29
+- Status: accepted
+- Updates D-063 through D-066
+
+1. The first calibration invalidates earlier trial receipts and releases. An operator can run a new trial on
+   a recording that shows the same view. The installed rules apply until a fresh release is approved and published.
+2. A continuous camera health interval alone cannot justify a combined map across a calibration change.
+   When the history is unreadable, inspect recordings separately.
+3. A timeout from either video checker leaves the observation queued for retry within the retention period.
+   The API still checks the original clip before accepting it.
+4. Test images and their near matches are excluded even when their thumbnails have no visible detail.
+   The minimum after filtering rounds up to 23 images for a requirement of 30.
+5. Legacy comparisons and unlisted observations have incomplete provenance. Recheck their totals and
+   require a new report when a retention purge could have removed their sources. Current reports keep source IDs.

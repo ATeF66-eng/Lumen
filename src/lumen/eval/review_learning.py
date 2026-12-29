@@ -7,6 +7,7 @@ set of older test images. The rule in :func:`compare` is fixed, so a model canno
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import shutil
@@ -279,7 +280,7 @@ def learn_from_reviews(
     held = [row for row in rows if split[row["run_id"]] == "test"]
     training = [row for row in rows if split[row["run_id"]] == "train" and row["image"] in allowed]
     # Up to a quarter is kept for testing. The rest of what is needed has to be there after leaving copies out.
-    needed = max(1, int((1 - _TEST_SHARE) * min_images))
+    needed = max(1, math.ceil((1 - _TEST_SHARE) * min_images))
     recordings = {row["run_id"] for row in (*held, *training)}
     if len(training) < needed or len(recordings) < min_recordings:
         raise ValueError(

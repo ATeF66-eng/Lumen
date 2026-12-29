@@ -61,7 +61,8 @@ until it expires. The reason is in the worker's log. Delete `refused` to try a s
 | Everything else, such as 409, 413, 422 | Never. It is set aside |
 
 The server needs `ffprobe` and `ffmpeg` on its `PATH` to check videos (the container has them). Without them it answers 503 and
-writes which program is missing to its log, and workers keep their evidence.
+writes which program is missing to its log, and workers keep their evidence. A timeout from either check also
+returns 503. The worker retries with its usual backoff and retention limit. An invalid video still returns 422.
 
 ## Limits
 

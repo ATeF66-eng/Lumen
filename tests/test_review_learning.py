@@ -96,7 +96,9 @@ def _base(root: Path) -> Path:
         for kind in ("images", "labels"):
             (root / part / kind).mkdir(parents=True)
         for index in range(4):
-            cv2.imwrite(str(root / part / f"images/{index}.jpg"), np.zeros((64, 64, 3), np.uint8))
+            # Keep real practice samples as well as one exact duplicate of a test image.
+            level = 0 if part == "test" else 50 * index
+            cv2.imwrite(str(root / part / f"images/{index}.jpg"), np.full((64, 64, 3), level, np.uint8))
             (root / part / f"labels/{index}.txt").write_text("")
     return root
 
@@ -132,6 +134,7 @@ def test_held_out_recordings_are_never_trained_on(tmp_path, repository, monkeypa
     assert {name.split("_")[0] for name in seen["test"]} == held
     assert not any(evt in name for evt in held for name in seen["train"])
     assert any(name.startswith("practice_") for name in seen["train"])
+    assert "practice_0" not in seen["train"]
 
 
 @pytest.fixture

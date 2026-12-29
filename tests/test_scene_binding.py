@@ -50,7 +50,7 @@ from tests.test_rule_release import (
     replays,
 )
 from tests.test_rule_replay import bare_head
-from tests.test_spatial import BENCH, HEIGHT, WIDTH, ask, standing, zones_file
+from tests.test_spatial import BENCH, HEIGHT, UTC_START, WIDTH, ask, health, standing, zones_file
 from tests.test_spatial import site as map_site
 
 # ruff: noqa: F811
@@ -300,8 +300,10 @@ def test_older_releases_and_receipts_stay_readable_and_valid(plant) -> None:
 def test_an_older_release_is_judged_by_the_moment_of_its_approval(plant) -> None:
     entry = published(plant)
     first = approve(plant)
-    # Approved before the first position: that one describes the camera as it was.
-    old = old_release(plant, entry, approved_at=first.created_at - timedelta(days=1))
+    # Even a legacy approval cannot prove the first position retroactively.
+    old_release(plant, entry, approved_at=first.created_at - timedelta(days=1))
+    assert SCENE_PROBLEMS["position_changed"] in rules_for_run(installed(plant), SIZE).problem
+    old = old_release(plant, entry, approved_at=first.created_at)
     assert rules_for_run(installed(plant), SIZE).entry == old
     approve(plant, 1)
     assert SCENE_PROBLEMS["position_changed"] in rules_for_run(installed(plant), SIZE).problem
@@ -310,6 +312,23 @@ def test_an_older_release_is_judged_by_the_moment_of_its_approval(plant) -> None
     assert rules_for_run(installed(plant), SIZE).entry is not None
     write_zones_file(welding(plant), moved_zones(plant))
     assert SCENE_PROBLEMS["zones_changed"] in rules_for_run(installed(plant), SIZE).problem
+
+
+def test_first_calibration_retires_unbound_release_until_fresh_trial(plant) -> None:
+    old = published(plant)
+    replay = replays(plant)
+    receipt = replay.receipt(old.receipt_id)
+    # Publishing already changed the baseline used in the trial.
+    assert replay.stale(receipt) == ("baseline_changed",)
+    first = approve(plant)
+    assert replay.stale(receipt) == ("baseline_changed", "position_changed")
+    base = installed(plant)
+    unused = rules_for_run(base, SIZE)
+    assert unused.loaded is base and unused.entry is None
+    assert releases(plant).why_unused("cam01") == SCENE_PROBLEMS["position_changed"]
+    fresh = published(plant)
+    assert fresh.scene.revision == first.revision
+    assert rules_for_run(base, SIZE).entry == fresh
 
 
 # ---------- Going back changes two files or none ----------
@@ -469,6 +488,35 @@ def test_the_page_says_when_going_back_failed(two, monkeypatch) -> None:
 
 
 # ---------- Maps of older recordings ----------
+
+
+@pytest.mark.parametrize("second,allowed", [(0, True), (5, False), (30, False), (60, False), (69, False), (70, True)])
+def test_map_needs_one_approved_view_over_the_entire_span(maps, tmp_path, second, allowed) -> None:
+    maps.run("a", live=True)
+    maps.run("b", live=True, start=UTC_START + timedelta(seconds=60))
+    log = positions.GeometryLog(tmp_path / "positions")
+    log.add(positions.GeometryRevision(
+        camera_id="cam01", resolution=(WIDTH, HEIGHT), revision=1, created_by="test",
+        evidence=GOOD.model_copy(update={"picture": (0, 0, WIDTH, HEIGHT)}),
+        created_at=UTC_START + timedelta(seconds=second)))
+    reader = SpatialReader(maps.repository, health=health(("s1", "steady", 0, 90)), positions=log)
+    answer = reader.map(SpatialMode.DWELL, ask("b", "a"))
+    if allowed:
+        assert answer.total == 20 and answer.geometry.position == (1 if second == 0 else None)
+    else:
+        assert not answer.available and answer.reasons == ("same_view_not_proven_between_runs",)
+
+
+def test_unreadable_position_history_blocks_merging_even_when_health_is_steady(maps, tmp_path) -> None:
+    maps.run("a", live=True)
+    maps.run("b", live=True, start=UTC_START + timedelta(seconds=60))
+    log = positions.GeometryLog(tmp_path / "positions")
+    camera = log._camera("cam01")
+    camera.mkdir(parents=True)
+    (camera / "000001.json").write_text("broken")
+    reader = SpatialReader(maps.repository, health=health(("s1", "steady", 0, 90)), positions=log)
+    assert reader.map(SpatialMode.DWELL, ask("a", "b")).reasons == ("same_view_not_proven_between_runs",)
+    assert reader.map(SpatialMode.DWELL, ask("a")).total == 10
 
 
 @pytest.mark.parametrize("after", ["edited", "deleted"])

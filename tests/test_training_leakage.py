@@ -134,14 +134,31 @@ def test_practice_images_repeat_no_test(job) -> None:
     assert job.practice == {"practice"}
 
 
-def test_flat_pictures_are_no_copies_of_each_other(job, tmp_path) -> None:
+def test_identical_flat_pictures_are_excluded_even_with_a_cache(job, tmp_path) -> None:
     for part in ("train", "test"):
         job.picture(part, "black", np.zeros((64, 64, 3), np.uint8))
+    job.picture("train", "white", np.full((64, 64, 3), 255, np.uint8))
     practice, tests = (sorted((job.base / part / "images").iterdir()) for part in ("train", "test"))
-    assert without_test_images(practice, tests, "phone") == practice
+    allowed = [path for path in practice if path.name != "black.jpg"]
+    assert without_test_images(practice, tests, "phone") == allowed
     # The fingerprints are kept for the next job. They are no pictures.
-    assert without_test_images(practice, tests, "phone", tmp_path / "kept") == practice
+    assert without_test_images(practice, tests, "phone", tmp_path / "kept") == allowed
+    assert without_test_images(practice, tests, "phone", tmp_path / "kept") == allowed
     assert [path.name for path in (tmp_path / "kept").iterdir()] == ["images-phone.json"]
+
+
+def test_fractional_minimum_rounds_up_after_filtering(job) -> None:
+    root = job.root / "runs"
+    for index in range(30):
+        reviewed(job.repository, root, index)
+    job.sides(0, count=30)
+    for index in range(1, 7):
+        same_picture(root, 0, index)
+    assert job.learn(min_images=30).training_images == 23
+    same_picture(root, 0, 7)
+    with pytest.raises(ValueError, match=r"22 image.*At least 23 images"):
+        job.learn(min_images=30)
+    assert not job.used
 
 
 def test_no_second_copy_of_the_pictures_stays(job) -> None:

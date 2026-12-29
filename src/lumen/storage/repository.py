@@ -1104,6 +1104,25 @@ class Repository:
             ).all()
             return [_audit_model(row) for row in rows]
 
+    def retention_may_have_removed_events(self, start: datetime) -> bool:
+        """Conservative provenance check for old snapshots that did not list their source IDs.
+
+        A retention purge applies to all cameras. Only answer whether its cutoff could
+        overlap the period. Never expose audit rows or counts to scoped readers.
+        """
+        since = _iso(start)
+        with self._database.session() as session:
+            purges = select(AuditRow.new_value).where(AuditRow.action == "purge", AuditRow.created_at > since)
+            for value in session.scalars(purges):
+                try:
+                    details = json.loads(value)
+                    if details["events"] and details["cutoff"] > since:
+                        return True
+                except (ValueError, TypeError, KeyError):
+                    # Older purge records with no cutoff cannot rule out a deletion.
+                    return True
+        return False
+
     def count_existing(self, event_ids: Sequence[str]) -> int:
         """Count how many of these events are still stored and visible in this scope."""
         found = 0

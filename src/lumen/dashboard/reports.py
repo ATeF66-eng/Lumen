@@ -555,17 +555,22 @@ def check_report(
     there = scoped.count_existing(names)
     if there < len(names) and repository.count_existing(names) == len(names):
         raise ReportRefused("camera_not_allowed", "This account may not see one of the cameras of this report any more.")
-    if stored < snapshot.stored or there < len(names) or snapshot.sources is None and _fewer_before(scoped, snapshot):
+    if stored < snapshot.stored or there < len(names) or snapshot.sources is None and _legacy_sources_changed(scoped, snapshot):
         raise ReportRefused("source_deleted", "Observations of this report were deleted. Make the report again.")
 
 
-def _fewer_before(scoped: Repository, snapshot: ReportSnapshot) -> bool:
-    """Whether an older report counted more in the period before than there is now. It did not keep the names."""
-    end = min(snapshot.before_period.end, snapshot.cutoff)
-    if not snapshot.before.counts.total or end <= snapshot.before_period.start:
+def _legacy_sources_changed(scoped: Repository, snapshot: ReportSnapshot) -> bool:
+    """A replacement may have exactly the same time and status as a deleted event."""
+    if not snapshot.before.counts.total and not snapshot.rows_not_listed:
         return False
-    return snapshot.before.counts.total > sum(scoped.event_page(EventFilter(
-        camera_id=camera, start_from=snapshot.before_period.start, start_before=end, limit=1)).total for camera in snapshot.cameras)
+    start = snapshot.before_period.start if snapshot.before.counts.total else snapshot.period.start
+    if scoped.retention_may_have_removed_events(start):
+        return True
+    reader = _Reader(scoped, frozenset(snapshot.cameras), snapshot.cutoff)
+    reader.runs(start - timedelta(days=1))
+    if snapshot.before.counts.total and reader.collect(snapshot.before_period).totals() != snapshot.before:
+        return True
+    return bool(snapshot.rows_not_listed and reader.collect(snapshot.period).totals() != snapshot.totals)
 
 
 __all__ = ["ReportRefused", "ReportRequest", "check_report", "make_report"]

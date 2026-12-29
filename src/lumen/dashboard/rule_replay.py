@@ -176,7 +176,7 @@ class RuleReplays:
         if manifest.timestamp_anchor is None or manifest.timestamp_source not in TRUSTED_TIMESTAMP_SOURCES:
             return False
         then = scene_at(self._settings_now, manifest.camera_id, manifest.timestamp_anchor, zones=None)
-        return position_problem(self._settings_now, manifest.camera_id, then) is not None
+        return position_problem(self._settings_now, manifest.camera_id, then, recording=True) is not None
 
     def _stored_events(self, run_id: str) -> list[Event]:
         if not self._context.can(Permission.EVENTS_READ):

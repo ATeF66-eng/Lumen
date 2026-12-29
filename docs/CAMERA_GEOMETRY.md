@@ -49,8 +49,10 @@ the page and the camera status say why and what to do:
 - **The camera moved** after the trial, as camera health saw it, also if it was started again since: approve its position first.
 - **The positions cannot be read**: nobody knows whether the rules fit.
 
-Going back to an earlier position is that position again, so rules tried with it fit again. Rules from before the first approval
-belong to the first position.
+The first approval invalidates trial receipts and releases made before any position was approved. Run a fresh trial,
+review it, and publish again. A recording that predates the first approval can still be used for a new trial at that
+first position. Confirm it shows the same view before using it. Going back to an earlier approved position restores
+the identity of that position, so rules tried with it can fit again.
 
 ## Going back
 

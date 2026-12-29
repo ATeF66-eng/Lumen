@@ -57,6 +57,11 @@ source of truth.
 Local setup uses Python 3.11 or 3.12. The default Python 3.14 is not supported by the current ML
 stack.
 
+For the live video tests, put `ffprobe` and a full `ffmpeg` build on the test process's `PATH`.
+The build must decode H.264 and support `-f null -`. The video writer bundled with
+`imageio-ffmpeg` alone does not supply `ffprobe`. See [live delivery](docs/LIVE_DELIVERY.md)
+for the server's retry behavior.
+
 ```powershell
 uv venv --python 3.11
 uv pip install -e ".[dev]"

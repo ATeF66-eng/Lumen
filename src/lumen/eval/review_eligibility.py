@@ -148,8 +148,7 @@ def exported_images(folder: Path | None, model: str) -> list[dict[str, str]]:
 def without_test_images(
     practice: Sequence[Path], tests: Sequence[Path], model: str, cache: Path | None = None,
 ) -> list[Path]:
-    """Return practice images that no test shows again. An image of one flat color shows nothing that could be remembered."""
+    """Exclude both exact and near matches, even when the thumbnail has lost all detail."""
     known = fingerprints([*practice, *tests], None if cache is None else cache / f"images-{model}.json")
     seen = find_seen([known[path] for path in practice], [known[path] for path in tests])
-    return [path for path, was in zip(practice, seen, strict=True)
-            if was is None or len(set(known[path].gray)) == 1]
+    return [path for path, was in zip(practice, seen, strict=True) if was is None]

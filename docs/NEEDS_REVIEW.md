@@ -65,8 +65,9 @@ export-reviews`, and the count on this page now also leave out:
 - demonstrations with made-up detections.
 
 The training job divides recordings itself and then asks the same rule (`export_for_training`) what is left, so a download and a
-training never disagree. If fewer than three quarters of the needed images are left for training, it does not start and says how
-many images show what a test already uses. Practice images that look like a test image are left out too. See
+training never disagree. The minimum after filtering is three quarters rounded up (23 out of 30).
+Practice images that match a test image are left out too, even when reducing the picture to a thumbnail
+removes all detail. See
 [D-064](../DECISIONS.md#d-064---what-a-test-uses-is-never-learned-from-by-one-rule).
 
 ## Remove it

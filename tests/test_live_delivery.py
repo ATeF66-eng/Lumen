@@ -597,7 +597,7 @@ def test_the_real_server_takes_every_observation_once(queue, repository, tmp_pat
     assert delivery.health()["reason"] == "credential_refused" and delivery.health()["pending"] == 2
 
 
-@pytest.mark.parametrize("trouble", ["no_ffprobe", "no_ffmpeg", "disk_full"])
+@pytest.mark.parametrize("trouble", ["no_ffprobe", "no_ffmpeg", "timeout_ffprobe", "timeout_ffmpeg", "disk_full"])
 def test_trouble_at_the_server_sets_nothing_aside(queue, repository, tmp_path, monkeypatch, trouble) -> None:
     """The camera must keep its evidence when the server cannot check or store it. Only wrong evidence is refused for good."""
     import subprocess
@@ -624,6 +624,13 @@ def test_trouble_at_the_server_sets_nothing_aside(queue, repository, tmp_path, m
     with monkeypatch.context() as patch:
         if trouble == "disk_full":
             patch.setattr(live, "TemporaryDirectory", lambda **_: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        elif trouble.startswith("timeout_"):
+            def timeout(command, **options):
+                if command[0] == trouble.removeprefix("timeout_"):
+                    raise subprocess.TimeoutExpired(command, options["timeout"])
+                return real(command, **options)
+
+            patch.setattr(live.subprocess, "run", timeout)
         else:
             patch.setattr(live.subprocess, "run", lambda command, **options: real(
                 ["a-program-that-does-not-exist"] if command[0] == trouble[3:] else command, **options))

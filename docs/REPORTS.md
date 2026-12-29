@@ -63,8 +63,9 @@ saved. If one of these fails, the report is removed from the page.
 
 All observations behind the numbers are looked up: of both periods, of the decisions, and those that are not listed. So a report
 ends when the retention deletes the period before, although the period itself is still there. Make it again then; it says that
-there is nothing to compare with. Reports made before 2026-12-27 do not name these observations. They are refused when the
-storage holds fewer than they counted.
+there is nothing to compare with. Reports made before 2026-12-27 lack some observation IDs. For their comparisons
+and unlisted rows, Lumen checks the totals again at the original cutoff. If a retention purge could have removed
+a source from that period, make a new report even if replacement observations give exactly the same totals.
 
 A report lives in the memory of the browser session until it is replaced or the session ends. Files are made at the click.
 Lumen keeps no copy.

@@ -222,13 +222,13 @@ class SpatialReader:
     ) -> None:
         self._repository, self._health, self._log = repository, health, positions
 
-    def _positions(self, camera_id: str) -> list[GeometryRevision]:
-        """Return the approved positions of a camera. If they cannot be read, only the zones on the disk count, as without any."""
+    def _positions(self, camera_id: str) -> list[GeometryRevision] | None:
+        """A damaged history is different from a camera with no approved positions."""
         try:
             return [] if self._log is None else self._log.history(camera_id)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             logger.warning("%s", exc)
-            return []
+            return None
 
     # ---------- What is possible ----------
 
@@ -242,7 +242,7 @@ class SpatialReader:
         return RunCapabilities(
             run_id=run_id, camera_id=run.manifest.camera_id, width=run.manifest.source_width,
             height=run.manifest.source_height, synthetic=run.synthetic, clock=run.clock,
-            zones=_zones(run, self._positions(run.manifest.camera_id))[1],
+            zones=_zones(run, self._positions(run.manifest.camera_id) or ())[1],
             modes={
                 **dict.fromkeys(_TRACK_MODES, run.problems),
                 SpatialMode.CONFIRMED_EVENTS: run.problems, SpatialMode.UNREVIEWED_EVENTS: run.problems,
@@ -254,7 +254,7 @@ class SpatialReader:
         """Return the outlines of the zones a run provably used, for drawing."""
         stored = self._repository.get_run(run_id)
         zones = None if stored is None else _zones(
-            _checked(stored, True), self._positions(stored.manifest.camera_id))[0]
+            _checked(stored, True), self._positions(stored.manifest.camera_id) or ())[0]
         return () if zones is None else tuple(
             ZoneShape(zone_id=zone.id, name=zone.name, polygon=tuple(zone.polygon)) for zone in zones.zones
         )
@@ -304,14 +304,20 @@ class SpatialReader:
         if problems:
             return _Answer(problems)
 
+        positions = self._positions(query.camera_id)
         view: HealthInterval | None = None
         if len(runs) > 1:
             runs.sort(key=lambda run: (run.start, run.manifest.run_id))
+            # A steady health interval cannot overrule a human-approved change
+            # between (or inside) recordings. Each recording covers [start, end).
+            end = max(run.end for run in runs)
+            if positions is None or any(runs[0].start < item.created_at < end for item in positions):
+                return _Answer(("same_view_not_proven_between_runs",))
             view, reason = self._common_view(runs)
             if reason:
                 return _Answer((reason,))
         first = runs[0].manifest
-        positions = self._positions(first.camera_id)
+        positions = positions or []
         zones, zone_state = _zones(runs[0], positions)
         data = SpatialAccumulator(
             Grid.fit(first.source_width, first.source_height, query.columns), zones, query.occupancy_threshold

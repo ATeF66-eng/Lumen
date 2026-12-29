@@ -73,7 +73,9 @@ Old installations need nothing: no folder means no release. There is no migratio
 
 Releases and trial results name their scene since 2026-12-27. Older ones stay readable, and their fingerprints stay the same. For
 them, the position is the one of the moment of their approval, and any saved zones file of the camera may be the one that was
-used. If none has these zones any more, the release has to be made again.
+used. If none has these zones any more, the release has to be made again. The first camera calibration also retires
+all releases and trial receipts made before that calibration, including those written by older versions. Lumen uses
+the installed rules on the next start until a freshly tested release is published.
 
 An older version of Lumen cannot read releases with a scene. It then uses the installed rules and says that the release cannot be
 read. Before going back to such a version, go back to the installed rules on the page, or keep `LUMEN_RULE_RELEASES=false`.

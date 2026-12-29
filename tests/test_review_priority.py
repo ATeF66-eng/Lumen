@@ -275,12 +275,17 @@ def test_the_training_job_leaves_copies_of_its_test_out(repository, tmp_path, mo
     monkeypatch.setattr(review_learning, "_train", train)
     monkeypatch.setattr(review_learning, "blend", lambda current, trained, out: out.write_bytes(b"n"))
     monkeypatch.setattr(review_learning, "score_model", lambda *_, **__: Score(1, 1, 1, 0))
-    report, _ = learn_from_reviews(
-        repository, "phone", current=tmp_path / "now.pt", confidence=0.5, base=base, split_file=split,
-        work=tmp_path / "work", progress=lambda step, share: None, min_images=6)
+    options = dict(current=tmp_path / "now.pt", confidence=0.5, base=base, split_file=split,
+                   progress=lambda step, share: None)
+    # Four eligible images are insufficient for a minimum of six (ceil(4.5) = 5).
+    with pytest.raises(ValueError, match="At least 5 images"):
+        learn_from_reviews(repository, "phone", work=tmp_path / "insufficient", min_images=6, **options)
+    assert not used
+    report, _ = learn_from_reviews(repository, "phone", work=tmp_path / "work", min_images=5, **options)
     reviews = {name.split("_")[1] for name in used if name.startswith("review")}
     assert reviews == {"evt-2", "evt-3", "evt-4", "evt-5"}
     assert report.training_images == 4
+    assert "practice_p" not in used
 
 
 # ---------- The page ----------

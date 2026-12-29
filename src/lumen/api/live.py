@@ -155,6 +155,10 @@ def _tool(command: list[str], **options) -> subprocess.CompletedProcess:
     """Run ffprobe or ffmpeg. Without the program nothing is accepted, and nothing is called wrong either."""
     try:
         return subprocess.run(command, check=True, **options)
+    except subprocess.TimeoutExpired as exc:
+        # No verdict on the clip yet. A 422 would set the observation aside permanently.
+        logger.warning("live evidence check timed out: %s after %s seconds", command[0], exc.timeout)
+        raise EvidenceCheckUnavailable(command[0]) from exc
     except OSError as exc:
         logger.error("live evidence cannot be checked: %s cannot be started. Install ffmpeg on this server.", command[0])
         raise EvidenceCheckUnavailable(command[0]) from exc

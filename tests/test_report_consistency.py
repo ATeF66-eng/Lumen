@@ -135,6 +135,26 @@ def test_reports_of_older_versions_are_checked_as_far_as_possible(repository, tm
     assert problem.value.code == "source_deleted"
 
 
+def test_legacy_comparison_requires_intact_sources_even_when_all_totals_match(repository, tmp_path) -> None:
+    then = EIGHT - timedelta(days=1)
+    add(repository, tmp_path, "old", then, reviews=(R.CONFIRMED,))
+    current = report(repository)
+    legacy = ReportSnapshot.model_validate(current.model_dump(mode="json", exclude={"sources"}))
+    # Neither an empty purge nor a dry run removes any source.
+    repository.purge(1, now=DAY)
+    repository.purge(1, now=DAY + timedelta(days=1), dry_run=True)
+    check_report(account(), repository, legacy)
+    repository.purge(1, now=DAY + timedelta(days=1))
+    # A reviewed replacement takes precedence over the now empty recording at the same time.
+    add(repository, tmp_path, "replacement", then, reviews=(R.CONFIRMED,))
+    rebuilt = report(repository)
+    assert rebuilt.before == legacy.before and rebuilt.before.counts.confirmed == 1
+    with pytest.raises(ReportRefused) as problem:
+        check_report(account(), repository, legacy)
+    assert problem.value.code == "source_deleted"
+    check_report(account(), repository, rebuilt)
+
+
 def test_a_camera_of_the_period_before_that_was_taken_away(repository, tmp_path) -> None:
     from lumen.auth.rbac import Permission, Role
 

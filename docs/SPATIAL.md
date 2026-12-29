@@ -66,7 +66,9 @@ At most 1,000 intervals are listed; `valid_interval_count` is the real number.
 `no_observed_time`, `no_reliable_clock` (use `elapsed_s`).
 
 **Several runs** are combined only if they are live runs with the same settings and picture size, and camera
-health watched one unbroken steady view through all of them. Otherwise the answer is
+health watched one unbroken steady view through all of them. When position history is available, it must be readable
+and contain no new approval after the first recording starts and before the last recording ends. This includes gaps
+between recordings and position changes inside a recording. Otherwise the answer is
 `same_view_not_proven_between_runs`. The dashboard starts a new health session with every live run, so today this
 is rarely possible. Ask for one run at a time. Time that two runs share counts once. In a single live run, the time
 in which camera health doubted the view is left out.
@@ -77,8 +79,8 @@ approved [positions of the camera](CAMERA_GEOMETRY.md), if `positions` was given
 and values after somebody turned the camera and drew new ones. If no zones have the fingerprint, for example because the old
 ones were never approved with a position, runs keep their cells and have no zone values.
 
-`geometry.position` is the number of the position that was approved at the time of the recording. It is for information, and
-decides nothing.
+`geometry.position` identifies the position approved when the recording began. An approval at the first instant
+applies to the entire group. An approval at the exact end belongs to the following recording.
 
 Maps with different `geometry.id` must not be compared cell by cell.
 

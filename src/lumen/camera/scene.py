@@ -108,7 +108,9 @@ def moved_after(settings: Settings, camera_id: str, moment: datetime) -> bool:
     return CameraHealthReader([HealthHistory(history_path(settings))], None).moved_after(camera_id, moment)
 
 
-def position_problem(settings: Settings, camera_id: str, scene: Scene) -> SceneProblem | None:
+def position_problem(
+    settings: Settings, camera_id: str, scene: Scene, *, recording: bool = False,
+) -> SceneProblem | None:
     """Say why the camera does not look at the scene any more, whatever happened to the zones."""
     try:
         history = _positions(settings, camera_id)
@@ -117,8 +119,12 @@ def position_problem(settings: Settings, camera_id: str, scene: Scene) -> SceneP
         return SceneProblem("position_unreadable")
     since = scene.at
     if history:
-        # The first approval describes the camera as it was before anybody could approve something.
-        if position_key(history, history[-1]) != (scene.position or position_key(history, history[0])):
+        # Older footage may be tried again at the first position. A trial receipt or
+        # release made before that approval can never establish the new position.
+        expected = scene.position
+        if recording and expected is None:
+            expected = position_key(history, history[0])
+        if position_key(history, history[-1]) != expected:
             return SceneProblem("position_changed")
         if scene.position is not None:
             # Whoever went back to this position later confirmed that the camera is there again.
